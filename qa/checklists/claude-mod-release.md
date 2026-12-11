@@ -1,6 +1,6 @@
 # Claude Code mod release — QA Checklist
 
-**Source**: [plans/2026-12-11-joro-claude-mod-release.md](../../plans/2026-12-11-joro-claude-mod-release.md)
+**Source**: [plans/archive/2026-12-11-joro-claude-mod-release.md](../../plans/archive/2026-12-11-joro-claude-mod-release.md)
 **Purpose**: Confirm that an open Claude Code session no longer holds Joro awake after its work ends, and that nothing the change touched now releases too early or fails silently.
 **Apps under test**: the Joro Claude Code mod (`joro-awake/integrations/claude/joro-keep-awake/`), the helper's Claude event handling, and the installer's Claude settings edits. Not touched: the OpenCode plugin, the tray, power requests, startup.
 

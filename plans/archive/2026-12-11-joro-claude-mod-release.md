@@ -5,12 +5,14 @@
 - **Approval**: APPROVED
 - **Confirmation**: 2026-12-11, Alvi: "approved. let's /hermod:implement plan by yourself." — implemented by the session agent, not delegated. Integration coverage: unit tests plus the gated step-5 live check; the QA bench cannot drive a Claude tab.
 
+- **Archived**: 2026-12-11, at Alvi's request after Joro Awake 0.2.0 shipped (joro-awake `cdbd5eb`, tag `v0.2.0`, preview pre-release; parent pin `1fb3cb2`) and was installed on this laptop from the public ZIP. The full QA checklist will be run after Alvi has used the release in real work.
+
 To resume: load the source protocol and this entire plan, inspect approval and the Execution Log, and continue with the next unfinished step only when its gates are cleared.
 
 ## Inherited Context
 
 **From the parent plan**
-- **Parent plan**: None — not a sub-plan. Follows the [11-20 signal audit](2026-11-20-joro-claude-completion-signals.md) and the [11-23 interface review](2026-11-23-joro-claude-host-completion.md), whose verdict ("reopen if a supported source makes background and queued work visible alongside settled foreground completion for the same turn") this plan answers.
+- **Parent plan**: None — not a sub-plan. Follows the [11-20 signal audit](../2026-11-20-joro-claude-completion-signals.md) and the [11-23 interface review](../2026-11-23-joro-claude-host-completion.md), whose verdict ("reopen if a supported source makes background and queued work visible alongside settled foreground completion for the same turn") this plan answers.
 - **Assigned scope**: None
 - **Inherited decisions**: None
 - **Contracts / pushed-down items**: None
@@ -136,6 +138,6 @@ Replace Joro's Claude Code settings hooks with a Joro mod that claims keep-awake
 - **Scope**: Claude Code mod, helper Claude event handling, installer Claude settings edits, package allowlist. OpenCode, tray, power requests and startup untouched.
 - **QA instrument**: Set up (map + bench).
 - **Integration coverage**: NONE via `/integration-test` — the bench is the exploratory self-smoke rig and cannot drive a Claude tab; confirmed at approval. Boundary coverage came from unit tests on temp homes plus the step-5 live check.
-- **Checklist**: [qa/checklists/claude-mod-release.md](../qa/checklists/claude-mod-release.md), added to the checklists map.
+- **Checklist**: [qa/checklists/claude-mod-release.md](../../qa/checklists/claude-mod-release.md), added to the checklists map.
 - **Coverage split**: 4 automated rows (rule tests, helper tests, installer tests, package test) / 20 manual checks plus the 5-step happy path, of which the permission-prompt and tray items are UI-bound.
 - **Runtime verification**: Partial. The happy path's cases A, B and C were observed live during step 5 (see the log); the checklist has not been run as a QA pass. Next action: `/run-qa-test --checklist qa/checklists/claude-mod-release.md`.
