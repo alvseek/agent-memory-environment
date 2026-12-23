@@ -1,0 +1,18 @@
+# Who calls the ways in that Heimdall finds but cannot see the caller of. Both callers are
+# extensions the host clients load in their own language (Claude Code a TypeScript mod,
+# OpenCode a JavaScript plugin whose helper path comes from its config), so the call is not
+# in any file Heimdall reads. Each row names only the caller: the way in itself, its room
+# and its route are found in keep_awake.py.
+interfaces:
+- kind: trigger
+  name: keep_awake hook
+  party: Claude Code, through Joro's mod
+  what: A turn starts, settles with no work left, or the session ends.
+  how: scripts/windows/keep_awake.py hook
+  room: joro-awake/scripts/windows/keep_awake.py
+- kind: trigger
+  name: keep_awake event
+  party: OpenCode, through Joro's plugin
+  what: A session or job starts or finishes.
+  how: scripts/windows/keep_awake.py event
+  room: joro-awake/scripts/windows/keep_awake.py

@@ -1,0 +1,9 @@
+# The page: what the map calls itself and which pages it builds.
+map:
+  title: Joro
+  subject: Joro
+  kind: an agent-environment product
+documents:
+- id: explorer
+  label: Explorer
+  file: explorer.html

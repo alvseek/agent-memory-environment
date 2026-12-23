@@ -6,3 +6,6 @@ __pycache__/
 dist/
 
 # QA runtime data and host settings stay outside the repository.
+
+# Heimdall Map regenerates its reading and facts on every run.
+heimdall-map/.heimdall/

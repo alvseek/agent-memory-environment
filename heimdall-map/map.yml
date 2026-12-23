@@ -1,0 +1,33 @@
+# The subject: Joro (agent-memory-environment and its joro-awake submodule), mapped so its
+# business flow can be written from what each way in does. Read with metadata.yml.
+castles:
+  # Each unit's product folders, named rather than walked from the root: the root unit's
+  # walk would otherwise enter the submodule, and tests/ and qa/ exercise the product
+  # rather than being it.
+  roots:
+    .:
+    - README.md
+    - docs
+    - procedures
+    - scripts
+    - setup-scripts
+    joro-awake:
+    - README.md
+    - integrations
+    - procedures
+    - scripts
+    - setup-scripts
+  names:
+    .: agent-memory-environment
+    joro-awake: joro-awake
+# What Joro shares beyond files: the named events its commands signal each other through,
+# and the registry value that starts the helper at sign-in. `names` opens a key without
+# touching it, so the value calls after it can say which key they act on.
+resources:
+  calls:
+  - {call: CreateEventW, args: [3], kind: event, direction: uses}
+  - {call: winreg.CreateKey, args: [0, 1], kind: registry, direction: names, sep: "\\"}
+  - {call: winreg.OpenKey, args: [0, 1], kind: registry, direction: names, sep: "\\"}
+  - {call: winreg.SetValueEx, args: [0, 1], kind: registry, direction: write, sep: "\\"}
+  - {call: winreg.QueryValueEx, args: [0, 1], kind: registry, direction: read, sep: "\\"}
+  - {call: winreg.DeleteValue, args: [0, 1], kind: registry, direction: write, sep: "\\"}
