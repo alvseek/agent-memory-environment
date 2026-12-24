@@ -349,7 +349,25 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1
 #chart g.node:focus-visible > rect { stroke-width: 3px !important; }
 #chart g.node.picked > rect { stroke: var(--accent) !important; stroke-width: 3px !important;
   fill: var(--accent-soft) !important; }
-#chart g.node.leaf > rect { fill: var(--surface-2) !important; stroke: var(--rule) !important; }
+
+/* The picked step's files, on a card over the drawing and never in it. */
+#files { position: absolute; left: 0; top: 0; max-width: 280px; max-height: 240px;
+  overflow-y: auto; overscroll-behavior: contain; padding: 8px 12px 10px; cursor: default;
+  background: var(--surface); border: 1px solid var(--accent); border-radius: 8px;
+  box-shadow: 0 3px 12px rgba(0, 0, 0, .2); }
+#files[hidden] { display: none; }
+#files h3 { margin: 0 0 4px; font-size: 10px; text-transform: uppercase; letter-spacing: .08em;
+  font-weight: 600; color: var(--ink-3); }
+#files a, #files span { display: block; padding: 2px 0; font-size: 12.5px;
+  font-family: "Spline Sans Mono", ui-monospace, monospace; overflow-wrap: anywhere; }
+#files a { color: var(--accent); text-decoration: none; }
+#files a:hover { text-decoration: underline; }
+
+/* Mermaid wraps a label only when it measures exactly the 200 px limit, and at some zooms and
+   screen scales it measures a hair more, so the label stayed on one line and was cut. Here the
+   label wraps by itself, both where Mermaid measures it (outside #chart) and where it is shown. */
+foreignObject > div { display: block !important; width: max-content !important;
+  max-width: 200px !important; white-space: normal !important; overflow-wrap: anywhere; }
 
 #zoomctl { position: absolute; right: 22px; bottom: 22px; display: flex;
   flex-direction: column; gap: 6px; }
@@ -407,6 +425,7 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1
     <div id="window">
       <div id="chart"></div>
       <div id="say" role="status"></div>
+      <div id="files" role="group" aria-label="The files of the picked step" hidden></div>
       <div id="zoomctl">
         <button id="zoomIn" title="Zoom in" aria-label="Zoom in">+</button>
         <button id="zoomOut" title="Zoom out" aria-label="Zoom out">−</button>
@@ -425,9 +444,9 @@ window.PRODUCT = {"open": "joro-awake", "mains": ["joro-awake"], "alone": [], "m
   "use strict";
   var MAPS = window.PRODUCT.maps;
   var at = { map: null, box: null };      /* what is open, and the box picked in it */
-  var drawn = { map: null, box: null };   /* what the chart shows, which trails `at` by a click */
+  var drawn = null;                       /* the map the chart shows, which trails `at` */
   var $ = function (id) { return document.getElementById(id); };
-  var win = $("window"), chart = $("chart"), panel = $("panel");
+  var win = $("window"), chart = $("chart"), panel = $("panel"), files = $("files");
 
   function el(tag, cls, text) {
     var e = document.createElement(tag);
@@ -457,8 +476,8 @@ window.PRODUCT = {"open": "joro-awake", "mains": ["joro-awake"], "alone": [], "m
   var MARGIN = 60, FIT = 40, LINE = 32, MIN = 0.1, MAX = 5;
   var view = { x: 0, y: 0, k: 1 }, size = { w: 0, h: 0 };
 
-  /* `from` is where the view already stands. Holding a picked box still can leave it past the
-     stop, and a move from there may go back in or stay, but no further out. */
+  /* `from` is where the view already stands. Bringing a picked box into the window can leave it
+     past the stop, and a move from there may go back in or stay, but no further out. */
   function clampAxis(p, from, length, room) {
     var lo = room - MARGIN - length, hi = MARGIN;
     if (length + 2 * MARGIN <= room) { lo = MARGIN; hi = room - MARGIN - length; }
@@ -466,6 +485,7 @@ window.PRODUCT = {"open": "joro-awake", "mains": ["joro-awake"], "alone": [], "m
   }
   function paint() {
     chart.style.transform = "translate(" + view.x + "px," + view.y + "px) scale(" + view.k + ")";
+    followBox();
   }
   function moveTo(x, y) {
     view.x = clampAxis(x, view.x, size.w * view.k, win.clientWidth);
@@ -489,6 +509,8 @@ window.PRODUCT = {"open": "joro-awake", "mains": ["joro-awake"], "alone": [], "m
     paint();
   }
   win.addEventListener("wheel", function (e) {
+    /* A card with more files than it shows scrolls them; any other wheel is the map's. */
+    if (!e.ctrlKey && files.scrollHeight > files.clientHeight && files.contains(e.target)) return;
     e.preventDefault();
     var unit = e.deltaMode === 0 ? 1 : (e.deltaMode === 1 ? LINE : win.clientHeight);
     var dx = e.deltaX * unit, dy = e.deltaY * unit;
@@ -505,7 +527,7 @@ window.PRODUCT = {"open": "joro-awake", "mains": ["joro-awake"], "alone": [], "m
   var drag = null, travelled = false;
   win.addEventListener("pointerdown", function (e) {
     travelled = false;
-    if (e.button !== 0 || e.target.closest("#zoomctl")) return;
+    if (e.button !== 0 || e.target.closest("#zoomctl, #files")) return;
     drag = { x: e.clientX, y: e.clientY, vx: view.x, vy: view.y };
   });
   window.addEventListener("pointermove", function (e) {
@@ -536,17 +558,6 @@ window.PRODUCT = {"open": "joro-awake", "mains": ["joro-awake"], "alone": [], "m
         primaryBorderColor: c("--ink-3"), lineColor: c("--ink-3"), textColor: c("--ink"),
         edgeLabelBackground: c("--ground") } };
   }
-  /* The picked step's files join the chart as leaves. Their ids start with a capital, which
-     no box a person names may do, so the two can never meet. */
-  function chartText(map, box) {
-    var text = map.chart;
-    if (box) {
-      map.boxes[box].code.forEach(function (file, i) {
-        text += '\nF' + i + '["' + file.text.replace(/"/g, "'") + '"]\n' + box + " -.-> F" + i;
-      });
-    }
-    return text;
-  }
   function nodeOf(id) { return chart.querySelector('g.node[data-box="' + id + '"]'); }
   function marks() {
     chart.querySelectorAll("g.node").forEach(function (g) {
@@ -554,27 +565,78 @@ window.PRODUCT = {"open": "joro-awake", "mains": ["joro-awake"], "alone": [], "m
     });
   }
 
-  /* The files a click brought are what it was for, so the drawing shifts by as much as it
-     takes to have them in the window, and by nothing when they already are. */
-  function reveal(box) {
-    var EDGE = 14, w = win.getBoundingClientRect(), l = Infinity, t = Infinity, r = -l, b = -l;
-    [nodeOf(box)].concat(Array.from(chart.querySelectorAll("g.node.leaf"))).forEach(function (g) {
-      var one = g.getBoundingClientRect();
-      l = Math.min(l, one.left); t = Math.min(t, one.top);
-      r = Math.max(r, one.right); b = Math.max(b, one.bottom);
+  /* The card stands beside the picked box, on whichever side covers least of the other boxes,
+     and keeps that side while the drawing moves under it. The chart is never drawn again for
+     it, so a click moves nothing. */
+  var GAP = 10, EDGE = 8, spot = null;
+  function within(rect) {                    /* a rectangle as the window counts from its corner */
+    var w = win.getBoundingClientRect();
+    return { l: rect.left - w.left, t: rect.top - w.top, r: rect.right - w.left,
+             b: rect.bottom - w.top };
+  }
+  function chooseSpot(box) {
+    var b = within(nodeOf(box).getBoundingClientRect());
+    var w = files.offsetWidth, h = files.offsetHeight;
+    var W = win.clientWidth, H = win.clientHeight;
+    var others = Array.from(chart.querySelectorAll("g.node")).filter(function (g) {
+      return g.dataset.box !== box;
+    }).map(function (g) { return within(g.getBoundingClientRect()); });
+    function slide(p, length, room) { return Math.max(EDGE, Math.min(p, room - EDGE - length)); }
+    var best = null;
+    [{ x: "r", y: "t", l: b.r + GAP, t: slide(b.t, h, H) },
+     { x: "l", y: "t", l: b.l - GAP - w, t: slide(b.t, h, H) },
+     { x: "l", y: "b", l: slide(b.l, w, W), t: b.b + GAP },
+     { x: "l", y: "t", l: slide(b.l, w, W), t: b.t - GAP - h }].forEach(function (one) {
+      if (one.l < EDGE || one.t < EDGE || one.l + w > W - EDGE || one.t + h > H - EDGE) return;
+      var covered = others.reduce(function (sum, o) {
+        return sum + Math.max(0, Math.min(o.r, one.l + w) - Math.max(o.l, one.l)) *
+                     Math.max(0, Math.min(o.b, one.t + h) - Math.max(o.t, one.t));
+      }, 0);
+      if (!best || covered < best.covered) { best = one; best.covered = covered; }
     });
-    function shift(lo, hi, from, to) {
-      if (hi - lo > to - from - 2 * EDGE) return 0;         /* no shift would show it all */
-      return Math.max(0, from + EDGE - lo) - Math.max(0, hi - to + EDGE);
+    /* A box zoomed until it fills the window leaves no side, so the card takes a corner. */
+    best = best || { x: "l", y: "t", l: EDGE, t: H - EDGE - h };
+    return { x: best.x, y: best.y, dx: best.l - b[best.x], dy: best.t - b[best.y] };
+  }
+  function followBox() {
+    var g = spot && nodeOf(at.box);
+    if (!g) return;
+    var b = within(g.getBoundingClientRect());
+    files.style.transform = "translate(" + Math.round(b[spot.x] + spot.dx) + "px," +
+      Math.round(b[spot.y] + spot.dy) + "px)";
+  }
+  function showFiles() {
+    var step = drawn === at.map && at.box && nodeOf(at.box) && MAPS[at.map].boxes[at.box];
+    spot = null;
+    files.textContent = "";
+    files.scrollTop = 0;
+    files.hidden = !(step && step.code.length);
+    if (files.hidden) return;
+    files.appendChild(el("h3", "", "Files"));
+    step.code.forEach(function (file) {
+      var to = file.href || editor(file);
+      files.appendChild(to ? anchor("", file.text, to) : el("span", "", file.text));
+    });
+    spot = chooseSpot(at.box);
+    followBox();
+  }
+
+  /* A step picked anywhere but on the drawing may be out of sight, so the drawing shifts just
+     far enough to have its box in the window. */
+  function reveal(box) {
+    var b = within(nodeOf(box).getBoundingClientRect());
+    function shift(lo, hi, room) {
+      if (hi - lo > room - 2 * EDGE) return 0;              /* no shift would show it all */
+      return Math.max(0, EDGE - lo) - Math.max(0, hi - room + EDGE);
     }
-    view.x += shift(l, r, w.left, w.right);
-    view.y += shift(t, b, w.top, w.bottom);
+    view.x += shift(b.l, b.r, win.clientWidth);
+    view.y += shift(b.t, b.b, win.clientHeight);
     paint();
   }
 
   var turn = 0;
   async function draw() {
-    var mine = ++turn, name = at.map, box = at.box, map = MAPS[name];
+    var mine = ++turn, name = at.map, map = MAPS[name];
     if (!window.mermaid) {
       $("say").textContent = "The chart is drawn by a library this page fetches, and it could " +
         "not be reached. The panel still holds what the map says.";
@@ -585,16 +647,13 @@ window.PRODUCT = {"open": "joro-awake", "mains": ["joro-awake"], "alone": [], "m
       /* A box is sized to its text, so the face has to be here before it is measured. */
       if (document.fonts) await document.fonts.load('15px "Public Sans"').catch(function () {});
       window.mermaid.initialize(theme());
-      out = await window.mermaid.render("drawing" + mine, chartText(map, box));
+      out = await window.mermaid.render("drawing" + mine, map.chart);
     } catch (e) {
-      if (mine === turn) $("say").textContent = "This chart could not be drawn: " + e.message;
+      if (mine === turn && name === at.map) $("say").textContent = "This chart could not be drawn: " + e.message;
       return;
     }
-    if (mine !== turn) return;                       /* a later click has overtaken this one */
+    if (mine !== turn || name !== at.map) return;    /* a later click has overtaken this one */
     $("say").textContent = "";
-    /* The picked box stays under the reader's eye while the boxes around it make room. */
-    var before = drawn.map === name && box && nodeOf(box);
-    before = before && before.getBoundingClientRect();
     var focused = chart.contains(document.activeElement) && document.activeElement.dataset.box;
     chart.innerHTML = out.svg;
     var svg = chart.querySelector("svg"), bounds = svg.viewBox.baseVal;
@@ -603,69 +662,40 @@ window.PRODUCT = {"open": "joro-awake", "mains": ["joro-awake"], "alone": [], "m
     svg.setAttribute("height", size.h);
     chart.querySelectorAll("g.node").forEach(function (g) {
       var id = g.dataset.id || g.id.replace(/^.*flowchart-/, "").replace(/-\d+$/, "");
-      var step = map.boxes[id];
       g.dataset.box = id;
-      g.classList.toggle("leaf", !step);
-      g.classList.toggle("deeper", !!(step && step.opens));
+      g.classList.toggle("deeper", !!map.boxes[id].opens);
       g.setAttribute("tabindex", "0");
-      g.setAttribute("role", step ? "button" : "link");
+      g.setAttribute("role", "button");
     });
     marks();
     /* A redraw replaces the box a keyboard reader stands on, so they are put back on it. */
-    var again = focused && drawn.map === name && nodeOf(focused);
+    var again = focused && drawn === name && nodeOf(focused);
     if (again) again.focus({ preventScroll: true });
-    if (drawn.map !== name) fit();
-    else if (before) {
-      var after = nodeOf(box).getBoundingClientRect();
-      view.x += before.left + before.width / 2 - after.left - after.width / 2;
-      view.y += before.top + before.height / 2 - after.top - after.height / 2;
-      paint();
-      reveal(box);
-    } else moveTo(view.x, view.y);
-    drawn = { map: name, box: box };
+    var fresh = drawn !== name;
+    drawn = name;
+    if (fresh) fit();
+    else moveTo(view.x, view.y);
+    showFiles();
   }
 
-  /* A click states the step in the panel at once. The chart waits for the double click that
-     would open the smaller map, since drawing the files moves the boxes. The second press is
-     told by the clock and the pointer rather than by the browser's own event, which is lost
-     when the chart is redrawn between the two. */
-  var DOUBLE = 500, WAIT = 250, NEAR = 6, waiting = null;
-  var last = { id: null, when: 0, x: 0, y: 0 };
-  function repeats(e) {
-    return last.id && e.timeStamp - last.when < DOUBLE &&
-      Math.hypot(e.clientX - last.x, e.clientY - last.y) < NEAR;
-  }
-  function activate(id) {
-    var map = MAPS[at.map], step = has(map.boxes, id) ? map.boxes[id] : null;
-    if (!step) {
-      var file = map.boxes[drawn.box].code[+id.slice(1)];
-      var to = file.href || editor(file);
-      if (to) location.href = to;
-      return;
-    }
-    if (at.box !== id) go(at.map, id, WAIT);
-  }
+  /* A click picks a step, and a double click opens the smaller map behind it. */
   win.addEventListener("click", function (e) {
-    if (e.target.closest("#zoomctl")) return;
+    if (e.target.closest("#zoomctl, #files")) return;
     if (travelled) { travelled = false; return; }
     if (!at.map) return;
-    if (repeats(e)) {
-      var opens = MAPS[at.map].boxes[last.id].opens;
-      last.id = null;
-      if (opens) go(opens, null);
-      return;
-    }
-    var g = e.target.closest("g.node"), id = g && g.dataset.box;
-    last = { id: g && has(MAPS[at.map].boxes, id) ? id : null, when: e.timeStamp,
-             x: e.clientX, y: e.clientY };
-    if (g) activate(id);
-    else if (at.box) go(at.map, null);
+    var g = e.target.closest("g.node");
+    if (g && at.box !== g.dataset.box) go(at.map, g.dataset.box, true);
+    else if (!g && at.box) go(at.map, null);
+  });
+  win.addEventListener("dblclick", function (e) {
+    var g = e.target.closest("g.node"), opens = g && MAPS[at.map].boxes[g.dataset.box].opens;
+    if (opens) go(opens, null);
   });
   win.addEventListener("keydown", function (e) {
     var g = e.target.closest("g.node");
     if (!g || (e.key !== "Enter" && e.key !== " ")) return;
     e.preventDefault();
-    activate(g.dataset.box);
+    if (at.box !== g.dataset.box) go(at.map, g.dataset.box);
   });
 
   /* ------------------------------------------------------- the trail and panel --- */
@@ -750,31 +780,37 @@ window.PRODUCT = {"open": "joro-awake", "mains": ["joro-awake"], "alone": [], "m
   }
 
   /* -------------------------------------------------------------- the address --- */
-  function show(map, box, wait) {
+  /* `seen` says the step was picked on the drawing, which then has no reason to move. */
+  function show(map, box, seen) {
     at = { map: has(MAPS, map) ? map : null, box: null };
     if (at.map && has(MAPS[at.map].boxes, box)) at.box = box;
-    clearTimeout(waiting);
     showTrail();
     showPanel();
     if (!at.map) {
       turn += 1;
       chart.innerHTML = "";
       size = { w: 0, h: 0 };
-      drawn = { map: null, box: null };
+      drawn = null;
+      showFiles();
       $("say").textContent = "Pick a map in the panel.";
       return;
     }
     marks();
-    if (wait) waiting = setTimeout(draw, wait);
-    else draw();
+    if (drawn === at.map) {
+      if (at.box && !seen) reveal(at.box);
+      showFiles();
+    } else {
+      showFiles();                           /* the card of the map being left goes at once */
+      draw();
+    }
   }
-  function go(map, box, wait) {
+  function go(map, box, seen) {
     var q = new URLSearchParams();
     if (map) q.set("map", map);
     if (map && box) q.set("box", box);
     var said = q.toString();
     history.pushState(null, "", said ? "?" + said : location.pathname);
-    show(map, box, wait);
+    show(map, box, seen);
   }
   function fromAddress() {
     var q = new URLSearchParams(location.search);
