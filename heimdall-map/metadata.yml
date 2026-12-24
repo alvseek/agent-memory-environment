@@ -4,6 +4,9 @@ map:
   subject: Joro
   kind: an agent-environment product
 documents:
+- id: product
+  label: Product
+  file: product.html
 - id: explorer
   label: Explorer
   file: explorer.html

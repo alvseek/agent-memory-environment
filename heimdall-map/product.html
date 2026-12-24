@@ -1,0 +1,788 @@
+<!-- The Product page: the maps a repository keeps in product-map/, drawn. The build has already
+     resolved every link, so nothing here works out where one goes. Like every page of a map it
+     must declare UTF-8, or every · and — arrives as mojibake when opened as a file. -->
+<meta charset="utf-8">
+<title>Joro - Product</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,600;12..96,800&family=Public+Sans:wght@400;500;600&family=Spline+Sans+Mono:wght@400;500;600&display=swap">
+
+<style>
+/* ─────────────────────────────────────────────────────────────
+   The masthead — one component for every page of a map.
+   It carries the palette it wears, so a page that includes this
+   file states its tokens once and its header cannot drift from
+   the structure page's. build.py injects this file wherever a
+   template holds the masthead-CSS placeholder, and the markup from
+   masthead.html, so the header is written down once.
+   ───────────────────────────────────────────────────────────── */
+
+
+:root {
+  --ground:      #E7ECF2;
+  --surface:     #FFFFFF;
+  --surface-2:   #F3F6FA;
+  --surface-3:   #E9EEF4;
+  --ink:         #0F1620;
+  --ink-2:       #3B4655;
+  --ink-3:       #6E7B8D;
+  --rule:        #C6D0DC;
+  --rule-soft:   #DCE3EB;
+  --accent:      #1B5C87;
+  --accent-soft: #D7E6F1;
+
+  --tone-a: #A6631B;
+  --tone-b: #0E6E86;
+  --tone-c: #6B3FA0;
+  --tone-d: #2C6B41;
+  --tone-e: #8A3A3A;
+
+  /* The two directions a relation can run: what a thing reaches out to, and what
+     reaches in to it. Named by hue, so no page has to agree with another page's
+     meaning, and kept out of the tone series, which is the structure page's five
+     arrowheads. */
+  --peach: #E07A5F;
+  --mauve: #9A6A93;
+
+  /* What a plan does to a thing: adds it, changes it, or removes it. Kept out of
+     the status colours on purpose, because a marked method is not good or bad
+     news, and the three are one hue each so a mark needs no legend to read. */
+  --plan-new: #4C9A5B;
+  --plan-mod: #8A5A2B;
+  --plan-del: #B03636;
+
+  /* What a library tag wears: a fact about the code rather than news about it, so it is kept
+     out of the plan's three colours and out of the two direction hues. */
+  --library-tag: #0E6E86;
+
+  --ok:      #2C6B41;
+  --refused: #A33B3B;
+  --gate:    #8A6D1F;
+  --risk:    #A6631B;
+  --planned: #6E7B8D;
+  --answer:  #6B3FA0;
+
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --ground:      #0C1119;
+    --surface:     #141A25;
+    --surface-2:   #1A2230;
+    --surface-3:   #212B3B;
+    --ink:         #E7EDF6;
+    --ink-2:       #A8B4C6;
+    --ink-3:       #71809A;
+    --rule:        #2A3548;
+    --rule-soft:   #202939;
+    --accent:      #6EB4E2;
+    --accent-soft: #16303F;
+
+    --tone-a: #E0A052;
+    --tone-b: #4FC3D9;
+    --tone-c: #B694E8;
+    --tone-d: #6BC98C;
+    --tone-e: #E88F8F;
+
+    --peach: #F2A98D;
+    --mauve: #C9A0D8;
+
+    --plan-new: #86D69A;
+    --plan-mod: #D9A469;
+    --plan-del: #EE8A8A;
+    --library-tag: #5FB6C9;
+
+    --ok:      #6BC98C;
+    --refused: #E88F8F;
+    --gate:    #D9BC6A;
+    --risk:    #E0A052;
+    --planned: #71809A;
+    --answer:  #B694E8;
+
+    color-scheme: dark;
+  }
+}
+
+:root[data-theme="dark"] {
+  --ground:      #0C1119;
+  --surface:     #141A25;
+  --surface-2:   #1A2230;
+  --surface-3:   #212B3B;
+  --ink:         #E7EDF6;
+  --ink-2:       #A8B4C6;
+  --ink-3:       #71809A;
+  --rule:        #2A3548;
+  --rule-soft:   #202939;
+  --accent:      #6EB4E2;
+  --accent-soft: #16303F;
+
+  --tone-a: #E0A052;
+  --tone-b: #4FC3D9;
+  --tone-c: #B694E8;
+  --tone-d: #6BC98C;
+  --tone-e: #E88F8F;
+
+  --peach: #F2A98D;
+  --mauve: #C9A0D8;
+
+  --plan-new: #86D69A;
+  --plan-mod: #D9A469;
+  --plan-del: #EE8A8A;
+
+  --ok:      #6BC98C;
+  --refused: #E88F8F;
+  --gate:    #D9BC6A;
+  --risk:    #E0A052;
+  --planned: #71809A;
+  --answer:  #B694E8;
+
+  color-scheme: dark;
+}
+
+.mono { font-family: "Spline Sans Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+
+/* One chrome row. `sticky` is what a page that scrolls needs; on the structure
+   page the masthead is a row of a viewport-height grid that never scrolls, so it
+   has no effect there. */
+.masthead {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px;
+  padding: 12px 24px; border-bottom: 1px solid var(--rule); background: var(--surface);
+  position: sticky; top: 0; z-index: 5;
+}
+.wordmark {
+  font-family: "Bricolage Grotesque", ui-sans-serif, system-ui, sans-serif;
+  font-weight: 800; font-size: 21px; letter-spacing: -.02em; margin: 0; color: var(--ink);
+}
+.wordmark .of { color: var(--ink-3); font-weight: 400; }
+.masthead .kind { font-family: "Spline Sans Mono", ui-monospace, monospace; font-size: 13px; color: var(--accent); }
+.masthead .docs { display: flex; align-items: center; gap: 2px; margin-left: 12px; }
+.docs .docseg { font-family: "Spline Sans Mono", ui-monospace, monospace; font-size: 12px;
+  color: var(--ink-3); text-decoration: none; padding: 3px 10px; border-radius: 999px; }
+.docs a.docseg:hover { background: var(--surface-3); color: var(--ink); }
+.docs .docseg.is-here { background: var(--accent-soft); color: var(--accent); }
+.masthead .spacer { flex: 1 1 auto; }
+.eyebrow {
+  font-family: "Spline Sans Mono", ui-monospace, monospace; font-size: 10.5px;
+  letter-spacing: .12em; text-transform: uppercase; color: var(--ink-3);
+}
+
+/* Standing facts about the subject. Every one is counted from the model or
+   measured by a tool — none is typed — and a zero is suppressed, because an
+   absent count means "nothing authored" and a printed 0 would claim "none
+   exist". On the structure page each is a button that opens its list; on a
+   static page it is a span stating the same fact. */
+.stats { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.stat {
+  display: inline-flex; align-items: baseline; gap: 6px; border: 0; padding: 0;
+  background: transparent; font: inherit; font-size: 12px; color: var(--ink-3);
+}
+.stat .v { font-family: "Spline Sans Mono", monospace; font-size: 13px; font-weight: 600; color: var(--ink-2); }
+.stat .k { font-size: 11.5px; }
+button.stat { cursor: pointer; }
+button.stat:hover .v, button.stat:hover .k { color: var(--accent); }
+button.stat:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 2px; }
+.stat.s-debt .v { color: var(--risk); }
+
+/* ─────────────────────────────────────────────────────────────
+   What a plan does to a card on an authored page — the Interfaces,
+   Operations and Infrastructure pages. The three colours are the
+   same three the Explorer's drawing wears for the same three
+   actions, so one legend covers both. The mark is a left rim and a
+   wash, which leaves the card's own shape alone; a card a plan
+   creates is a ghost, written into the page hidden, because a
+   record that does not exist yet must never read as one that does.
+   ───────────────────────────────────────────────────────────── */
+[data-plans].plan-new,
+[data-plans].plan-mod,
+[data-plans].plan-del { border-left-width: 4px; border-left-style: solid; }
+[data-plans].plan-new { border-left-color: var(--plan-new);
+  background: color-mix(in srgb, var(--plan-new) 12%, var(--surface)); }
+[data-plans].plan-mod { border-left-color: var(--plan-mod);
+  background: color-mix(in srgb, var(--plan-mod) 12%, var(--surface)); }
+[data-plans].plan-del { border-left-color: var(--plan-del);
+  background: color-mix(in srgb, var(--plan-del) 12%, var(--surface)); }
+[data-plans].plan-del h3,
+[data-plans].plan-del h4 { text-decoration: line-through; }
+[data-plans].plan-ghost { border-style: dashed; }
+[data-plans] .plan-say { margin: 8px 0 0; padding: 5px 9px; border-radius: 6px;
+  font-size: 12.5px; color: var(--ink-2); background: var(--surface);
+  border-left: 3px solid var(--ink-3); }
+[data-plans].plan-new .plan-say { border-left-color: var(--plan-new); }
+[data-plans].plan-mod .plan-say { border-left-color: var(--plan-mod); }
+[data-plans].plan-del .plan-say { border-left-color: var(--plan-del); }
+
+/* The plan window: the plans this repo authored, and the rows of the picked one, grouped by
+   the page each change shows up on. A row carries its action's colour as a swatch, the thing
+   it names, and what happens to it. The markup is built by engine/plan-layer.js, which every
+   page injects, so these rules live here rather than in one page's own style: four pages,
+   four copies of a window, is four windows that drift apart. */
+#plans { border-bottom: 1px solid var(--rule-soft); padding-bottom: 12px; }
+.plan-list button { display: flex; justify-content: space-between; gap: 8px; align-items: baseline;
+  width: 100%; text-align: left; margin: 0 0 3px;
+  font-family: "Spline Sans Mono", ui-monospace, monospace; font-size: 12px; }
+.plan-list button.on { background: var(--accent-soft); border-color: var(--accent);
+  color: var(--accent); }
+.plan-state { font-size: 9.5px; text-transform: uppercase; letter-spacing: .07em;
+  color: var(--ink-3); }
+.plan-state.open { color: var(--accent); font-weight: 600; }
+#plan-open .note { margin: 8px 0 0; padding: 6px 9px; font-size: 12px; color: var(--ink-2);
+  background: var(--surface-2); border-left: 3px solid var(--ink-3); border-radius: 6px; }
+.plan-row.is-landed .say { color: var(--ink-3); }
+#plan-open { border-top: 1px solid var(--rule-soft); margin-top: 10px; padding-top: 10px; }
+#plan-open .path { font-family: "Spline Sans Mono", ui-monospace, monospace; font-size: 12px;
+  color: var(--ink); margin: 0 0 3px; word-break: break-all; }
+.plan-group { margin: 10px 0 0; }
+.plan-group h3 { font-size: 11px; text-transform: uppercase; letter-spacing: .07em;
+  color: var(--ink-3); margin: 0 0 4px; }
+.plan-row { display: block; width: 100%; text-align: left; border: 0; background: none;
+  padding: 2px 0; margin: 0; border-radius: 0; }
+.plan-row:hover { background: var(--surface-2); }
+.plan-row .act { display: inline-block; width: 8px; height: 8px; border-radius: 2px;
+  margin-right: 6px; vertical-align: middle; background: var(--ink-3); }
+.plan-row.plan-new .act { background: var(--plan-new); }
+.plan-row.plan-mod .act { background: var(--plan-mod); }
+.plan-row.plan-del .act { background: var(--plan-del); }
+.plan-row .what { font-family: "Spline Sans Mono", ui-monospace, monospace; font-size: 11.5px;
+  color: var(--ink); word-break: break-all; }
+.plan-row.plan-del .what { text-decoration: line-through; }
+.plan-row .kind { color: var(--ink-3); font-size: 11px; font-style: italic; }
+.plan-row .say { display: block; color: var(--ink-2); font-size: 12px; margin-left: 14px; }
+/* A row on a page with no drawing to walk reads as a record rather than as something to
+   press, because pressing it would do nothing at all. */
+.plan-row.is-inert { cursor: default; }
+.plan-row.is-inert:hover { background: none; }
+
+/* The tour panel: a picked flow or stop, in the shape the structure page's own panel proved
+   and improved. The markup is built by the Explorer's page script, from the same route the
+   drawing lights, so a number here and a number on a line are the same round trip. The rules
+   live in the shared sheet because they are the page's chrome rather than one drawing's
+   geometry. */
+#tour { border-bottom: 1px solid var(--rule-soft); padding-bottom: 12px; margin-bottom: 14px; }
+#tour .eyebrow { margin: 0 0 2px; }
+#tour h2 { font-size: 17px; margin: 0 0 6px; }
+#tour h3 { font-size: 11px; text-transform: uppercase; letter-spacing: .07em;
+  color: var(--ink-3); margin: 16px 0 5px; }
+#tour .tour-note { margin: 0 0 8px; padding: 7px 10px; border-radius: 6px; font-size: 12.5px;
+  color: var(--ink-2); background: var(--surface-2); border-left: 3px solid var(--accent); }
+#tour .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+#tour .chip { font-family: "Spline Sans Mono", ui-monospace, monospace; font-size: 10.5px;
+  color: var(--ink-2); border: 1px solid var(--rule); border-radius: 999px; padding: 2px 8px; }
+#tour .tour-stop { border-left: 2px solid var(--rule); padding-left: 10px; margin: 12px 0 0; }
+#tour .tour-stop.on { border-left-color: var(--accent); }
+#tour .tour-stop.on .tour-stop-head b { color: var(--accent); }
+#tour .tour-stop-head { margin: 0 0 6px; font-size: 13px; color: var(--ink); }
+#tour .tour-stop-head .kind { color: var(--ink-3); font-size: 10px; text-transform: uppercase;
+  letter-spacing: .07em; margin-left: 6px; }
+#tour .tour-stop-head .n { color: var(--ink-3); font-size: 11px; margin-left: 6px; }
+#tour .tone { display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+  margin-right: 7px; vertical-align: middle; background: var(--ink-3); }
+#tour .tone-a { background: var(--tone-a); }
+#tour .tone-b { background: var(--tone-b); }
+#tour .tone-c { background: var(--tone-c); }
+#tour .tone-d { background: var(--tone-d); }
+#tour .tone-e { background: var(--tone-e); }
+#tour .tour-ex { margin: 0 0 10px; padding: 2px 4px; border-radius: 5px; cursor: pointer; }
+#tour .tour-ex:hover { background: var(--rule-soft); }
+#tour .tour-ex.on { background: var(--rule-soft); box-shadow: inset 2px 0 0 var(--accent); }
+#tour .tour-line { margin: 0 0 4px; font-size: 12px; color: var(--ink-2); }
+#tour .num { display: inline-block; min-width: 18px; height: 18px; line-height: 18px;
+  text-align: center; border-radius: 50%; border: 1px solid var(--rule); font-size: 10.5px;
+  font-family: "Spline Sans Mono", ui-monospace, monospace; color: var(--ink-2);
+  margin-right: 6px; }
+#tour .kind { font-family: "Spline Sans Mono", ui-monospace, monospace; font-size: 10px;
+  color: var(--ink-3); text-transform: uppercase; margin-right: 6px; }
+#tour .half { margin: 0 0 2px 10px; font-size: 12px; color: var(--ink-2); }
+#tour .half .tag { font-family: "Spline Sans Mono", ui-monospace, monospace; font-size: 9.5px;
+  text-transform: uppercase; letter-spacing: .07em; color: var(--ink-3); margin-right: 4px; }
+#tour .half .n { font-family: "Spline Sans Mono", ui-monospace, monospace; font-size: 10.5px;
+  color: var(--ink-3); margin-right: 6px; }
+#tour .shape { font-style: italic; color: var(--ink-3); }
+#tour .mono { font-family: "Spline Sans Mono", ui-monospace, monospace; font-size: 11.5px;
+  color: var(--ink); word-break: break-all; }
+#tour ul.tour-rooms, #tour ul.tour-calls { list-style: none; margin: 0; padding: 0; }
+#tour ul.tour-rooms li, #tour ul.tour-calls li { margin-bottom: 3px; font-size: 12px; }
+#tour .meta { color: var(--ink-3); font-size: 11px; }
+
+/* A document page beside the map carries the plan window in a column of its own, so the
+   window is the same thing on every page. It stacks under the document on a narrow screen,
+   where a column would leave the prose too tight to read. */
+main.doc { max-width: 1320px; display: grid; align-items: start; gap: 26px;
+  grid-template-columns: minmax(0, 1fr) 300px; }
+main.doc > .doc-body { min-width: 0; }
+main.doc > #plans { position: sticky; top: 14px; }
+/* The footer is the page's last line, and the two-column main is wider than the document
+   was, so it takes the same width rather than stopping short of the second column. */
+main.doc ~ .footer { max-width: 1320px; }
+@media (max-width: 1120px) {
+  main.doc { grid-template-columns: minmax(0, 1fr); }
+  main.doc > #plans { position: static; }
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; height: 100vh; display: flex; flex-direction: column; overflow: hidden;
+  background: var(--ground); color: var(--ink);
+  font-family: "Public Sans", system-ui, sans-serif; font-size: 15px; line-height: 1.5; }
+main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 380px; }
+#stage { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+#trail { padding: 10px 22px; font-size: 13px; color: var(--ink-3);
+  border-bottom: 1px solid var(--rule-soft); }
+#trail button { border: 0; background: none; padding: 0; font: inherit; color: var(--accent);
+  cursor: pointer; }
+#trail button:hover { text-decoration: underline; }
+#trail b { color: var(--ink); font-weight: 600; }
+#trail .sep { margin: 0 8px; }
+#window { position: relative; flex: 1; min-height: 0; overflow: hidden; touch-action: none;
+  cursor: grab; }
+#window.dragging, #window.dragging * { cursor: grabbing !important; }
+#chart { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+#chart svg { display: block; max-width: none !important; user-select: none; }
+#say { position: absolute; inset: 0; display: grid; place-items: center; padding: 30px;
+  text-align: center; color: var(--ink-3); pointer-events: none; }
+#say:empty { display: none; }
+
+/* A box opens something, so it reads as pressable; one with a smaller map behind it wears a
+   heavier edge, and the picked one the page's accent. Mermaid scopes its own rules by the
+   drawing's id, which is what the !important answers. */
+#chart g.node { cursor: pointer; outline: none; }
+#chart g.node.deeper > rect { stroke-width: 3px !important; }
+#chart g.node:focus-visible > rect { stroke-width: 3px !important; }
+#chart g.node.picked > rect { stroke: var(--accent) !important; stroke-width: 3px !important;
+  fill: var(--accent-soft) !important; }
+#chart g.node.leaf > rect { fill: var(--surface-2) !important; stroke: var(--rule) !important; }
+
+#zoomctl { position: absolute; right: 22px; bottom: 22px; display: flex;
+  flex-direction: column; gap: 6px; }
+#zoomctl button { min-width: 32px; height: 32px; padding: 0; font-size: 17px; line-height: 1;
+  border-radius: 8px; box-shadow: 0 1px 4px rgba(0, 0, 0, .18); cursor: pointer;
+  background: var(--surface); border: 1px solid var(--rule); color: var(--ink); }
+#zoomctl button:hover { background: var(--surface-2); }
+
+#panel { overflow-y: auto; padding: 20px 22px 40px; background: var(--surface);
+  border-left: 1px solid var(--rule-soft); }
+#panel .eyebrow { text-transform: uppercase; letter-spacing: .08em; font-size: 10px;
+  color: var(--ink-3); }
+#panel h2 { font-family: "Bricolage Grotesque", sans-serif; font-size: 19px; line-height: 1.25;
+  margin: 2px 0 8px; }
+#panel h3 { font-size: 11px; text-transform: uppercase; letter-spacing: .07em;
+  color: var(--ink-3); margin: 20px 0 6px; }
+#panel p { margin: 0 0 10px; color: var(--ink-2); }
+#panel ul { list-style: none; margin: 0; padding: 0; }
+#panel li { margin: 0 0 7px; }
+#panel .status { display: inline-block; font-size: 11.5px; color: var(--ink-2);
+  border: 1px dashed var(--ink-3); border-radius: 999px; padding: 1px 9px; margin-bottom: 10px; }
+#panel .status.confirmed { border-style: solid; }
+#panel a, #panel button.link { color: var(--accent); text-decoration: none; }
+#panel a:hover, #panel button.link:hover { text-decoration: underline; }
+#panel button.link { border: 0; background: none; padding: 0; font: inherit; text-align: left;
+  cursor: pointer; }
+#panel .mono { font-family: "Spline Sans Mono", ui-monospace, monospace; font-size: 12.5px; }
+#panel .path { display: block; color: var(--ink-3); font-size: 11.5px; word-break: break-all; }
+#panel a.editor { font-size: 11.5px; margin-left: 8px; white-space: nowrap; }
+#panel button.open { display: block; width: 100%; margin: 4px 0 0; padding: 8px 12px;
+  text-align: left; font: inherit; cursor: pointer; border-radius: 8px;
+  border: 1px solid var(--accent); background: var(--accent-soft); color: var(--accent); }
+@media (max-width: 820px) {
+  main { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) 42vh; }
+  #panel { border-left: 0; border-top: 1px solid var(--rule-soft); }
+}
+</style>
+
+<!-- The masthead — one component for every page of a map, filled by build.py.
+     The wordmark names the tool and the subject, the kind says what the subject
+     is, the nav moves between the pages, and the stats are the standing facts
+     about the subject, rendered by the build so every page states the same ones. -->
+<header class="masthead">
+  <h1 class="wordmark">Heimdall Map <span class="of">of</span> Joro</h1>
+  <span class="kind mono">an agent-environment product</span>
+  <nav class="docs" aria-label="Pages"><span class="docseg is-here">Product</span><a class="docseg" href="explorer.html">Explorer</a></nav>
+  <span class="spacer"></span>
+  <span class="stats" id="stats"><span class="stat s-gen" title="When this page was built"><span class="v">2026-12-24</span></span></span>
+</header>
+
+
+<main>
+  <section id="stage" aria-label="The map">
+    <nav id="trail" aria-label="Where this map sits"></nav>
+    <div id="window">
+      <div id="chart"></div>
+      <div id="say" role="status"></div>
+      <div id="zoomctl">
+        <button id="zoomIn" title="Zoom in" aria-label="Zoom in">+</button>
+        <button id="zoomOut" title="Zoom out" aria-label="Zoom out">−</button>
+        <button id="fit" title="Fit the drawing" aria-label="Fit the drawing"
+                style="padding:0 8px;font-size:12px">Fit</button>
+      </div>
+    </div>
+  </section>
+  <aside id="panel" aria-label="What is picked"></aside>
+</main>
+
+<script src="https://unpkg.com/mermaid@11.17.2/dist/mermaid.min.js"></script>
+<script>
+window.PRODUCT = {"open": "joro-awake", "mains": ["joro-awake"], "alone": [], "maps": {"joro-awake-keep-awake": {"title": "Keep the PC awake while work is open", "statement": "What Joro does about once a second, from looking up the open work to recording whether it is keeping the PC awake.", "repo": "joro-awake", "chart": "flowchart TD\n  look_up[\"Look up the open work\"]\n  forget_closed[\"Forget work whose app has closed\"]\n  assume_open[\"Treat unreadable work as still open\"]\n  ask_windows[\"Ask Windows to stay awake\"]\n  ask_again[\"Ask again after a long gap\"]\n  withdraw[\"Withdraw the request\"]\n  record_state[\"Record the current state\"]\n  look_up -->|the app is gone| forget_closed\n  look_up -->|a record cannot be read| assume_open\n  look_up -->|work is open| ask_windows\n  look_up -->|no work is open| withdraw\n  forget_closed -->|other work is open| ask_windows\n  forget_closed -->|nothing else is open| withdraw\n  assume_open --> ask_windows\n  ask_windows -->|over ten seconds since the last look| ask_again\n  ask_windows --> record_state\n  ask_again --> record_state\n  withdraw --> record_state\n  record_state -->|a second later| look_up\n  classDef derived stroke-dasharray: 5 5\n  class look_up,forget_closed,assume_open,ask_windows,ask_again,withdraw,record_state derived\n", "trail": [{"map": "joro-awake", "box": "keep_awake"}], "boxes": {"look_up": {"label": "Look up the open work", "status": "derived", "prose": "Reads what Claude Code and OpenCode have reported and not yet finished.", "opens": null, "see": [{"map": "joro-awake", "box": "notice_work", "label": "Notice when agent work starts and finishes"}], "ways": [{"text": "keep_awake run", "href": "explorer.html?way=keep-awake-run"}], "code": [{"text": "keep_awake.py:254", "path": "joro-awake/scripts/windows/keep_awake.py", "line": "254", "href": "explorer.html?sel=joro-awake%2Fscripts%2Fwindows%2Fkeep_awake.py", "place": "../joro-awake/scripts/windows/keep_awake.py"}, {"text": "keep_awake.py:327", "path": "joro-awake/scripts/windows/keep_awake.py", "line": "327", "href": "explorer.html?sel=joro-awake%2Fscripts%2Fwindows%2Fkeep_awake.py", "place": "../joro-awake/scripts/windows/keep_awake.py"}], "libs": []}, "forget_closed": {"label": "Forget work whose app has closed", "status": "derived", "prose": "An app that crashed or closed without reporting the end cannot hold the PC awake forever. The other commands clear such work too, whenever they look up the state.", "opens": null, "see": [], "ways": [{"text": "keep_awake run", "href": "explorer.html?way=keep-awake-run"}, {"text": "keep_awake start", "href": "explorer.html?way=keep-awake-start"}, {"text": "keep_awake status", "href": "explorer.html?way=keep-awake-status"}, {"text": "keep_awake stop", "href": "explorer.html?way=keep-awake-stop"}, {"text": "keep_awake exit", "href": "explorer.html?way=keep-awake-exit"}], "code": [{"text": "keep_awake.py:262", "path": "joro-awake/scripts/windows/keep_awake.py", "line": "262", "href": "explorer.html?sel=joro-awake%2Fscripts%2Fwindows%2Fkeep_awake.py", "place": "../joro-awake/scripts/windows/keep_awake.py"}], "libs": []}, "assume_open": {"label": "Treat unreadable work as still open", "status": "derived", "prose": "When Joro cannot tell, it keeps the PC awake, and the tray icon warns that activity is uncertain.", "opens": null, "see": [], "ways": [{"text": "keep_awake run", "href": "explorer.html?way=keep-awake-run"}], "code": [{"text": "keep_awake.py:268", "path": "joro-awake/scripts/windows/keep_awake.py", "line": "268", "href": "explorer.html?sel=joro-awake%2Fscripts%2Fwindows%2Fkeep_awake.py", "place": "../joro-awake/scripts/windows/keep_awake.py"}, {"text": "keep_awake.py:328", "path": "joro-awake/scripts/windows/keep_awake.py", "line": "328", "href": "explorer.html?sel=joro-awake%2Fscripts%2Fwindows%2Fkeep_awake.py", "place": "../joro-awake/scripts/windows/keep_awake.py"}], "libs": []}, "ask_windows": {"label": "Ask Windows to stay awake", "status": "derived", "prose": "One request covers all open work and is held from one look to the next. It covers the system, not the screen.", "opens": null, "see": [], "ways": [{"text": "keep_awake run", "href": "explorer.html?way=keep-awake-run"}], "code": [{"text": "keep_awake.py:335", "path": "joro-awake/scripts/windows/keep_awake.py", "line": "335", "href": "explorer.html?sel=joro-awake%2Fscripts%2Fwindows%2Fkeep_awake.py", "place": "../joro-awake/scripts/windows/keep_awake.py"}, {"text": "power.py:99", "path": "joro-awake/scripts/windows/joro_watcher/power.py", "line": "99", "href": "explorer.html?sel=joro-awake%2Fscripts%2Fwindows%2Fjoro_watcher%2Fpower.py", "place": "../joro-awake/scripts/windows/joro_watcher/power.py"}], "libs": [{"text": "ctypes", "href": "explorer.html?lib=ctypes"}]}, "ask_again": {"label": "Ask again after a long gap", "status": "derived", "prose": "A long gap suggests the PC slept, and Windows may have dropped the request. Joro discards the old one and makes a new one if work is still open.", "opens": null, "see": [], "ways": [{"text": "keep_awake run", "href": "explorer.html?way=keep-awake-run"}], "code": [{"text": "keep_awake.py:322", "path": "joro-awake/scripts/windows/keep_awake.py", "line": "322", "href": "explorer.html?sel=joro-awake%2Fscripts%2Fwindows%2Fkeep_awake.py", "place": "../joro-awake/scripts/windows/keep_awake.py"}, {"text": "keep_awake.py:331", "path": "joro-awake/scripts/windows/keep_awake.py", "line": "331", "href": "explorer.html?sel=joro-awake%2Fscripts%2Fwindows%2Fkeep_awake.py", "place": "../joro-awake/scripts/windows/keep_awake.py"}], "libs": []}, "withdraw": {"label": "Withdraw the request", "status": "derived", "prose": "", "opens": null, "see": [{"map": "joro-awake", "box": "let_sleep", "label": "Let the PC sleep when the work is done"}], "ways": [{"text": "keep_awake run", "href": "explorer.html?way=keep-awake-run"}], "code": [{"text": "keep_awake.py:340", "path": "joro-awake/scripts/windows/keep_awake.py", "line": "340", "href": "explorer.html?sel=joro-awake%2Fscripts%2Fwindows%2Fkeep_awake.py", "place": "../joro-awake/scripts/windows/keep_awake.py"}, {"text": "power.py:110", "path": "joro-awake/scripts/windows/joro_watcher/power.py", "line": "110", "href": "explorer.html?sel=joro-awake%2Fscripts%2Fwindows%2Fjoro_watcher%2Fpower.py", "place": "../joro-awake/scripts/windows/joro_watcher/power.py"}], "libs": []}, "record_state": {"label": "Record the current state", "status": "derived", "prose": "The tray icon and the status command read this record. The tray warns if it is more than ten seconds old.", "opens": null, "see": [{"map": "joro-awake", "box": "show_state", "label": "Show whether Joro is keeping the PC awake"}], "ways": [{"text": "keep_awake run", "href": "explorer.html?way=keep-awake-run"}], "code": [{"text": "keep_awake.py:348", "path": "joro-awake/scripts/windows/keep_awake.py", "line": "348", "href": "explorer.html?sel=joro-awake%2Fscripts%2Fwindows%2Fkeep_awake.py", "place": "../joro-awake/scripts/windows/keep_awake.py"}], "libs": []}}}, "joro-awake": {"title": "Joro Awake", "statement": "How a Windows PC is kept awake while Claude Code or OpenCode is working, and allowed to sleep once that work is done.", "repo": "joro-awake", "chart": "flowchart TD\n  package[\"Package a release\"]\n  install[\"Install Joro on the PC\"]\n  sign_in[\"Choose whether Joro starts at sign-in\"]\n  start[\"Start monitoring\"]\n  notice_work[\"Notice when agent work starts and finishes\"]\n  keep_awake[\"Keep the PC awake while work is open\"]\n  let_sleep[\"Let the PC sleep when the work is done\"]\n  show_state[\"Show whether Joro is keeping the PC awake\"]\n  check_others[\"Check what is asking Windows to stay awake\"]\n  stop[\"Stop monitoring\"]\n  uninstall[\"Uninstall Joro\"]\n  package -->|the package carries the installer| install\n  install -->|start it now| start\n  install -->|optional| sign_in\n  sign_in -->|at the next sign-in, if on| start\n  start -->|watches for open work| notice_work\n  notice_work -->|work is open| keep_awake\n  keep_awake -->|no open work is left| let_sleep\n  let_sleep -->|new work starts| notice_work\n  start -->|opens the tray icon| show_state\n  keep_awake -->|current state| show_state\n  let_sleep -->|current state| show_state\n  show_state -->|from the tray menu| check_others\n  show_state -->|Exit in the tray menu| stop\n  stop -->|once no work is open| uninstall\n  classDef derived stroke-dasharray: 5 5\n  class package,install,sign_in,start,notice_work,keep_awake,let_sleep,show_state,check_others,stop,uninstall derived\n", "trail": [], "boxes": {"package": {"label": "Package a release", "status": "derived", "prose": "A maintainer's step: a versioned ZIP of a fixed list of files, with a SHA-256 checksum beside it. The code does not show where it is published.", "opens": null, "see": [], "ways": [{"text": "build_joro_awake_package", "href": "explorer.html?way=build-joro-awake-package"}], "code": [{"text": "build_joro_awake_package.py:59", "path": "setup-scripts/build_joro_awake_package.py", "line": "59", "href": "explorer.html?sel=setup-scripts%2Fbuild_joro_awake_package.py", "place": "../setup-scripts/build_joro_awake_package.py"}], "libs": [{"text": "zipfile", "href": "explorer.html?lib=zipfile"}]}, "install": {"label": "Install Joro on the PC", "status": "derived", "prose": "Puts Joro in the person's local app data and connects it to Claude Code and OpenCode, with a skill for each. It backs up Claude's settings before changing them and refuses to overwrite a file somebody else changed. It neither starts monitoring nor turns on starting at sign-in.", "opens": null, "see": [], "ways": [{"text": "setup-scripts/install_keep_awake", "href": "explorer.html?way=setup-scripts-install-keep-awake"}, {"text": "joro-awake/setup-scripts/install_keep_awake", "href": "explorer.html?way=joro-awake-setup-scripts-install-keep-awake"}], "code": [{"text": "install_keep_awake.py:114", "path": "joro-awake/setup-scripts/install_keep_awake.py", "line": "114", "href": "explorer.html?sel=joro-awake%2Fsetup-scripts%2Finstall_keep_awake.py", "place": "../joro-awake/setup-scripts/install_keep_awake.py"}, {"text": "install_keep_awake.py:11", "path": "setup-scripts/install_keep_awake.py", "line": "11", "href": "explorer.html?sel=setup-scripts%2Finstall_keep_awake.py", "place": "../setup-scripts/install_keep_awake.py"}], "libs": [{"text": "venv", "href": "explorer.html?lib=venv"}]}, "sign_in": {"label": "Choose whether Joro starts at sign-in", "status": "derived", "prose": "Turned on or off by command or with \"Run at startup\" in the tray menu.", "opens": null, "see": [], "ways": [{"text": "keep_awake startup-on", "href": "explorer.html?way=keep-awake-startup-on"}, {"text": "keep_awake startup-off", "href": "explorer.html?way=keep-awake-startup-off"}, {"text": "keep_awake tray", "href": "explorer.html?way=keep-awake-tray"}], "code": [{"text": "keep_awake.py:451", "path": "joro-awake/scripts/windows/keep_awake.py", "line": "451", "href": "explorer.html?sel=joro-awake%2Fscripts%2Fwindows%2Fkeep_awake.py", "place": "../joro-awake/scripts/windows/keep_awake.py"}, {"text": "tray.py:156", "path": "joro-awake/scripts/windows/joro_watcher/tray.py", "line": "156", "href": "explorer.html?sel=joro-awake%2Fscripts%2Fwindows%2Fjoro_watcher%2Ftray.py", "place": "../joro-awake/scripts/windows/joro_watcher/tray.py"}], "libs": [{"text": "winreg", "href": "explorer.html?lib=winreg"}]}, "start": {"label": "Start monitoring", "status": "derived", "prose": "Starts one background helper, which opens the tray icon. If the helper is already running, only a missing tray icon is opened again. Monitoring carries on even if the icon cannot open.", "opens": null, "see": [], "ways": [{"text": "keep_awake start", "href": "explorer.html?way=keep-awake-start"}, {"text": "keep_awake run", "href": "explorer.html?way=keep-awake-run"}], "code": [{"text": "keep_awake.py:421", "path": "joro-awake/scripts/windows/keep_awake.py", "line": "421", "href": "explorer.html?sel=joro-awake%2Fscripts%2Fwindows%2Fkeep_awake.py", "place": "../joro-awake/scripts/windows/keep_awake.py"}, {"text": "keep_awake.py:293", "path": "joro-awake/scripts/windows/keep_awake.py", "line": "293", "href": "explorer.html?sel=joro-awake%2Fscripts%2Fwindows%2Fkeep_awake.py", "place": "../joro-awake/scripts/windows/keep_awake.py"}, {"text": "keep_awake.py:401", "path": "joro-awake/scripts/windows/keep_awake.py", "line": "401", "href": "explorer.html?sel=joro-awake%2Fscripts%2Fwindows%2Fkeep_awake.py", "place": "../joro-awake/scripts/windows/keep_awake.py"}], "libs": []}, "notice_work": {"label": "Notice when agent work starts and finishes", "status": "derived", "prose": "Claude Code and OpenCode report their own work; the person does nothing. Claude Code's work stays open while a background task, scheduled wakeup or subagent remains. OpenCode's shell commands count as work too, while a session waiting for the person's answer does not. Work is recorded even when monitoring is off, but nothing here starts monitoring.", "opens": null, "see": [], "ways": [{"text": "keep_awake hook", "href": "explorer.html?way=keep-awake-hook"}, {"text": "keep_awake event", "href": "explorer.html?way=keep-awake-event"}], "code": [{"text": "register.ts:48", "path": "joro-awake/integrations/claude/joro-keep-awake/hooks/register.ts", "line": "48", "href": null, "place": "../joro-awake/integrations/claude/joro-keep-awake/hooks/register.ts"}, {"text": "rule.ts:44", "path": "joro-awake/integrations/claude/joro-keep-awake/hooks/rule.ts", "line": "44", "href": null, "place": "../joro-awake/integrations/claude/joro-keep-awake/hooks/rule.ts"}, {"text": "index.js:103", "path": "joro-awake/integrations/opencode/index.js", "line": "103", "href": "explorer.html?sel=joro-awake%2Fintegrations%2Fopencode%2Findex.js", "place": "../joro-awake/integrations/opencode/index.js"}, {"text": "keep_awake.py:182", "path": "joro-awake/scripts/windows/keep_awake.py", "line": "182", "href": "explorer.html?sel=joro-awake%2Fscripts%2Fwindows%2Fkeep_awake.py", "place": "../joro-awake/scripts/windows/keep_awake.py"}], "libs": []}, "keep_awake": {"label": "Keep the PC awake while work is open", "status": "derived", "prose": "Asks Windows not to sleep for as long as any work is open. It does not ask for the screen to stay on, and it reports that protection on battery is unverified.", "opens": "joro-awake-keep-awake", "see": [], "ways": [{"text": "keep_awake run", "href": "explorer.html?way=keep-awake-run"}], "code": [{"text": "keep_awake.py:320", "path": "joro-awake/scripts/windows/keep_awake.py", "line": "320", "href": "explorer.html?sel=joro-awake%2Fscripts%2Fwindows%2Fkeep_awake.py", "place": "../joro-awake/scripts/windows/keep_awake.py"}], "libs": []}, "let_sleep": {"label": "Let the PC sleep when the work is done", "status": "derived", "prose": "Joro withdraws its own request and keeps monitoring. Windows decides when to sleep, and another app may still be holding the PC awake.", "opens": null, "see": [], "ways": [{"text": "keep_awake run", "href": "explorer.html?way=keep-awake-run"}], "code": [{"text": "keep_awake.py:340", "path": "joro-awake/scripts/windows/keep_awake.py", "line": "340", "href": "explorer.html?sel=joro-awake%2Fscripts%2Fwindows%2Fkeep_awake.py", "place": "../joro-awake/scripts/windows/keep_awake.py"}, {"text": "power.py:121", "path": "joro-awake/scripts/windows/joro_watcher/power.py", "line": "121", "href": "explorer.html?sel=joro-awake%2Fscripts%2Fwindows%2Fjoro_watcher%2Fpower.py", "place": "../joro-awake/scripts/windows/joro_watcher/power.py"}], "libs": []}, "show_state": {"label": "Show whether Joro is keeping the PC awake", "status": "derived", "prose": "The tray icon has four looks: keeping awake (naming Claude Code or OpenCode), idle, idle while another app prevents sleep, and a warning. The warning covers monitoring that has stopped, failed or cannot be sure. The status command gives Joro's own state as text.", "opens": null, "see": [], "ways": [{"text": "keep_awake tray", "href": "explorer.html?way=keep-awake-tray"}, {"text": "keep_awake status", "href": "explorer.html?way=keep-awake-status"}], "code": [{"text": "tray.py:17", "path": "joro-awake/scripts/windows/joro_watcher/tray.py", "line": "17", "href": "explorer.html?sel=joro-awake%2Fscripts%2Fwindows%2Fjoro_watcher%2Ftray.py", "place": "../joro-awake/scripts/windows/joro_watcher/tray.py"}, {"text": "tray.py:51", "path": "joro-awake/scripts/windows/joro_watcher/tray.py", "line": "51", "href": "explorer.html?sel=joro-awake%2Fscripts%2Fwindows%2Fjoro_watcher%2Ftray.py", "place": "../joro-awake/scripts/windows/joro_watcher/tray.py"}, {"text": "keep_awake.py:283", "path": "joro-awake/scripts/windows/keep_awake.py", "line": "283", "href": "explorer.html?sel=joro-awake%2Fscripts%2Fwindows%2Fkeep_awake.py", "place": "../joro-awake/scripts/windows/keep_awake.py"}], "libs": [{"text": "pystray", "href": "explorer.html?lib=pystray"}, {"text": "PIL", "href": "explorer.html?lib=PIL"}]}, "check_others": {"label": "Check what is asking Windows to stay awake", "status": "derived", "prose": "\"Check power requests…\" asks for administrator approval, takes one report from Windows, and opens a window with a summary and the full report. Joro's own request is listed there too.", "opens": null, "see": [], "ways": [{"text": "keep_awake tray", "href": "explorer.html?way=keep-awake-tray"}, {"text": "snapshot_viewer", "href": "explorer.html?way=snapshot-viewer"}], "code": [{"text": "tray.py:205", "path": "joro-awake/scripts/windows/joro_watcher/tray.py", "line": "205", "href": "explorer.html?sel=joro-awake%2Fscripts%2Fwindows%2Fjoro_watcher%2Ftray.py", "place": "../joro-awake/scripts/windows/joro_watcher/tray.py"}, {"text": "power_snapshot.py:203", "path": "joro-awake/scripts/windows/joro_watcher/power_snapshot.py", "line": "203", "href": "explorer.html?sel=joro-awake%2Fscripts%2Fwindows%2Fjoro_watcher%2Fpower_snapshot.py", "place": "../joro-awake/scripts/windows/joro_watcher/power_snapshot.py"}, {"text": "snapshot_viewer.py:40", "path": "joro-awake/scripts/windows/joro_watcher/snapshot_viewer.py", "line": "40", "href": "explorer.html?sel=joro-awake%2Fscripts%2Fwindows%2Fjoro_watcher%2Fsnapshot_viewer.py", "place": "../joro-awake/scripts/windows/joro_watcher/snapshot_viewer.py"}], "libs": [{"text": "tkinter", "href": "explorer.html?lib=tkinter"}]}, "stop": {"label": "Stop monitoring", "status": "derived", "prose": "Stopping ends any request to stay awake, even while work is open. The stop command leaves the tray icon up, showing a warning; the exit command and the tray's Exit close both.", "opens": null, "see": [], "ways": [{"text": "keep_awake stop", "href": "explorer.html?way=keep-awake-stop"}, {"text": "keep_awake exit", "href": "explorer.html?way=keep-awake-exit"}, {"text": "keep_awake tray", "href": "explorer.html?way=keep-awake-tray"}], "code": [{"text": "keep_awake.py:496", "path": "joro-awake/scripts/windows/keep_awake.py", "line": "496", "href": "explorer.html?sel=joro-awake%2Fscripts%2Fwindows%2Fkeep_awake.py", "place": "../joro-awake/scripts/windows/keep_awake.py"}, {"text": "tray.py:109", "path": "joro-awake/scripts/windows/joro_watcher/tray.py", "line": "109", "href": "explorer.html?sel=joro-awake%2Fscripts%2Fwindows%2Fjoro_watcher%2Ftray.py", "place": "../joro-awake/scripts/windows/joro_watcher/tray.py"}], "libs": []}, "uninstall": {"label": "Uninstall Joro", "status": "derived", "prose": "Refuses while any work is open. Otherwise it stops monitoring, turns off starting at sign-in, disconnects Claude Code and removes the files it installed. Files the person changed, backups and logs stay.", "opens": null, "see": [], "ways": [{"text": "joro-awake/setup-scripts/install_keep_awake --uninstall", "href": "explorer.html?way=joro-awake-setup-scripts-install-keep-awake-uninstall"}, {"text": "setup-scripts/install_keep_awake", "href": "explorer.html?way=setup-scripts-install-keep-awake"}], "code": [{"text": "install_keep_awake.py:158", "path": "joro-awake/setup-scripts/install_keep_awake.py", "line": "158", "href": "explorer.html?sel=joro-awake%2Fsetup-scripts%2Finstall_keep_awake.py", "place": "../joro-awake/setup-scripts/install_keep_awake.py"}], "libs": []}}}}};
+(function () {
+  "use strict";
+  var MAPS = window.PRODUCT.maps;
+  var at = { map: null, box: null };      /* what is open, and the box picked in it */
+  var drawn = { map: null, box: null };   /* what the chart shows, which trails `at` by a click */
+  var $ = function (id) { return document.getElementById(id); };
+  var win = $("window"), chart = $("chart"), panel = $("panel");
+
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+  }
+  function has(o, k) { return k != null && Object.prototype.hasOwnProperty.call(o, k); }
+  /* An editor opens a file by where it stands on this disk, which only the open page knows. A
+     page read over the network stands on no disk of the reader's, so it offers none. */
+  function editor(file) {
+    if (location.protocol !== "file:") return null;
+    return "vscode://file" + new URL(file.place, location.href).pathname +
+      (file.line ? ":" + file.line : "");
+  }
+  function press(cls, text, act) {
+    var b = el("button", cls, text);
+    b.type = "button";
+    b.addEventListener("click", act);
+    return b;
+  }
+
+  /* ------------------------------------------------ the view: wheel, drag, fit --- */
+  /* The gestures are the Explorer's, so a reader moving between the two pages keeps one set
+     of habits: the wheel moves, Shift turns it sideways, Ctrl zooms about the pointer, a drag
+     moves from anywhere, and the view stops where the drawing does. */
+  var MARGIN = 60, FIT = 40, LINE = 32, MIN = 0.1, MAX = 5;
+  var view = { x: 0, y: 0, k: 1 }, size = { w: 0, h: 0 };
+
+  /* `from` is where the view already stands. Holding a picked box still can leave it past the
+     stop, and a move from there may go back in or stay, but no further out. */
+  function clampAxis(p, from, length, room) {
+    var lo = room - MARGIN - length, hi = MARGIN;
+    if (length + 2 * MARGIN <= room) { lo = MARGIN; hi = room - MARGIN - length; }
+    return Math.min(Math.max(hi, from), Math.max(Math.min(lo, from), p));
+  }
+  function paint() {
+    chart.style.transform = "translate(" + view.x + "px," + view.y + "px) scale(" + view.k + ")";
+  }
+  function moveTo(x, y) {
+    view.x = clampAxis(x, view.x, size.w * view.k, win.clientWidth);
+    view.y = clampAxis(y, view.y, size.h * view.k, win.clientHeight);
+    paint();
+  }
+  function zoomAt(px, py, k) {
+    k = Math.min(MAX, Math.max(MIN, k));
+    var x = px - (px - view.x) * k / view.k, y = py - (py - view.y) * k / view.k;
+    view.k = k;
+    view.x = clampAxis(x, MARGIN, size.w * k, win.clientWidth);
+    view.y = clampAxis(y, MARGIN, size.h * k, win.clientHeight);
+    paint();
+  }
+  function fit() {
+    if (!size.w) return;
+    var w = win.clientWidth, h = win.clientHeight;
+    view.k = Math.max(MIN, Math.min(1.5, (w - 2 * FIT) / size.w, (h - 2 * FIT) / size.h));
+    view.x = (w - size.w * view.k) / 2;
+    view.y = (h - size.h * view.k) / 2;
+    paint();
+  }
+  win.addEventListener("wheel", function (e) {
+    e.preventDefault();
+    var unit = e.deltaMode === 0 ? 1 : (e.deltaMode === 1 ? LINE : win.clientHeight);
+    var dx = e.deltaX * unit, dy = e.deltaY * unit;
+    if (e.ctrlKey) {
+      var r = win.getBoundingClientRect();
+      zoomAt(e.clientX - r.left, e.clientY - r.top, view.k * Math.exp(-dy * 0.002));
+      return;
+    }
+    if (e.shiftKey && !dx) { dx = dy; dy = 0; }
+    moveTo(view.x - dx, view.y - dy);
+  }, { passive: false });
+
+  /* A press that travels is a drag, and the click the browser sends after it is dropped. */
+  var drag = null, travelled = false;
+  win.addEventListener("pointerdown", function (e) {
+    travelled = false;
+    if (e.button !== 0 || e.target.closest("#zoomctl")) return;
+    drag = { x: e.clientX, y: e.clientY, vx: view.x, vy: view.y };
+  });
+  window.addEventListener("pointermove", function (e) {
+    if (!drag) return;
+    var dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    if (!travelled && Math.hypot(dx, dy) < 5) return;
+    travelled = true;
+    win.classList.add("dragging");
+    moveTo(drag.vx + dx, drag.vy + dy);
+  });
+  function drop() { drag = null; win.classList.remove("dragging"); }
+  window.addEventListener("pointerup", drop);
+  window.addEventListener("pointercancel", drop);
+  window.addEventListener("blur", drop);
+  window.addEventListener("resize", function () { if (size.w) moveTo(view.x, view.y); });
+  function middle(factor) { zoomAt(win.clientWidth / 2, win.clientHeight / 2, view.k * factor); }
+  $("zoomIn").addEventListener("click", function () { middle(1.25); });
+  $("zoomOut").addEventListener("click", function () { middle(0.8); });
+  $("fit").addEventListener("click", fit);
+
+  /* ---------------------------------------------------------------- the chart --- */
+  function theme() {
+    var css = getComputedStyle(document.documentElement);
+    var c = function (name) { return css.getPropertyValue(name).trim(); };
+    return { startOnLoad: false, securityLevel: "strict", theme: "base",
+      themeVariables: { fontFamily: '"Public Sans", system-ui, sans-serif', fontSize: "15px",
+        primaryColor: c("--surface"), primaryTextColor: c("--ink"),
+        primaryBorderColor: c("--ink-3"), lineColor: c("--ink-3"), textColor: c("--ink"),
+        edgeLabelBackground: c("--ground") } };
+  }
+  /* The picked step's files join the chart as leaves. Their ids start with a capital, which
+     no box a person names may do, so the two can never meet. */
+  function chartText(map, box) {
+    var text = map.chart;
+    if (box) {
+      map.boxes[box].code.forEach(function (file, i) {
+        text += '\nF' + i + '["' + file.text.replace(/"/g, "'") + '"]\n' + box + " -.-> F" + i;
+      });
+    }
+    return text;
+  }
+  function nodeOf(id) { return chart.querySelector('g.node[data-box="' + id + '"]'); }
+  function marks() {
+    chart.querySelectorAll("g.node").forEach(function (g) {
+      g.classList.toggle("picked", g.dataset.box === at.box);
+    });
+  }
+
+  /* The files a click brought are what it was for, so the drawing shifts by as much as it
+     takes to have them in the window, and by nothing when they already are. */
+  function reveal(box) {
+    var EDGE = 14, w = win.getBoundingClientRect(), l = Infinity, t = Infinity, r = -l, b = -l;
+    [nodeOf(box)].concat(Array.from(chart.querySelectorAll("g.node.leaf"))).forEach(function (g) {
+      var one = g.getBoundingClientRect();
+      l = Math.min(l, one.left); t = Math.min(t, one.top);
+      r = Math.max(r, one.right); b = Math.max(b, one.bottom);
+    });
+    function shift(lo, hi, from, to) {
+      if (hi - lo > to - from - 2 * EDGE) return 0;         /* no shift would show it all */
+      return Math.max(0, from + EDGE - lo) - Math.max(0, hi - to + EDGE);
+    }
+    view.x += shift(l, r, w.left, w.right);
+    view.y += shift(t, b, w.top, w.bottom);
+    paint();
+  }
+
+  var turn = 0;
+  async function draw() {
+    var mine = ++turn, name = at.map, box = at.box, map = MAPS[name];
+    if (!window.mermaid) {
+      $("say").textContent = "The chart is drawn by a library this page fetches, and it could " +
+        "not be reached. The panel still holds what the map says.";
+      return;
+    }
+    var out;
+    try {
+      /* A box is sized to its text, so the face has to be here before it is measured. */
+      if (document.fonts) await document.fonts.load('15px "Public Sans"').catch(function () {});
+      window.mermaid.initialize(theme());
+      out = await window.mermaid.render("drawing" + mine, chartText(map, box));
+    } catch (e) {
+      if (mine === turn) $("say").textContent = "This chart could not be drawn: " + e.message;
+      return;
+    }
+    if (mine !== turn) return;                       /* a later click has overtaken this one */
+    $("say").textContent = "";
+    /* The picked box stays under the reader's eye while the boxes around it make room. */
+    var before = drawn.map === name && box && nodeOf(box);
+    before = before && before.getBoundingClientRect();
+    var focused = chart.contains(document.activeElement) && document.activeElement.dataset.box;
+    chart.innerHTML = out.svg;
+    var svg = chart.querySelector("svg"), bounds = svg.viewBox.baseVal;
+    size = { w: bounds.width, h: bounds.height };
+    svg.setAttribute("width", size.w);
+    svg.setAttribute("height", size.h);
+    chart.querySelectorAll("g.node").forEach(function (g) {
+      var id = g.dataset.id || g.id.replace(/^.*flowchart-/, "").replace(/-\d+$/, "");
+      var step = map.boxes[id];
+      g.dataset.box = id;
+      g.classList.toggle("leaf", !step);
+      g.classList.toggle("deeper", !!(step && step.opens));
+      g.setAttribute("tabindex", "0");
+      g.setAttribute("role", step ? "button" : "link");
+    });
+    marks();
+    /* A redraw replaces the box a keyboard reader stands on, so they are put back on it. */
+    var again = focused && drawn.map === name && nodeOf(focused);
+    if (again) again.focus({ preventScroll: true });
+    if (drawn.map !== name) fit();
+    else if (before) {
+      var after = nodeOf(box).getBoundingClientRect();
+      view.x += before.left + before.width / 2 - after.left - after.width / 2;
+      view.y += before.top + before.height / 2 - after.top - after.height / 2;
+      paint();
+      reveal(box);
+    } else moveTo(view.x, view.y);
+    drawn = { map: name, box: box };
+  }
+
+  /* A click states the step in the panel at once. The chart waits for the double click that
+     would open the smaller map, since drawing the files moves the boxes. The second press is
+     told by the clock and the pointer rather than by the browser's own event, which is lost
+     when the chart is redrawn between the two. */
+  var DOUBLE = 500, WAIT = 250, NEAR = 6, waiting = null;
+  var last = { id: null, when: 0, x: 0, y: 0 };
+  function repeats(e) {
+    return last.id && e.timeStamp - last.when < DOUBLE &&
+      Math.hypot(e.clientX - last.x, e.clientY - last.y) < NEAR;
+  }
+  function activate(id) {
+    var map = MAPS[at.map], step = has(map.boxes, id) ? map.boxes[id] : null;
+    if (!step) {
+      var file = map.boxes[drawn.box].code[+id.slice(1)];
+      var to = file.href || editor(file);
+      if (to) location.href = to;
+      return;
+    }
+    if (at.box !== id) go(at.map, id, WAIT);
+  }
+  win.addEventListener("click", function (e) {
+    if (e.target.closest("#zoomctl")) return;
+    if (travelled) { travelled = false; return; }
+    if (!at.map) return;
+    if (repeats(e)) {
+      var opens = MAPS[at.map].boxes[last.id].opens;
+      last.id = null;
+      if (opens) go(opens, null);
+      return;
+    }
+    var g = e.target.closest("g.node"), id = g && g.dataset.box;
+    last = { id: g && has(MAPS[at.map].boxes, id) ? id : null, when: e.timeStamp,
+             x: e.clientX, y: e.clientY };
+    if (g) activate(id);
+    else if (at.box) go(at.map, null);
+  });
+  win.addEventListener("keydown", function (e) {
+    var g = e.target.closest("g.node");
+    if (!g || (e.key !== "Enter" && e.key !== " ")) return;
+    e.preventDefault();
+    activate(g.dataset.box);
+  });
+
+  /* ------------------------------------------------------- the trail and panel --- */
+  function showTrail() {
+    var nav = $("trail");
+    nav.textContent = "";
+    if (!at.map) { nav.appendChild(el("b", "", "Product maps")); return; }
+    if (!window.PRODUCT.open) {
+      nav.appendChild(press("", "Product maps", function () { go(null, null); }));
+      nav.appendChild(el("span", "sep", "›"));
+    }
+    MAPS[at.map].trail.forEach(function (stop) {
+      nav.appendChild(press("", MAPS[stop.map].title, function () { go(stop.map, stop.box); }));
+      nav.appendChild(el("span", "sep", "›"));
+    });
+    nav.appendChild(el("b", "", MAPS[at.map].title));
+  }
+  function list(title, items, fill) {
+    if (!items.length) return;
+    panel.appendChild(el("h3", "", title));
+    var ul = el("ul");
+    items.forEach(function (one) { var li = el("li"); fill(li, one); ul.appendChild(li); });
+    panel.appendChild(ul);
+  }
+  function anchor(cls, text, href) {
+    var a = el("a", cls, text);
+    a.href = href;
+    return a;
+  }
+  function plainLink(li, one) { li.appendChild(anchor("mono", one.text, one.href)); }
+  function mapLink(li, name) {
+    li.appendChild(press("link", MAPS[name].title, function () { go(name, null); }));
+  }
+  function showPanel() {
+    panel.textContent = "";
+    panel.scrollTop = 0;
+    if (!at.map) {
+      panel.appendChild(el("h2", "", "Product maps"));
+      panel.appendChild(el("p", "", "Each repository here keeps a map of its own."));
+      list("Open one", window.PRODUCT.mains.concat(window.PRODUCT.alone), mapLink);
+      return;
+    }
+    var map = MAPS[at.map], step = at.box && map.boxes[at.box];
+    if (!step) {
+      panel.appendChild(el("div", "eyebrow", map.repo));
+      panel.appendChild(el("h2", "", map.title));
+      panel.appendChild(el("p", "", map.statement));
+      panel.appendChild(el("p", "", "Click a step for its files. Double-click one with a heavy " +
+        "edge to open its own map. A dashed step was read from the code and nobody has " +
+        "confirmed it yet."));
+      list("Steps", Object.keys(map.boxes), function (li, id) {
+        li.appendChild(press("link", map.boxes[id].label, function () { go(at.map, id); }));
+      });
+      list("Other maps", window.PRODUCT.mains.concat(window.PRODUCT.alone)
+        .filter(function (name) { return name !== at.map; }), mapLink);
+      return;
+    }
+    panel.appendChild(el("div", "eyebrow", map.title));
+    panel.appendChild(el("h2", "", step.label));
+    panel.appendChild(el("span", "status " + step.status,
+      step.status === "derived" ? "read from the code, not confirmed" : "confirmed"));
+    step.prose.split(/\n\s*\n/).forEach(function (text) {
+      if (text.trim()) panel.appendChild(el("p", "", text));
+    });
+    if (step.opens) {
+      panel.appendChild(press("open", "Open its map: " + MAPS[step.opens].title,
+        function () { go(step.opens, null); }));
+    }
+    list("Code", step.code, function (li, file) {
+      li.appendChild(file.href ? anchor("mono", file.text, file.href)
+                               : el("span", "mono", file.text));
+      var there = editor(file);
+      if (there) li.appendChild(anchor("editor", "open in VS Code", there));
+      li.appendChild(el("span", "path", file.path));
+    });
+    list("Ways in", step.ways, plainLink);
+    list("Libraries", step.libs, plainLink);
+    list("See also", step.see, function (li, one) {
+      li.appendChild(press("link", one.label, function () { go(one.map, one.box); }));
+      li.appendChild(el("span", "path", MAPS[one.map].title));
+    });
+  }
+
+  /* -------------------------------------------------------------- the address --- */
+  function show(map, box, wait) {
+    at = { map: has(MAPS, map) ? map : null, box: null };
+    if (at.map && has(MAPS[at.map].boxes, box)) at.box = box;
+    clearTimeout(waiting);
+    showTrail();
+    showPanel();
+    if (!at.map) {
+      turn += 1;
+      chart.innerHTML = "";
+      size = { w: 0, h: 0 };
+      drawn = { map: null, box: null };
+      $("say").textContent = "Pick a map in the panel.";
+      return;
+    }
+    marks();
+    if (wait) waiting = setTimeout(draw, wait);
+    else draw();
+  }
+  function go(map, box, wait) {
+    var q = new URLSearchParams();
+    if (map) q.set("map", map);
+    if (map && box) q.set("box", box);
+    var said = q.toString();
+    history.pushState(null, "", said ? "?" + said : location.pathname);
+    show(map, box, wait);
+  }
+  function fromAddress() {
+    var q = new URLSearchParams(location.search);
+    show(q.get("map") || window.PRODUCT.open, q.get("box"));
+  }
+  window.addEventListener("popstate", fromAddress);
+  fromAddress();
+  var dark = window.matchMedia("(prefers-color-scheme: dark)");
+  if (dark.addEventListener) dark.addEventListener("change", function () { if (at.map) draw(); });
+}());
+</script>
