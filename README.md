@@ -4,6 +4,8 @@ Joro sets up the host an agent works on. Its first capability is **Joro Awake**,
 
 Joro Awake is its own MIT-licensed product repository, [alvseek/joro-awake](https://github.com/alvseek/joro-awake), included here as the `joro-awake/` submodule. This repository owns distribution and the rest of the environment; it keeps no second copy of the implementation.
 
+[BRYES](https://github.com/alvseek/BRYES), the computer-use agent that sees and operates a screen, is included the same way as the `BRYES/` submodule.
+
 ## Get the checkout
 
 ```powershell

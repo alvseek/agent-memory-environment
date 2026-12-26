@@ -1,3 +1,7 @@
 [submodule "joro-awake"]
 	path = joro-awake
 	url = https://github.com/alvseek/joro-awake.git
+[submodule "BRYES"]
+	path = BRYES
+	url = https://github.com/alvseek/BRYES.git
+	branch = main
