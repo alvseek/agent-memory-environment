@@ -8,8 +8,8 @@ all in one write, after a backup:
   env.CLAUDE_CODE_PLUGIN_DIRS          the mod's folder is added to the list
   env.DISABLE_AUTO_COMPACT             removed
   autoCompactEnabled                   true
-  env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE  85, the level of the backstop
-  env.CLAUDE_CODE_AUTO_COMPACT_WINDOW  1000000, so that 85 means 85% of the model's own window
+  env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE  90, the level of the backstop
+  env.CLAUDE_CODE_AUTO_COMPACT_WINDOW  1000000, so that 90 means 90% of the model's own window
   hooks.PreCompact                     the guard: no automatic compaction without the mod
 
 Uninstall puts back what was there before, except where someone changed it since.
@@ -31,7 +31,7 @@ PLUGIN_DIRS = "CLAUDE_CODE_PLUGIN_DIRS"
 # Settings with one value: where, and what it becomes. None removes it.
 VALUES = {
     ("env", "DISABLE_AUTO_COMPACT"): None,
-    ("env", "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"): "85",
+    ("env", "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"): "90",
     ("env", "CLAUDE_CODE_AUTO_COMPACT_WINDOW"): "1000000",
     ("autoCompactEnabled",): True,
 }

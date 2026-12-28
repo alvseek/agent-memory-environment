@@ -46,7 +46,7 @@ class InstallerTests(unittest.TestCase):
         guard = json.loads((REPO / "mods/joro-context/guard/precompact.json").read_text(encoding="utf-8"))
         self.assertEqual(value["env"], {
             "CLAUDE_CODE_PLUGIN_DIRS": OTHER_MOD + os.pathsep + str(self.tool.mod), "MY_KEY": "é",
-            "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "85", "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "1000000"})
+            "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "90", "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "1000000"})
         self.assertIs(value["autoCompactEnabled"], True)
         self.assertEqual(value["hooks"], {"PreCompact": [guard, *SETTINGS["hooks"]["PreCompact"]], "Stop": SETTINGS["hooks"]["Stop"]})
         self.assertEqual(value["model"], "opus")
