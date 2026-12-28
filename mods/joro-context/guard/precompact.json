@@ -1,0 +1,9 @@
+{
+  "matcher": "auto",
+  "hooks": [
+    {
+      "type": "command",
+      "command": "echo 'joro-context did not answer, so automatic compaction stays off.' >&2; exit 2"
+    }
+  ]
+}

@@ -1,0 +1,1 @@
+{ "name": "watcher", "version": "0.1.0", "description": "Test only: writes the messages of every model request to ../requests" }

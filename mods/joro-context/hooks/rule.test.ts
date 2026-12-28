@@ -1,0 +1,255 @@
+import { describe, expect, test } from 'claude-code/testing'
+import { awakeningsWithin, chooseCut, cutAt, cutRows, openingEnd, shouldSave, trimmed, turnStarts, type Cut, type Facts, type Row } from './rule'
+
+let id = 0
+const say = (role: 'user' | 'assistant', text: string): Row => ({ role, text, toolUses: [], handle: `h${id++}` })
+const call = (tool: string, key: string): Row =>
+  ({ role: 'assistant', text: '', toolUses: [{ tool_use_id: key, tool, input: {}, text: 'x' }], handle: `h${id++}` })
+const result = (key: string, size = 1000, isError = false): Row =>
+  ({ role: 'user', text: '', toolUses: [], toolResults: [{ tool_use_id: key, text: 'r'.repeat(size), isError }], handle: `h${id++}` })
+
+const opening = () => [say('user', 'awaken'), call('mcp__munnin__awaken', 'a'), result('a', 1000), say('assistant', 'I am back')]
+const talk = (name: string, size = 1000) => [say('user', name + ' '.repeat(size)), say('assistant', 'ok')]
+const interrupted = (): Row => say('user', '[Request interrupted by user]')
+const coder = (key = 'c', isError = false) =>
+  [say('user', 'awaken the coder ' + key), call('mcp__hermod__awaken_coder', key), result(key, 1000, isError), call('Read', key + 'f'), result(key + 'f'), say('assistant', 'ready to code')]
+/** Trims at the start of the message that begins with `at`, and answers what is left. */
+const trimAt = (rows: Row[], at: string): Row[] => {
+  const cut = cutAt(rows, rows.findIndex(row => row.text.startsWith(at)))
+  if (cut === undefined) throw new Error('no cut')
+  return trimmed(rows, cut, say('user', '[joro-context] pointer'))
+}
+const facts = (over: Partial<Facts> = {}): Facts =>
+  ({ limits: { trimAt: 70, keep: 50 }, tokens: 700, window: 1000, fixed: 0, midJob: false, request: [], ...over })
+const asCut = (choice: ReturnType<typeof chooseCut>): Cut => {
+  if ('why' in choice) throw new Error(choice.why)
+  return choice
+}
+
+describe('turns', () => {
+  test('a user row in the middle of a job starts no turn', async () => {
+    const rows = [say('user', 'go'), call('ToolSearch', 's'), result('s'), say('user', 'Tool loaded.'), say('user', 'note'), say('assistant', 'done'), say('user', 'next')]
+    expect(turnStarts(rows)).toEqual([0, 6])
+  })
+  test('the message after an interrupted job starts one', async () => {
+    const rows = [say('user', 'go'), call('Read', 'r'), result('r'), say('user', '[Request interrupted by user]'), say('user', 'other')]
+    expect(turnStarts(rows)).toEqual([0, 4])
+  })
+  test('rows of a typed command start none', async () => {
+    expect(turnStarts([say('user', '<command-name>/compact</command-name>'), say('user', '<local-command-stdout>x'), say('user', 'hi')])).toEqual([2])
+  })
+})
+
+describe('the awakening', () => {
+  test('ends with the turn that awakened the agent', async () => {
+    expect(openingEnd([...opening(), ...talk('a')])).toBe(4)
+    expect(openingEnd([...talk('hello'), ...opening(), ...talk('a')])).toBe(6)
+  })
+  test('a failed awakening is none', async () => {
+    const failed = [say('user', 'awaken'), call('mcp__munnin__awaken', 'a'), result('a', 10, true), say('assistant', 'no')]
+    expect(openingEnd(failed)).toBeUndefined()
+    expect(chooseCut([...failed, ...talk('a'), ...talk('b')], facts())).toEqual({ why: 'not awakened' })
+  })
+})
+
+describe('where to cut', () => {
+  test('at the message of the user nearest to the target', async () => {
+    // Six equal parts of about 100 tokens after an opening of 100: 200 must go.
+    const rows = [...opening(), ...['a', 'b', 'c', 'd', 'e', 'f'].flatMap(name => talk(name))]
+    const cut = asCut(chooseCut(rows, facts()))
+    expect(cut.from).toBe(4)
+    expect(rows[cut.to]!.text.startsWith('c')).toBe(true)
+  })
+  test('what is not conversation counts as size that stays', async () => {
+    const rows = [...opening(), ...['a', 'b', 'c', 'd', 'e', 'f'].flatMap(name => talk(name))]
+    expect(rows[asCut(chooseCut(rows, facts({ fixed: 350 }))).to]!.text.startsWith('e')).toBe(true)
+  })
+  test('never at a message that the user did not write', async () => {
+    const rows = [...opening(), ...talk('a'), ...talk('The joro-context plugin sent a message:'), ...talk('<task-notification>'), ...talk('b')]
+    expect(rows[asCut(chooseCut(rows, facts())).to]!.text.startsWith('b')).toBe(true)
+  })
+  test('never inside a finished job while no job runs', async () => {
+    const job = [say('user', 'job'), call('Read', '1'), result('1', 5000), call('Read', '2'), result('2', 5000), say('assistant', 'done')]
+    expect(chooseCut([...opening(), ...job], facts())).toEqual({ why: 'no safe cut' })
+    const rows = [...opening(), ...job, ...talk('b')]
+    expect(rows[asCut(chooseCut(rows, facts())).to]!.text.startsWith('b')).toBe(true)
+  })
+  test('nothing to do below the target', async () => {
+    expect(chooseCut([...opening(), ...talk('a'), ...talk('b')], facts({ tokens: 400 }))).toEqual({ why: 'small enough' })
+  })
+  test('but a typed /compact still trims a small conversation, and keeps its end', async () => {
+    const rows = [...opening(), ...talk('a'), ...talk('b'), ...talk('c'), ...talk('d')]
+    const choice = asCut(chooseCut(rows, facts({ tokens: 400, isTyped: true })))
+    expect(choice.from).toBe(opening().length)
+    expect(choice.to > choice.from && choice.to < rows.length).toBe(true)
+  })
+  test('nothing to do right after the awakening', async () => {
+    expect(chooseCut(opening(), facts())).toEqual({ why: 'no safe cut' })
+    expect(chooseCut([...opening(), ...talk('a')], facts())).toEqual({ why: 'no safe cut' })
+  })
+})
+
+describe('in the middle of a job', () => {
+  const steps = (count: number) => Array.from({ length: count }, (_, n) => [call('Read', `s${n}`), result(`s${n}`)]).flat()
+
+  test('cuts between two steps and keeps the current request', async () => {
+    const request = say('user', 'the big job')
+    const rows = [...opening(), ...talk('old'), request, ...steps(8)]
+    const cut = asCut(chooseCut(rows, facts({ midJob: true, request: [request.handle!], tokens: 850 })))
+    const pointer = say('user', '[joro-context] pointer')
+    const after = trimmed(rows, cut, pointer)
+    expect(rows[cut.to]!.role).toBe('assistant')
+    expect(after.slice(0, 4)).toEqual(rows.slice(0, 4))
+    expect(after.slice(4, 6)).toEqual([pointer, request])
+    expect(cutRows(rows, cut)).not.toContain(request)
+    expect(cutRows(rows, cut).length + after.length - 1).toBe(rows.length)
+  })
+  test('never separates a call from its result, also with several calls at once', async () => {
+    const request = say('user', 'job')
+    const together = (n: number) => [call('Read', `x${n}`), call('Read', `y${n}`), result(`x${n}`), result(`y${n}`)]
+    const rows = [...opening(), request, ...[1, 2, 3, 4, 5].flatMap(together)]
+    for (let tokens = 510; tokens <= 1000; tokens += 10) {
+      const choice = chooseCut(rows, facts({ midJob: true, request: [request.handle!], tokens }))
+      if ('why' in choice) continue
+      const left = trimmed(rows, choice, say('user', 'p'))
+      const calls = left.flatMap(row => row.toolUses.map(use => use.tool_use_id))
+      const results = left.flatMap(row => (row.toolResults ?? []).map(r => r.tool_use_id))
+      expect(results).toEqual(calls)
+    }
+  })
+  test('one unfinished step cannot be cut', async () => {
+    const request = say('user', 'job')
+    expect(chooseCut([...opening(), request, call('Read', 'z'), result('z', 9000)], facts({ midJob: true, request: [request.handle!] })))
+      .toEqual({ why: 'no safe cut' })
+  })
+})
+
+describe('an awakening in several turns', () => {
+  test('interrupted: the message that continues it belongs to it', async () => {
+    const first = [say('user', 'awaken'), call('mcp__munnin__awaken', 'a'), result('a'), interrupted()]
+    const start = [...first, ...coder()]
+    expect(openingEnd([...start, ...talk('a'), ...talk('b')])).toBe(start.length)
+    // The continuation need not awaken anything itself: here it reads a saved result.
+    const reads = [say('user', 'go on'), call('Read', 'r'), result('r'), say('assistant', 'done')]
+    expect(openingEnd([...first, ...reads, ...talk('a')])).toBe(first.length + reads.length)
+  })
+  test('interrupted twice: until a turn ends normally, and no further', async () => {
+    const start = [say('user', 'awaken'), call('mcp__munnin__awaken', 'a'), result('a'), interrupted(),
+      say('user', 'go on'), call('Read', 'r'), interrupted(), say('user', 'and on'), say('assistant', 'done')]
+    expect(openingEnd([...start, ...talk('a'), ...talk('b')])).toBe(start.length)
+  })
+  test('interrupted while a tool call is refused, with the note on the row of the result', async () => {
+    const refused: Row = { ...result('r', 10, true), text: '[Request interrupted by user for tool use]' }
+    const start = [say('user', 'awaken'), call('mcp__munnin__awaken', 'a'), result('a'), call('Read', 'r'), refused, ...talk('go on')]
+    expect(openingEnd([...start, ...talk('a')])).toBe(start.length)
+  })
+  test('a failed request or a reached limit does not end it normally either', async () => {
+    for (const text of ['API Error: 529 overloaded', "You've hit your session limit · resets 3pm"]) {
+      const start = [say('user', 'awaken'), call('mcp__munnin__awaken', 'a'), result('a'), say('assistant', text), ...talk('go on')]
+      expect(openingEnd([...start, ...talk('a')])).toBe(start.length)
+    }
+  })
+  test('a turn that the user did not begin does not continue it', async () => {
+    const first = [say('user', 'awaken'), call('mcp__munnin__awaken', 'a'), result('a'), interrupted()]
+    const rows = [...first, ...talk('<task-notification>'), ...coder(), ...talk('a'), ...talk('b')]
+    expect(openingEnd(rows)).toBe(first.length)
+    const left = trimAt(rows, 'b')
+    expect(left.map(row => row.handle).slice(5, 11)).toEqual(rows.slice(6, 12).map(row => row.handle))
+  })
+  test('an interruption in ordinary work protects nothing', async () => {
+    const rows = [...opening(), say('user', 'work'), call('Read', 'w'), result('w'), interrupted(), ...talk('a'), ...talk('b')]
+    expect(trimAt(rows, 'b').length).toBe(4 + 1 + 2)
+  })
+
+  test('in a later turn: it stays whole, and what lies before it goes', async () => {
+    const half = coder()
+    const rows = [...opening(), ...talk('a'), ...talk('b'), ...half, ...talk('c'), ...talk('d')]
+    const cut = cutAt(rows, rows.findIndex(row => row.text.startsWith('d')))!
+    expect(cutRows(rows, cut).filter(row => row.text).map(row => row.text.trim())).toEqual(['a', 'ok', 'b', 'ok', 'c', 'ok'])
+    const left = trimAt(rows, 'd')
+    expect(left.slice(0, 4)).toEqual(rows.slice(0, 4))
+    expect(left.slice(5, 11)).toEqual(half)
+    expect(awakeningsWithin(rows, cut.from, cut.to)).toEqual(['awaken the coder c'])
+  })
+  test('directly after the first half: both stand above the pointer', async () => {
+    const start = [...opening(), ...coder()]
+    const left = trimAt([...start, ...talk('a'), ...talk('b')], 'b')
+    expect(left.slice(0, start.length)).toEqual(start)
+    expect(left[start.length]!.text).toBe('[joro-context] pointer')
+  })
+  test('a second agent, and a late half that was itself interrupted', async () => {
+    const second = [say('user', 'awaken two'), call('mcp__munnin__awaken', 'n'), result('n'), interrupted(), say('user', 'continue'), say('assistant', 'here')]
+    const rows = [...opening(), ...talk('a'), ...second, ...talk('b'), ...talk('c')]
+    expect(trimAt(rows, 'c').slice(5, 11)).toEqual(second)
+  })
+  test('its size stays, so the cut moves on to reach the target', async () => {
+    const plain = [...opening(), ...['a', 'b', 'c', 'd', 'e', 'f'].flatMap(name => talk(name))]
+    const later = [...opening(), ...talk('a'), ...coder(), ...['b', 'c', 'd', 'e', 'f'].flatMap(name => talk(name))]
+    expect(plain[asCut(chooseCut(plain, facts())).to]!.text.startsWith('c')).toBe(true)
+    expect(later[asCut(chooseCut(later, facts())).to]!.text.startsWith('d')).toBe(true)
+  })
+  test('the command that began it stays with it', async () => {
+    const command = say('user', '<command-name>/awaken-coder</command-name>')
+    const half = coder()
+    expect(trimAt([...opening(), ...talk('a'), command, ...half, ...talk('b')], 'b').slice(5, 12)).toEqual([command, ...half])
+  })
+
+  test('a failed call protects nothing, and the coder half alone starts nothing', async () => {
+    const rows = [...opening(), ...talk('a'), ...coder('x', true), ...talk('b'), ...talk('c')]
+    expect(trimAt(rows, 'c').length).toBe(4 + 1 + 2)
+    expect(openingEnd([...coder(), ...talk('a')])).toBeUndefined()
+    expect(cutAt([...coder(), ...talk('a'), ...talk('b')], 8)).toBeUndefined()
+  })
+  test('when only protected turns stand before the cut, there is nothing to cut', async () => {
+    const rows = [...opening(), ...coder(), ...talk('a')]
+    expect(cutAt(rows, 10)).toBeUndefined()
+    expect(chooseCut(rows, facts())).toEqual({ why: 'no safe cut' })
+  })
+  test('the backstop keeps it as well, beside the current request', async () => {
+    const half = coder()
+    const request = say('user', 'the big job')
+    const steps = Array.from({ length: 8 }, (_, n) => [call('Read', `s${n}`), result(`s${n}`)]).flat()
+    const rows = [...opening(), ...talk('a'), ...half, ...talk('b'), request, ...steps]
+    const cut = asCut(chooseCut(rows, facts({ midJob: true, request: [request.handle!], tokens: 900 })))
+    const left = trimmed(rows, cut, say('user', '[joro-context] pointer'))
+    expect(left.slice(5, 12)).toEqual([...half, request])
+    expect(cutRows(rows, cut).some(row => half.includes(row) || row === request)).toBe(false)
+  })
+
+  test('stays through three trims, also when the client gives every row a new id', async () => {
+    const first = [say('user', 'awaken'), call('mcp__munnin__awaken', 'a'), result('a'), interrupted(), ...talk('go on')]
+    const half = coder()
+    const text = (some: Row[]) => some.map(row => [row.text, row.toolUses, row.toolResults])
+    let rows: Row[] = [...first, ...talk('a0'), ...half]
+    for (let round = 1; round <= 3; round++) {
+      rows = trimAt([...rows, ...['a', 'b', 'c'].flatMap(name => talk(`${name}${round}`))], `c${round}`)
+      rows = rows.map(row => ({ ...row, handle: `new${id++}` }))
+      expect(text(rows.slice(0, 6))).toEqual(text(first))
+      expect(rows[6]!.text).toBe('[joro-context] pointer')
+      expect(text(rows.slice(7, 13))).toEqual(text(half))
+      expect(rows.length).toBe(6 + 1 + 6 + 2)
+    }
+  })
+})
+
+test('three trims in a row leave the awakening as it was and one pointer', async () => {
+  const start = opening()
+  let rows: Row[] = [...start]
+  for (let round = 1; round <= 3; round++) {
+    rows = [...rows, ...['a', 'b', 'c', 'd', 'e'].flatMap(name => talk(`${name}${round}`))]
+    const cut = asCut(chooseCut(rows, facts()))
+    rows = trimmed(rows, cut, say('user', `[joro-context] after trim ${round}`))
+    expect(rows.slice(0, 4)).toEqual(start)
+    expect(rows.filter(row => row.text.startsWith('[joro-context]')).map(row => row.text)).toEqual([`[joro-context] after trim ${round}`])
+    expect(rows.at(-2)!.text.startsWith(`e${round}`)).toBe(true)
+  }
+})
+
+test('when a finished reply leads to a checkpoint', async () => {
+  const base = { limits: { trimAt: 70, keep: 50 }, tokens: 700, window: 1000, reason: 'answer', hasRawPart: false, hasAsked: false }
+  expect(shouldSave(base)).toBe(true)
+  expect(shouldSave({ ...base, tokens: 699 })).toBe(false)
+  expect(shouldSave({ ...base, tokens: 100, hasRawPart: true })).toBe(true)
+  expect(shouldSave({ ...base, hasAsked: true })).toBe(false)
+  expect(shouldSave({ ...base, reason: 'aborted' })).toBe(false)
+})

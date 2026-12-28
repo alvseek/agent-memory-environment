@@ -6,6 +6,8 @@ Joro Awake is its own MIT-licensed product repository, [alvseek/joro-awake](http
 
 [BRYES](https://github.com/alvseek/BRYES), the computer-use agent that sees and operates a screen, is included the same way as the `BRYES/` submodule.
 
+[joro-context](mods/joro-context/README.md) is a Claude Code mod that lets one conversation go on for days: it saves the oldest part to Munnin and then trims it, and never trims the awakening. It lives in this repository, under `mods/`.
+
 ## Get the checkout
 
 ```powershell
@@ -37,6 +39,8 @@ To enable launch at future Windows sign-ins, use `startup-on`; this does not sta
 
 The full product documentation, limits and third-party notices live in [joro-awake/README.md](joro-awake/README.md).
 
+To install joro-context, which needs only Python and Claude Code, see [its README](mods/joro-context/README.md#install).
+
 ## How it works
 
 | Piece | Job |
@@ -65,7 +69,7 @@ python -m unittest discover -s joro-awake/tests -p "test_keep_awake*.py" -v
 python -m unittest discover -s tests -p "test_*.py" -v
 ```
 
-The product suite covers activity ownership, stale notifications, dead/reused processes, tray decisions, log retention and installer preservation, using temporary directories only. The environment suite checks the package build. Neither changes installed state.
+The product suite covers activity ownership, stale notifications, dead/reused processes, tray decisions, log retention and installer preservation, using temporary directories only. The environment suite checks the package build and the joro-context installer. Neither changes installed state. The live tests of joro-context run only when asked for, because they cost model tokens; see [its README](mods/joro-context/README.md#development).
 
 ## Limits
 
