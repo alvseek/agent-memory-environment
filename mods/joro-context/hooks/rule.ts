@@ -30,6 +30,20 @@ const FAILED = /^\s*(([^\n]{1,100} · )?API Error|You've hit your [^\n]*limit)/
 // Turns that something other than the user began.
 const NOT_USER = /^\s*(<task-notification|The \S+ plugin sent a message:)/
 
+// How a wrap-up is loaded: from a server, as a skill, or as a command that the client writes down.
+const LOADERS = ['mcp__hermod__read_procedure', 'mcp__munnin__read_procedure', 'Skill']
+const WRAP_UP = /(^|[:_])(project-)?wrap-up$/
+const WRAP_UP_COMMAND = /<command-name>\/?(\S*[:_])?(project-)?wrap-up<\/command-name>/
+const COMMAND = /<command-name>/
+const EPISODE_SAVES = ['mcp__munnin__create_episode', 'mcp__munnin__prepend_episode_entry']
+
+// Where the client says a message of the user's came from.
+const FROM_USER = new Set(['composer', 'bridge', 'sdk', 'unclassified'])
+
+/** Whether the user wrote or said this message. A plugin such as joro-voice passes on spoken words as the user's. */
+export const isFromUser = (origin: { kind: string; asUser?: boolean }): boolean =>
+  FROM_USER.has(origin.kind) || origin.asUser === true
+
 const isResult = (row: Row) => (row.toolResults?.length ?? 0) > 0
 export const isPointer = (row: Row | undefined) => row?.role === 'user' && row.text.startsWith(MARK)
 
@@ -133,6 +147,23 @@ function splitting(rows: readonly Row[]): Set<number> {
     }
   })
   return bad
+}
+
+/**
+ * Whether the conversation has just been wrapped up: the wrap-up was loaded, an
+ * episode was saved after that, and nothing has come from the user since.
+ */
+export function isWrappedUp(rows: readonly Row[]): boolean {
+  const loaded = succeeded(rows, LOADERS)
+    .filter(({ use }) => WRAP_UP.test(String(use.input?.name ?? use.input?.skill ?? '')))
+    .map(call => call.index)
+  const command = rows.findLastIndex(row => row.role === 'user' && COMMAND_ROW.test(row.text) && WRAP_UP_COMMAND.test(row.text))
+  const began = Math.max(command, ...loaded)
+  if (began < 0) return false
+  const saved = succeeded(rows, EPISODE_SAVES).find(call => call.index > began)?.index
+  if (saved === undefined) return false
+  return !turnStarts(rows).some(index => index > saved && isByUser(rows[index]!)) &&
+    !rows.some((row, index) => index > saved && row.role === 'user' && COMMAND_ROW.test(row.text) && COMMAND.test(row.text))
 }
 
 export type Facts = {

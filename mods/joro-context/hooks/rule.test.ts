@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'claude-code/testing'
-import { awakeningsWithin, chooseCut, cutAt, cutRows, openingEnd, shouldSave, trimmed, turnStarts, type Cut, type Facts, type Row } from './rule'
+import { awakeningsWithin, chooseCut, cutAt, cutRows, isFromUser, isWrappedUp, openingEnd, shouldSave, trimmed, turnStarts, type Cut, type Facts, type Row } from './rule'
 
 let id = 0
 const say = (role: 'user' | 'assistant', text: string): Row => ({ role, text, toolUses: [], handle: `h${id++}` })
@@ -252,4 +252,50 @@ test('when a finished reply leads to a checkpoint', async () => {
   expect(shouldSave({ ...base, tokens: 100, hasRawPart: true })).toBe(true)
   expect(shouldSave({ ...base, hasAsked: true })).toBe(false)
   expect(shouldSave({ ...base, reason: 'aborted' })).toBe(false)
+})
+
+test('whose words a message holds', async () => {
+  for (const kind of ['composer', 'bridge', 'sdk', 'unclassified']) expect(isFromUser({ kind })).toBe(true)
+  expect(isFromUser({ kind: 'plugin', asUser: true })).toBe(true)
+  expect(isFromUser({ kind: 'plugin', asUser: false })).toBe(false)
+  expect(isFromUser({ kind: 'plugin' })).toBe(false)
+  expect(isFromUser({ kind: 'task-notification' })).toBe(false)
+})
+
+describe('a conversation that was just wrapped up', () => {
+  const use = (tool: string, key: string, input = {}): Row =>
+    ({ role: 'assistant', text: '', toolUses: [{ tool_use_id: key, tool, input, text: 'x' }], handle: `h${id++}` })
+  const load = (name = 'project-wrap-up', tool = 'mcp__hermod__read_procedure') => [use(tool, 'w', { name }), result('w')]
+  const save = (isError = false) => [use('mcp__munnin__prepend_episode_entry', 's', { uuid: 'u' }), result('s', 10, isError)]
+  const done = say('assistant', 'Wrap-up complete')
+  const wrapUp = [...opening(), say('user', 'wrap up'), ...load(), ...save(), done]
+
+  test('is known by the procedure that was loaded and the episode saved after it', async () => {
+    expect(isWrappedUp(wrapUp)).toBe(true)
+    expect(isWrappedUp([...opening(), say('user', 'x'), ...load('wrap-up', 'mcp__munnin__read_procedure'), ...save(), done])).toBe(true)
+    const skill = [use('Skill', 'k', { skill: 'hermod:project-wrap-up' }), result('k')]
+    expect(isWrappedUp([...opening(), say('user', 'x'), ...skill, ...save(), done])).toBe(true)
+    const command = say('user', '<command-message>x</command-message>\n<command-name>/mcp__hermod__project-wrap-up</command-name>')
+    expect(isWrappedUp([...opening(), command, say('user', '# Project Wrap Up Session'), ...save(), done])).toBe(true)
+  })
+  test('stays so while only the client and plugins write', async () => {
+    const more = [say('user', '<task-notification>push done'), say('assistant', 'pushed'), say('user', '[joro-context] pointer')]
+    expect(isWrappedUp([...wrapUp, ...more])).toBe(true)
+  })
+  test('ends with the next words or command of the user', async () => {
+    expect(isWrappedUp([...wrapUp, ...talk('one more thing')])).toBe(false)
+    expect(isWrappedUp([...wrapUp, ...talk('[spoken] one more thing')])).toBe(false)
+    expect(isWrappedUp([...wrapUp, say('user', '<command-name>/review</command-name>'), say('assistant', 'ok')])).toBe(false)
+  })
+  test('is not one that saved nothing, failed to save, or only saved an episode', async () => {
+    expect(isWrappedUp([...opening(), say('user', 'x'), ...load(), done])).toBe(false)
+    expect(isWrappedUp([...opening(), say('user', 'x'), ...load(), ...save(true), done])).toBe(false)
+    expect(isWrappedUp([...opening(), say('user', 'x'), ...load('update-episodic'), ...save(), done])).toBe(false)
+    expect(isWrappedUp([...opening(), say('user', 'x'), ...save(), ...load(), done])).toBe(false)
+  })
+  test('counts again when it is wrapped up a second time', async () => {
+    const again = [use('mcp__hermod__read_procedure', 'w2', { name: 'project-wrap-up' }), result('w2'),
+      use('mcp__munnin__prepend_episode_entry', 's2', { uuid: 'u' }), result('s2', 10), done]
+    expect(isWrappedUp([...wrapUp, ...talk('more'), say('user', 'wrap up again'), ...again])).toBe(true)
+  })
 })

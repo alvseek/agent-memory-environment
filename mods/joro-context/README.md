@@ -10,7 +10,8 @@ The saving is done by a fork: a background copy of the conversation, with everyt
 |---|---|
 | Every message | Tells the agent its reply number. Every tenth also carries the instruction to recall the reasoning rules. |
 | A reply ends at 70% of the window or more | Starts a fork that saves the older part to Munnin with `update-episodic`. Once Munnin has taken it and no reply is running, that part is replaced by a short note that names the episode. About 50% stays. |
-| The save fails, or the fork crashes or skips it | Removes nothing, says so, and tries again after your next message. |
+| The save fails, or the fork crashes or skips it | Removes nothing, says so, and tries again after your next message, typed or spoken through joro-voice. |
+| A wrap-up has just finished | Starts no save and removes nothing, because the wrap-up saved it all. It goes by the calls: the wrap-up procedure was loaded and an episode saved after it. Your next message ends this. A part that still waits in a file is saved all the same. |
 | You type `/compact` | Does the same save and trim. Below 50% it trims about half of the conversation. Text after `/compact` is not used. |
 | Claude wants to compact by itself, near 90% | Writes the older part to a file, checks the file, starts a fork that still holds that part, and trims. The job goes on. If that fork fails, another one saves the part from the file when the job ends. |
 | No fork can be started | Asks the agent in the conversation itself, in a turn of its own. |

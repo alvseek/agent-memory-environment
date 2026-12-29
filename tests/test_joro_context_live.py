@@ -328,6 +328,43 @@ def failed_save(root):
         return {"first": first, "second": second, "end": len(lab.boundaries())}
 
 
+def spoken_retry(root):
+    """After a failed save, words that a plugin submits in the user's name lead to the next try."""
+    lab = Lab(root, "spoken_retry")
+    with lab.session() as s:
+        s.ask(AWAKEN)
+        (s.control / "fail").touch()
+        lab.fill_to_limit("S")
+        lab.wait_log("nothing was removed", 1)
+        time.sleep(3)
+        first = len(lab.forks())
+        (s.control / "fail").unlink()
+        before = len(s.results())
+        (s.folder / "speak").write_text("[spoken] What is 2+3? Number only.", encoding="utf-8")
+        s.wait(lambda: len(s.results()) > before, 30, "the reply to spoken words")
+        lab.wait_log("saved to Munnin and trimmed")
+        return {"first": first, "forks": len(lab.forks()), "boundaries": len(lab.boundaries())}
+
+
+def wrapped_up(root):
+    """A wrap-up that ends above the limit starts no save; the next message does."""
+    lab = Lab(root, "wrapped_up", trim_at=2.2, keep=1.0)
+    with lab.session() as s:
+        s.ask(AWAKEN)
+        for code in ("W1", "W2"):
+            lab.fill(code)
+        s.ask("Wrap up this session in two steps, one after the other (load the tools with ToolSearch): call mcp__munnin__read_procedure "
+              "with name \"project-wrap-up\" and take its text as read; then call mcp__munnin__create_episode with agent_id \"tester\", "
+              "title \"wrap\", entry_title \"wrap\", body \"done\" and content_summary \"done\". Then reply with just OK. "
+              f"The rest is padding: {filler(9000, 'wrap')}", 90)
+        time.sleep(6)
+        after = {"tokens": lab.read("state.json")["context_tokens"], "limit": lab.limit, "saves": len(lab.saves()),
+                 "forks": len(lab.forks()), "here": lab.asked_here(), "boundaries": len(lab.boundaries())}
+        s.ask("What is 3+4? Number only.")
+        lab.wait_log("saved to Munnin and trimmed")
+        return {"after": after, "forks": len(lab.forks()), "boundaries": len(lab.boundaries())}
+
+
 def skipped_save(root):
     lab = Lab(root, "skipped_save")
     with lab.session() as s:
@@ -509,7 +546,7 @@ def guard_alone(root):
 
 SCENARIOS = {f.__name__: f for f in (
     awakened_in_parts, read_again, long_list, only_what_a_save_needs, rules_of_the_user, three_trims, backstop, typed_and_resumed, failed_save, ended_before_checkpoint, backstop_without_disk,
-    skipped_save, guard_alone, crashed_fork, without_forks, backstop_saved_later, lessons_to_file)}
+    skipped_save, guard_alone, crashed_fork, without_forks, backstop_saved_later, lessons_to_file, spoken_retry, wrapped_up)}
 
 
 @unittest.skipUnless(WANTED, "set JORO_LIVE=1 to run sessions that cost model tokens")
@@ -634,6 +671,15 @@ class LiveTests(unittest.TestCase):
         self.assertEqual(r["first"], (1, 0, 1))
         self.assertEqual(r["second"], (2, 0, 2))
         self.assertEqual(r["end"], 1)
+
+    def test_spoken_words_lead_to_the_next_try(self):
+        self.assertEqual(self.outcome("spoken_retry"), {"first": 1, "forks": 2, "boundaries": 1})
+
+    def test_a_wrap_up_starts_no_save_until_the_user_goes_on(self):
+        r = self.outcome("wrapped_up")
+        self.assertGreaterEqual(r["after"]["tokens"], r["after"]["limit"])
+        self.assertEqual({k: r["after"][k] for k in ("saves", "forks", "here", "boundaries")}, {"saves": 1, "forks": 0, "here": 0, "boundaries": 0})
+        self.assertEqual((r["forks"], r["boundaries"]), (1, 1))
 
     def test_a_skipped_save_trims_nothing_and_does_not_loop(self):
         self.assertEqual(self.outcome("skipped_save"), {"forks": 1, "here": 0, "boundaries": 0, "logs": 1, "saves": 0, "answer": "SKIPPED"})

@@ -1,6 +1,6 @@
 import type { EngineInterface, Register, SessionCompactInput, SessionCompactResult, SessionMessage } from 'claude-code'
 import {
-  awakenings, awakeningsWithin, beginning, chooseCut, cutAt, cutRows, LIMITS, shouldSave, trimmed, turnStarts, type Choice, type Cut, type Limits,
+  awakenings, awakeningsWithin, beginning, chooseCut, cutAt, cutRows, isFromUser, isWrappedUp, LIMITS, shouldSave, trimmed, turnStarts, type Choice, type Cut, type Limits,
 } from './rule'
 import { episodesIn, isNeeded, savedAnswer, settled } from './allow'
 import { argumentsOf, bounded, isMcp, removedSources, type Removed } from './sources'
@@ -93,7 +93,6 @@ type Session = {
 }
 
 const MUNNIN = ['mcp__munnin__awaken', 'mcp__munnin__list_memories', 'mcp__munnin__create_episode', 'mcp__munnin__prepend_episode_entry'] as const
-const FROM_USER = new Set(['composer', 'bridge', 'sdk', 'unclassified'])
 const BEAT_MS = 60_000
 const DEAD_MS = 5 * BEAT_MS
 
@@ -561,6 +560,8 @@ async function startIfDue($: Engine, s: Session, reason: string) {
     hasRawPart: unsaved(s.memory!).length > 0, hasAsked: s.hasAsked,
   }
   if (!shouldSave(moment)) return
+  // The wrap-up saved it all, and the user may be done here. A part that waits in a file is saved all the same.
+  if (!moment.hasRawPart && isWrappedUp(await allRows($, s.id))) return debug($, 'joro-context: no checkpoint, just wrapped up')
   const next = await plan($, s)
   if ('why' in next) return debug($, `joro-context: no checkpoint, ${next.why}`)
   await start($, s, next)
@@ -590,7 +591,7 @@ export const register: Register = on => {
 
   on('prompt.submit', async ($, e, next) => {
     const s = await current($)
-    if (FROM_USER.has(e.origin.kind)) s.hasAsked = s.saves.some(save => !save.isBackstop)
+    if (isFromUser(e.origin)) s.hasAsked = s.saves.some(save => !save.isBackstop)
     if (e.turnId !== undefined) return next(e) // joins the running job; no reply of its own
     s.replies += 1
     if (!s.memory) return next(e)

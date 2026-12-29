@@ -5,7 +5,8 @@ import type { Register } from 'claude-code'
 //   agents.jsonl  when each fork starts, each of its steps, and what it cost
 // While a file named crash-forks is there, every request of a fork is refused;
 // while skip-forks is there, a fork is told to do nothing. The text in a file
-// named fork-extra is put in front of what a fork is asked.
+// named fork-extra is put in front of what a fork is asked. The text of a file
+// named speak is submitted once in the user's name, as joro-voice does.
 let count = 0
 const lines: string[] = []
 let writing: Promise<void> = Promise.resolve()
@@ -19,6 +20,18 @@ const note = ($: any, row: object) => {
 }
 
 export const register: Register = on => {
+  on('session.start', async ($, e, next) => {
+    $.clock.every(300, () => {
+      void (async () => {
+        if (!(await $.fs.exists('../speak'))) return
+        const text = await $.fs.read('../speak')
+        await $.fs.remove('../speak')
+        await $.prompt.submit({ text, asUser: true })
+      })().catch(() => {})
+    })
+    return next(e)
+  })
+
   on('http.fetch', async ($, e, next) => {
     if (e.url.includes('/v1/messages') && typeof e.init?.body === 'string') {
       const body = JSON.parse(e.init.body)
