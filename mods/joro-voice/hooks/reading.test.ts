@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'claude-code/testing'
-import { PLACES, closed, fromRows, joined, onPage, page, withDelivered, type Exchange } from './reading'
+import { MOST, closed, fromRows, joined, onPage, page, withDelivered, type Exchange } from './reading'
 
 const at = (hour: number, minute: number) => new Date(2026, 11, 28, hour, minute).getTime()
 const exchange = (n: number, reply = `Answer ${n}.`): Exchange => ({
@@ -8,34 +8,31 @@ const exchange = (n: number, reply = `Answer ${n}.`): Exchange => ({
 const row = (role: 'user' | 'assistant', text: string, more = {}) => ({ role, text, toolUses: [], ...more })
 
 describe('the page', () => {
-  test('has the newest exchange at the top: his words, then the whole reply', async () => {
+  test('has the newest exchange at the bottom: his words, then the whole reply', async () => {
     const text = page('my-project', [exchange(1), exchange(2, 'Short.\n\n```mermaid\nflowchart TD\n  A --> B\n```\n\nLong.')])
     expect(text.indexOf('Question 2') < text.indexOf('Short.')).toBe(true)
-    expect(text.indexOf('Short.') < text.indexOf('Question 1')).toBe(true)
+    expect(text.indexOf('Answer 1.') < text.indexOf('Question 2')).toBe(true)
     expect(text).toContain('> Question 2')
     expect(text).toContain('\n```mermaid\nflowchart TD\n  A --> B\n```\n')
     expect(text).toContain('14:02')
     expect(text).toContain('You said')
     expect(text).toContain('You typed')
   })
-  test('a new exchange fills a place that was there, and changes nothing below it', async () => {
-    const blocks = (count: number) => {
-      const text = page('p', Array.from({ length: count }, (_, n) => exchange(n + 1)))
-      return { places: [...text.matchAll(/<div id="([^"]+)">/g)].map(found => found[1]), below: text.slice(text.indexOf('id="exchange-3"')) }
-    }
-    expect(blocks(4).places).toEqual(blocks(3).places)
-    expect(blocks(4).below).toBe(blocks(3).below)
-    expect(blocks(3).places.length >= 3 + 1).toBe(true)
+  const upTo = (count: number) => page('p', Array.from({ length: count }, (_, n) => exchange(n + 1)))
+  test('a new exchange changes nothing above it', async () => {
+    const above = (text: string) => text.slice(0, text.lastIndexOf('</div></div>'))
+    expect(upTo(4).startsWith(above(upTo(3)))).toBe(true)
   })
-  test('there is always a free place, and the oldest exchanges leave at the end', async () => {
-    for (const count of [PLACES - 1, PLACES, PLACES + 1, 250]) {
-      const text = page('p', Array.from({ length: count }, (_, n) => exchange(n + 1)))
-      expect(text).toContain(`<div id="exchange-${count + 1}"></div>`)
-    }
-    const long = page('p', Array.from({ length: 250 }, (_, n) => exchange(n + 1)))
+  test('scrolls in a box that begins at the bottom', async () => {
+    expect(upTo(2)).toMatch(/^<style>.*#talk\{[^}]*column-reverse.*<\/style>\n<div id="talk" tabindex="0"><div id="exchanges">\n\n# p\n/)
+    expect(upTo(2).endsWith('\n\n</div></div></div>\n')).toBe(true)
+  })
+  test('the oldest exchanges leave at the top, and the page says so', async () => {
+    expect(upTo(MOST).includes('Older exchanges')).toBe(false)
+    const long = upTo(250)
     expect(long).toContain('Question 151\n')
     expect(long.includes('Question 150\n')).toBe(false)
-    expect(long).toContain('Older exchanges are in the chat')
+    expect(long.indexOf('Older exchanges are in the chat') < long.indexOf('Question 151')).toBe(true)
   })
   test('no blank stands between the blocks, or the preview would take them all apart', async () => {
     expect(/<\/div>\s+<div/.test(page('p', [exchange(1), exchange(2)]))).toBe(false)
@@ -54,9 +51,9 @@ describe('words on their way', () => {
     expect(page('p', [exchange(1), said('unsent')])).toContain('**You said** · not sent\n')
     expect(page('p', [exchange(1), said()])).toContain('**You said**\n')
   })
-  test('change nothing below them when they arrive', async () => {
-    const below = (text: string) => text.slice(text.indexOf('<div id="exchange-1">'))
-    expect(below(page('p', [exchange(1), said('waiting')]))).toBe(below(page('p', [exchange(1), said()])))
+  test('change nothing above them when they arrive', async () => {
+    const above = (text: string) => text.slice(0, text.indexOf('<div id="exchange-2">'))
+    expect(above(page('p', [exchange(1), said('waiting')]))).toBe(above(page('p', [exchange(1), said()])))
   })
 })
 
@@ -120,10 +117,19 @@ describe('a page that is there already', () => {
     expect(onPage(text).map(each => each.number)).toEqual([1, 2, 3, 4])
     expect(page('p', onPage(text))).toBe(text)
     expect(onPage('something else')).toEqual([])
+    const long = page('p', Array.from({ length: 250 }, (_, n) => exchange(n + 1)))
+    expect(onPage(long).map(each => each.number)).toEqual(Array.from({ length: MOST }, (_, n) => n + 151))
+  })
+  test('is turned round when it was written with the newest at the top', async () => {
+    const block = (n: number) => /<div id="exchange-\d+">[\s\S]*?\n\n<\/div>/.exec(page('p', [exchange(n)]))![0]
+    for (const end of ['', '\nOlder exchanges are in the chat.\n']) {
+      const before = `# p\n\n<div id="exchange-20"></div><div id="exchange-4"></div>${block(3)}${block(2)}${block(1)}\n${end}`
+      expect(page('p', onPage(before))).toBe(page('p', [exchange(1), exchange(2), exchange(3)]))
+    }
   })
   test('keeps what a trim took from the conversation, and gets what came since', async () => {
     const both = joined(onPage(page('p', old.slice(0, 3))), rows(1, 3, 7, 8)) // 1 is the awakening; 2 was trimmed away
-    expect(heads(both)).toEqual(['5', '4', '3 · 14:03', '2 · 14:02', '1 · 14:01'])
+    expect(heads(both)).toEqual(['1 · 14:01', '2 · 14:02', '3 · 14:03', '4', '5'])
     const text = page('p', both)
     for (const each of ['Answer 2.', 'Answer 3.', 'Answer 7.', 'Answer 8.', 'I am awake.']) expect(text.split(each).length).toBe(2)
   })
@@ -137,7 +143,7 @@ describe('a page that is there already', () => {
   test('is joined at the last of equal words', async () => {
     const same = (n: number, reply: string): Exchange => ({ number: n, at: at(14, n), parts: [{ who: 'you', text: 'Go on.' }, { who: 'claude', text: reply }] })
     const now = fromRows([row('user', 'Go on.'), row('assistant', 'B'), row('user', 'Go on.'), row('assistant', 'C')] as any)
-    expect(page('p', joined(onPage(page('p', [same(1, 'A'), same(2, 'B'), same(3, 'C')])), now)).match(/^[ABC]$/gm)).toEqual(['C', 'B', 'A'])
+    expect(page('p', joined(onPage(page('p', [same(1, 'A'), same(2, 'B'), same(3, 'C')])), now)).match(/^[ABC]$/gm)).toEqual(['A', 'B', 'C'])
   })
   test('is not taken for damaged when a reply only repeats itself', async () => {
     const text = page('p', [exchange(1, 'Done.'), exchange(2, 'Done.\n\nDone.'), exchange(3, 'A\n\nB\n\nA')])
@@ -155,7 +161,7 @@ describe('a page that is there already', () => {
     expect(heads(joined(onPage(page('p', old.slice(0, 3))), now)).length).toBe(4)
   })
   test('loses nothing when both have nothing in common, or one is empty', async () => {
-    expect(heads(joined(onPage(page('p', old)), rows(8, 9)))[0]).toBe('6')
+    expect(heads(joined(onPage(page('p', old)), rows(8, 9))).at(-1)).toBe('6')
     expect(joined([], rows(8))).toEqual(rows(8))
     expect(heads(joined(onPage(page('p', old)), [])).length).toBe(4)
   })

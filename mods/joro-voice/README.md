@@ -65,7 +65,7 @@ If the box cannot take them, because the conversation is not visible or Claude s
 
 The bar shows the first paragraph of the latest reply. Claude is asked to begin with one or two short sentences that carry the answer, and to write the complete reply after them. When there is more, the bar says so.
 
-Ctrl + Caps Lock opens the conversation in VS Code as one Markdown page: the newest exchange at the top, in it first what you said or typed, then the complete reply. What you say or type always begins a new exchange, also in the middle of a reply, and what Claude writes after it stands below it. Spoken words that still wait are there at once, marked "waiting, not yet with Claude"; words you typed in Claude's panel during a reply appear when they go in, because the client tells of them only then. The page follows every reply until voice ends, and goes on when you switch voice on again in the same conversation, also after a restart.
+Ctrl + Caps Lock opens the conversation in VS Code as one Markdown page: the newest exchange at the bottom, in it first what you said or typed, then the complete reply. What you say or type always begins a new exchange, also in the middle of a reply, and what Claude writes after it stands below it. Spoken words that still wait are there at once, marked "waiting, not yet with Claude"; words you typed in Claude's panel during a reply appear when they go in, because the client tells of them only then. The page follows every reply until voice ends, and goes on when you switch voice on again in the same conversation, also after a restart.
 
 A `/compact` or a trim by joro-context takes nothing from the page. After a restart the client itself gives back only what lies after the last trim, so the page on disk is kept and what is newer is added. If you delete the file, a new page can begin only there. From the start of a conversation, the mod keeps its last exchanges in memory, also while voice is off, so that `/talk` finds them.
 
@@ -75,7 +75,11 @@ To see it as a preview, with Mermaid diagrams drawn, add this once to VS Code's 
 "workbench.editorAssociations": { "joro-talk-*.md": "vscode.markdown.preview.editor" }
 ```
 
-A new exchange does not move what you are reading further down; at the top you see it at once. For that, the page begins with a line of empty blocks for the exchanges to come, which only the text view shows. After every 20th exchange new blocks are needed, and the view moves once.
+The preview opens at the newest exchange, like a chat. While you are at the bottom, it stays there and you see what is new at once. When you have scrolled up, a new exchange does not move what you are reading; scroll down to follow again.
+
+- **The place holds while the page is visible.** VS Code throws a preview away when its tab is hidden behind another one, and opens it at the newest again. To keep your place, put the page beside the conversation, not behind it.
+- **Pressing the key again** shows the page, and leaves it where you had scrolled to while it was visible.
+- **The text view** opens at the beginning, and the styles that do this stand in its first line.
 
 **What is on disk:** one file for each conversation in which you pressed Ctrl + Caps Lock, `%LOCALAPPDATA%\Joro\voice\reading\joro-talk-<id>.md`, with the last 100 exchanges and no tool output. It lies in your Windows profile, so other accounts cannot read it, except administrators; any program of yours can. Files not changed for 14 days are removed when voice starts anywhere, and uninstall removes all. If you delete one, it comes back only when you press the key again. Claude Code keeps its own transcripts of every conversation in any case.
 

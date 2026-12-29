@@ -305,8 +305,8 @@ def waits(root):
         s.wait(lambda: counts(s) == [1], 3, "the note that they wait")
         page = Path(s.told("show")[0]["path"])
         s.wait(lambda: "waiting, not yet with Claude" in page.read_text(encoding="utf-8"), 3, "the mark on the page")
-        top = page.read_text(encoding="utf-8")
-        assert top.index("My code is PLUM") < top.index("With Bash run"), top
+        text = page.read_text(encoding="utf-8")
+        assert text.index("With Bash run") < text.index("My code is PLUM"), text
         time.sleep(3)
         assert counts(s) == [1], "the note went away while the step still ran"
         s.wait(lambda: counts(s) == [1, 0], 20, "the arrival")
@@ -315,8 +315,8 @@ def waits(root):
         s.wait(lambda: s.replies("PLUM"), 40, "the answer")
         s.wait(lambda: page.read_text(encoding="utf-8").count("PLUM") >= 2, 5, "the answer on the page")
         text = page.read_text(encoding="utf-8")
-        assert "not yet with Claude" not in text and text.rindex("PLUM") < text.index("With Bash run"), text
-        return f"waited {took:.1f} s; the answer stands under the words at the top"
+        assert "not yet with Claude" not in text and text.index("With Bash run") < text.index("PLUM"), text
+        return f"waited {took:.1f} s; the answer stands under the words at the bottom"
     finally:
         s.close()
 
@@ -568,7 +568,7 @@ def off_and_on(root):
         s.wait(lambda: len(s.told("hello")) > 1, 10, "voice again")
         s.speech(kind="open")
         text = Path(s.wait(lambda: s.told("show"), 10, "the page")[0]["path"]).read_text(encoding="utf-8")
-        assert text.index("> My colour is TEAL.") < text.index("With Bash run"), text
+        assert text.index("With Bash run") < text.index("> My colour is TEAL."), text
         return "typed words from the middle of a turn are there"
     finally:
         s.close()
@@ -593,7 +593,7 @@ def text_box(root):
 
 
 def read_page(root):
-    """The page holds the whole conversation, newest first, and follows it."""
+    """The page holds the whole conversation, newest last, and follows it."""
     s = Session(root, "read_page")
     try:
         s.type("Reply with exactly these two lines: FIRST PARAGRAPH, then DETAIL ONE.")
@@ -603,11 +603,11 @@ def read_page(root):
         path = Path(s.wait(lambda: s.told("show"), 10, "the page")[0]["path"])
         assert "DETAIL ONE" in path.read_text(encoding="utf-8")
         s.speech(kind="heard", text="Reply with exactly: PLUM.")
-        s.wait(lambda: "PLUM." in path.read_text(encoding="utf-8").split("**You typed**")[0].split("Reply with exactly: PLUM.")[-1], 45, "the new reply")
+        s.wait(lambda: "PLUM." in path.read_text(encoding="utf-8").partition("Reply with exactly: PLUM.")[2], 45, "the new reply")
         s.type("Reply with exactly: MELON.")
         s.wait(lambda: path.read_text(encoding="utf-8").count("MELON") >= 2, 45, "the typed exchange")
         text = path.read_text(encoding="utf-8")
-        assert text.index("MELON") < text.index("PLUM") < text.index("DETAIL ONE"), text
+        assert text.index("DETAIL ONE") < text.index("PLUM") < text.index("MELON"), text
         assert "**You said**" in text and "**You typed**" in text and "[spoken]" not in text, text
         shutil.copy(path, Path(tempfile.gettempdir()) / "joro-voice-page.md")
         return f"{path.parent.name}/{path.name}, {len(text)} characters"

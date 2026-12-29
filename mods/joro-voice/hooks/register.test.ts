@@ -196,7 +196,7 @@ describe('reading', () => {
     await $.session.append(said('Welcome.'))
     for (let step = 0; step < 5; step++) await clock.settle()
     const text = files.get(path!)!
-    const order = ['Thanks.', 'Welcome.', 'And now?', 'First step.', 'All done.', 'Before.', 'Earlier answer.'].map(each => text.indexOf(each))
+    const order = ['Before.', 'Earlier answer.', 'And now?', 'First step.', 'All done.', 'Thanks.', 'Welcome.'].map(each => text.indexOf(each))
     expect(order.every((place, n) => place > 0 && (n === 0 || place > order[n - 1]!))).toBe(true)
     expect(text.includes('from a worker')).toBe(false)
     expect(text.includes('[spoken]')).toBe(false)
@@ -282,20 +282,20 @@ describe('words said while a step runs', () => {
     expect(kinds(seen.sent, 'waiting').map(each => each.count)).toEqual([1, 2, 1, 0])
     expect(kinds(seen.sent, 'undrafted')).toEqual([])
   })
-  test('are at the top of the page at once, and so is what Claude writes after them', async ($, on) => {
+  test('are at the bottom of the page at once, and so is what Claude writes after them', async ($, on) => {
     const { files, speech, clock, held, settle } = await start($, on)
     await speech({ kind: 'heard', text: 'Use the map.', session_id: 's1' })
     await clock.advance(400)
     await settle()
     const text = () => [...files.values()][0]!
-    expect(text().indexOf('Use the map.') < text().indexOf('Build it.')).toBe(true)
+    expect(text().indexOf('Use the map.') > text().indexOf('Build it.')).toBe(true)
     expect(text()).toContain('waiting, not yet with Claude')
     held.waiting.shift()!()
     await settle()
     await $.session.append(said('With the map, then.'))
     await settle()
     expect(text().includes('not yet with Claude')).toBe(false)
-    expect(text().indexOf('With the map, then.') < text().indexOf('Build it.')).toBe(true)
+    expect(text().indexOf('With the map, then.') > text().indexOf('Use the map.')).toBe(true)
   })
   test('go back to the bar when the client drops them', async ($, on) => {
     const { seen, files, speech, clock, held, settle } = await start($, on)
@@ -313,7 +313,7 @@ describe('words said while a step runs', () => {
     await $.prompt.submit({ text: 'Typed meanwhile.', origin: { kind: 'composer' }, turnId: 't1' } as any)
     await settle()
     const text = [...files.values()][0]!
-    expect(text.indexOf('Typed meanwhile.') < text.indexOf('Build it.')).toBe(true)
+    expect(text.indexOf('Typed meanwhile.') > text.indexOf('Build it.')).toBe(true)
   })
   test('and that no step answered before a stop are named, because Claude has them', async ($, on) => {
     const { seen, speech, held, settle } = await start($, on)
@@ -386,7 +386,7 @@ describe('a trim', () => {
     await settle()
     expect(replies(seen.sent)).toEqual(['Done.', 'Second.'])
     expect([count('Done.'), count('Second.'), count('Question')]).toEqual([1, 1, 2])
-    expect(text().indexOf('Second.') < text().indexOf('Done.')).toBe(true)
+    expect(text().indexOf('Done.') < text().indexOf('Second.')).toBe(true)
   })
   test('does not hide a new reply that equals an old one', async ($, on) => {
     const { seen, count, settle } = await start($, on)
@@ -435,8 +435,8 @@ describe('a trim', () => {
     await step($, 't3')
     await $.session.append(said('The build is done.'))
     await settle()
-    expect(text().match(/^## \d+/gm)).toEqual(['## 3', '## 2', '## 1'])
-    const newest = text().slice(text().indexOf('## 3'), text().indexOf('## 2'))
+    expect(text().match(/^## \d+/gm)).toEqual(['## 1', '## 2', '## 3'])
+    const newest = text().slice(text().indexOf('## 3'))
     expect(['The build is done.', 'Done.', 'Second.'].map(each => newest.includes(each))).toEqual([true, false, false])
   })
   test('before voice is switched on for the first time takes nothing from the page', async ($, on) => {
@@ -461,13 +461,13 @@ describe('a new process', () => {
     { role: 'user', text: 'Question 3', toolUses: [] }, { role: 'assistant', text: 'Third.', toolUses: [] }]
   const block = (n: number, you: string, reply: string) => `<div id="exchange-${n}">\n\n## ${n} · 14:0${n}\n\n**You typed**\n\n> ${you}\n\n${reply}\n\n</div>`
   const pageText = `# p\n\n<div id="exchange-20"></div>${block(2, 'Question 2', 'Second.\n\nFirst.\n\nSecond.')}${block(1, 'Question 1', 'First.')}\n`
-  test('goes on with the page on disk, although the client no longer has its beginning', async ($, on) => {
+  test('goes on with the page on disk, which had the newest at the top, although the client no longer has its beginning', async ($, on) => {
     const { talk, files, settle } = world($, on, { rows, hasPage: true, pageText })
     await talk('on')
     await settle()
     const text = [...files.values()][0]!
     expect(['First.', 'Second.', 'Third.'].map(each => text.split(each).length - 1)).toEqual([1, 1, 1])
-    expect(text.match(/^## .*$/gm)).toEqual(['## 3', '## 2 · 14:02', '## 1 · 14:01'])
+    expect(text.match(/^## .*$/gm)).toEqual(['## 1 · 14:01', '## 2 · 14:02', '## 3'])
   })
   test('starts voice also when the page cannot be read', async ($, on) => {
     const { talk, files, settle } = world($, on, { rows, hasPage: true, pageText: 'odd' })

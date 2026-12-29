@@ -1,10 +1,12 @@
-// The conversation as one Markdown page, newest exchange at the top. No side effects.
+// The conversation as one Markdown page, newest exchange at the bottom. No side effects.
 //
 // The page is read in VS Code's Markdown preview while it changes. The preview
-// keeps the reading position only if nothing below the new text is touched, and
-// it takes every later block apart when one is added before it. So the page
-// already holds empty, named blocks for the exchanges to come, a new exchange
-// fills the next one, and no blank stands between two blocks.
+// opens a file at its top and never scrolls when the file changes, and scripts
+// are not allowed in it, but styles are. So the page scrolls in a box of its
+// own that is laid out from the bottom: it begins there, stays there while text
+// is added, and keeps what is on the screen in place when one has scrolled up.
+// The preview changes only what is different, and finds each exchange again by
+// its id, if no blank stands between two blocks.
 
 export type Part = {
   who: 'you' | 'claude'
@@ -26,8 +28,6 @@ export type Exchange = {
 
 type Row = { role: 'user' | 'assistant'; text: string; toolResults?: readonly unknown[] }
 
-/** How many blocks are prepared at a time. When they are used up, the reading position moves once. */
-export const PLACES = 20
 /** How many exchanges the page holds. */
 export const MOST = 100
 
@@ -144,7 +144,9 @@ function exchangeText({ number, at, parts, time: known, written }: Exchange): st
 // A new process of the client can read back only what lies after the last trim.
 // The page on disk has more, so it is gone on with, not written over.
 
-const BLOCK = /<div id="exchange-(\d+)">\n\n([\s\S]*?)\n\n<\/div>(?=<div id="exchange-\d+">|\n(?:\nOlder exchanges are in the chat\.\n)?$)/g
+// Until 2026-12-29 the newest stood at the top; such a page is read as well.
+
+const BLOCK = /<div id="exchange-(\d+)">\n\n([\s\S]*?)\n\n<\/div>(?=<div id="exchange-\d+">|<\/div><\/div>\n$|\n(?:\nOlder exchanges are in the chat\.\n)?$)/g
 
 /** An exchange as text, taken apart: its heading, his words with the line above them, and the rest. */
 function taken(text: string): { head: string; his: string; rest: string } {
@@ -173,10 +175,11 @@ function repaired(text: string, earlier: readonly string[]): string {
 /** The exchanges of a page that this module wrote, oldest first. */
 export function onPage(text: string): Exchange[] {
   const earlier: string[] = []
-  return [...text.matchAll(BLOCK)].reverse().map(([, number, block]) => {
-    const written = repaired(block!, earlier)
+  const blocks = [...text.matchAll(BLOCK)].map(([, number, block]) => ({ number: Number(number), block: block! }))
+  return blocks.sort((one, other) => one.number - other.number).map(({ number, block }) => {
+    const written = repaired(block, earlier)
     earlier.push(taken(written).rest)
-    return { number: Number(number), parts: [], written }
+    return { number, parts: [], written }
   })
 }
 
@@ -204,12 +207,21 @@ export function joined(earlier: readonly Exchange[], now: readonly Exchange[]): 
   return [...result, ...now.slice(from).map((each, index) => ({ ...each, number: last + 1 + index }))]
 }
 
+/**
+ * `column-reverse` is what begins at the bottom; its only child keeps the usual order inside.
+ * At the end nothing may be held in place, or the page would stop following: with a display scaled
+ * to 175%, the end can lie half a pixel lower than where the box begins.
+ */
+const STYLE = '<style>html,body,.markdown-body{height:100%;overflow:hidden}body{padding:0!important}'
+  + '#talk{height:100vh;box-sizing:border-box;padding:0 26px;overflow-y:auto;display:flex;flex-direction:column-reverse;outline:none;container-type:scroll-state}'
+  + '#exchanges{flex:none;width:100%;margin-bottom:auto}'
+  + '@container not scroll-state(scrollable:bottom){#exchanges{overflow-anchor:none}}</style>'
+
 /** The whole page. The exchanges come oldest first, with numbers that rise by one. */
 export function page(title: string, exchanges: readonly Exchange[]): string {
   const shown = exchanges.slice(-MOST)
-  const last = shown.at(-1)?.number ?? 0
-  const free = (Math.floor(last / PLACES) + 1) * PLACES
-  const places = Array.from({ length: free - last }, (_, index) => `<div id="exchange-${free - index}"></div>`)
-  const blocks = [...shown].reverse().map(each => `<div id="exchange-${each.number}">\n\n${exchangeText(each)}\n\n</div>`)
-  return `# ${title}\n\n${places.join('')}${blocks.join('')}\n${exchanges.length > shown.length ? '\nOlder exchanges are in the chat.\n' : ''}`
+  const blocks = shown.map(each => `<div id="exchange-${each.number}">\n\n${exchangeText(each)}\n\n</div>`)
+  const older = exchanges.length > shown.length ? 'Older exchanges are in the chat.\n\n' : ''
+  // With `tabindex`, the arrow and page keys scroll it after a click.
+  return `${STYLE}\n<div id="talk" tabindex="0"><div id="exchanges">\n\n# ${title}\n\n${older}${blocks.join('')}</div></div>\n`
 }
