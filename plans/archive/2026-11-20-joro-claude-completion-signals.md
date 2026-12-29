@@ -141,6 +141,6 @@ Determine which observed Claude Code signals can release Joro's protection after
 - **Fixtures unproven**: No stage fixture files were found, only the fixtures map.
 - **Checklists unwalked**: `crash-log.md`, `tray-and-logs.md` and `joro-awake-source-preview.md` each say “Not yet run”; unrelated checklist work is not part of this investigation.
 - **Integration coverage**: The exploratory bench did not verify Joro. Separate, approved VS Code observations covered ordinary completion, permission wait/resume, cancellation, background work and closure; CLI continuation evidence is from a different host. Step 5 distinguishes those observations from synthetic replay.
-- **Checklist**: [Claude completion signals](../qa/checklists/claude-completion-signals.md); written, not walked.
+- **Checklist**: [Claude completion signals](../../qa/checklists/claude-completion-signals.md); written, not walked.
 - **Coverage split**: Three automated checklist groups; two manual scenarios, one UI-bound. Focused tests exercise scratch filesystem behavior, not host event delivery.
 - **Runtime verification**: Real client behavior was observed as recorded in Step 4. No product repair was proposed for installation or runtime-tested; automatic release for an open, idle tab remains unresolved. To walk the new checklist separately, run `/run-qa-test --checklist qa/checklists/claude-completion-signals.md` with the approved test setup.

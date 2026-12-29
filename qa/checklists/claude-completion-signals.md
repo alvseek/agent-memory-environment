@@ -1,6 +1,6 @@
 # Claude completion signals — QA checklist
 
-**Source:** [Investigation plan](../../plans/2026-11-20-joro-claude-completion-signals.md). Verify the metadata probe and attribution of a disposable VS Code session's events. A `Stop` is a callback, not proof that foreground work ended. A missing claim after closure does not identify which cleanup path removed it.
+**Source:** [Investigation plan](../../plans/archive/2026-11-20-joro-claude-completion-signals.md). Verify the metadata probe and attribution of a disposable VS Code session's events. A `Stop` is a callback, not proof that foreground work ended. A missing claim after closure does not identify which cleanup path removed it.
 
 ## Happy path — manual, UI-bound
 

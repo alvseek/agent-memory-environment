@@ -61,7 +61,7 @@ GitHub Copilot local agents in VS Code, and Antigravity local Windows app/IDE
 agents. Publish an exact surface/version matrix, not a blanket brand claim.
 
 ### **Related Documents**
-- [Source-preview QW](2026-11-14-joro-awake-source-preview.md) — completed extraction, submodule and preview release.
+- [Source-preview QW](archive/2026-11-14-joro-awake-source-preview.md) — completed extraction, submodule and preview release.
 - [Product README](../joro-awake/README.md) — current behavior and limits.
 - [Microsoft Store submission/signing](https://learn.microsoft.com/en-us/windows/apps/publish/get-started) — MSIX is re-signed by Microsoft; MSI/EXE is not.
 - [MSIX execution and virtualization](https://learn.microsoft.com/en-us/windows/msix/desktop/desktop-to-uwp-behind-the-scenes) — read-only install tree, package identity and shared-state risks.

@@ -1,6 +1,6 @@
 # Joro Awake source preview — QA Checklist
 
-**Source**: [approved source-preview plan](../../plans/2026-11-14-joro-awake-source-preview.md)
+**Source**: [approved source-preview plan](../../plans/archive/2026-11-14-joro-awake-source-preview.md)
 **Purpose**: Detect extraction/package omissions and broken installation paths.
 **Apps under test**: parent wrapper/builder and child source preview, not the
 future no-Python/Store package or battery-endurance behavior.

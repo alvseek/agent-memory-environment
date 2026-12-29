@@ -12,7 +12,7 @@ To resume: load the source protocol and this entire plan, inspect approval and t
 ## Inherited Context
 
 **From the parent plan**
-- **Parent plan**: None — not a sub-plan. Follows the [11-20 signal audit](../2026-11-20-joro-claude-completion-signals.md) and the [11-23 interface review](../2026-11-23-joro-claude-host-completion.md), whose verdict ("reopen if a supported source makes background and queued work visible alongside settled foreground completion for the same turn") this plan answers.
+- **Parent plan**: None — not a sub-plan. Follows the [11-20 signal audit](2026-11-20-joro-claude-completion-signals.md) and the [11-23 interface review](2026-11-23-joro-claude-host-completion.md), whose verdict ("reopen if a supported source makes background and queued work visible alongside settled foreground completion for the same turn") this plan answers.
 - **Assigned scope**: None
 - **Inherited decisions**: None
 - **Contracts / pushed-down items**: None

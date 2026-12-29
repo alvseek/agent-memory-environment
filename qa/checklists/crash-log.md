@@ -1,6 +1,6 @@
 # Joro crash log — QA Checklist
 
-**Source**: [approved plan](../../plans/2026-11-16-joro-awake-crash-log.md)
+**Source**: [approved plan](../../plans/archive/2026-11-16-joro-awake-crash-log.md)
 **Purpose**: Catch an ending that still leaves no record, a diagnostic that disturbs keep-awake, and a log that grows or leaks.
 **Apps under test**: helper, tray, logger. The installer's file list, the client hooks and plugin, and
 Windows power behavior are deliberately not changed. Nothing restarts a dead process; that is out of scope.

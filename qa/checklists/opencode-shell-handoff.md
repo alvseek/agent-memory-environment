@@ -1,6 +1,6 @@
 # OpenCode background shell handoff — QA Checklist
 
-**Source:** [Approved plan and execution evidence](../../plans/2026-11-25-agent-memory-environment-opencode-shell-handoff.md).
+**Source:** [Approved plan and execution evidence](../../plans/archive/2026-11-25-agent-memory-environment-opencode-shell-handoff.md).
 
 **Purpose:** Catch both a premature release that interrupts work and a stale request that keeps the PC awake after work ends.
 

@@ -1,6 +1,6 @@
 # Joro tray and logs — QA Checklist
 
-**Source**: [approved plan](../../plans/2026-11-14-tray-and-logs.md)
+**Source**: [approved plan](../../plans/archive/2026-11-14-tray-and-logs.md)
 **Purpose**: Catch misleading status, shutdown races and diagnostic regressions.
 **Apps under test**: helper, tray, logger, installer. Client activity policy and
 Windows power-plan/battery behavior are deliberately not changed or re-certified.
