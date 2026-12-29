@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'claude-code/testing'
-import { awakeningsWithin, chooseCut, cutAt, cutRows, isFromUser, isWrappedUp, openingEnd, shouldSave, trimmed, turnStarts, type Cut, type Facts, type Row } from './rule'
+import { awakeningsWithin, chooseCut, cutAt, cutRows, isFromUser, isWrappedUp, maySave, openingEnd, shouldSave, trimmed, turnStarts, type Cut, type Facts, type Row } from './rule'
 
 let id = 0
 const say = (role: 'user' | 'assistant', text: string): Row => ({ role, text, toolUses: [], handle: `h${id++}` })
@@ -252,6 +252,11 @@ test('when a finished reply leads to a checkpoint', async () => {
   expect(shouldSave({ ...base, tokens: 100, hasRawPart: true })).toBe(true)
   expect(shouldSave({ ...base, hasAsked: true })).toBe(false)
   expect(shouldSave({ ...base, reason: 'aborted' })).toBe(false)
+})
+
+test('which workers may save', async () => {
+  expect([undefined, '', 'ask'].map(maySave)).toEqual([true, true, true])
+  expect(['spawn', 'shared', 'something new'].map(maySave)).toEqual([false, false, false])
 })
 
 test('whose words a message holds', async () => {

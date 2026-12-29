@@ -3,7 +3,7 @@
   "hooks": [
     {
       "type": "command",
-      "command": "echo 'joro-context did not answer, so automatic compaction stays off.' >&2; exit 2"
+      "command": "case \"$EINHERJAR_WORKER\" in ''|ask) ;; *) exit 0;; esac; echo 'joro-context did not answer, so automatic compaction stays off.' >&2; exit 2"
     }
   ]
 }

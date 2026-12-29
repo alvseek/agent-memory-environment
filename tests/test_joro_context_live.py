@@ -544,9 +544,21 @@ def guard_alone(root):
                 "refused": logs.count("joro-context did not answer"), "code": s.ask("What was the opening code? Code only.")}
 
 
+def worker_without_memory(root):
+    """A worker that awakened an agent for its rules only: Claude compacts by itself, and nothing is saved."""
+    lab = Lab(root, "worker_without_memory")
+    with lab.session(env={**BACKSTOP, "EINHERJAR_WORKER": "spawn"}, settings=GUARD) as s:
+        write_parts(s)
+        s.ask(AWAKEN)
+        result = s.ask(JOB, 180)
+        time.sleep(2)
+        return {"done": "TASK-DONE" in result, "boundaries": len(lab.boundaries()) > 0, "saves": len(lab.saves()),
+                "forks": len(lab.forks()), "files": lab.data.exists()}
+
+
 SCENARIOS = {f.__name__: f for f in (
     awakened_in_parts, read_again, long_list, only_what_a_save_needs, rules_of_the_user, three_trims, backstop, typed_and_resumed, failed_save, ended_before_checkpoint, backstop_without_disk,
-    skipped_save, guard_alone, crashed_fork, without_forks, backstop_saved_later, lessons_to_file, spoken_retry, wrapped_up)}
+    skipped_save, guard_alone, crashed_fork, without_forks, backstop_saved_later, lessons_to_file, spoken_retry, wrapped_up, worker_without_memory)}
 
 
 @unittest.skipUnless(WANTED, "set JORO_LIVE=1 to run sessions that cost model tokens")
@@ -751,6 +763,9 @@ class LiveTests(unittest.TestCase):
         self.assertIn("part-1.md", r["left"])
         self.assertFalse([name for name in r["old"] + r["new"] if name.startswith("part-")])
         self.assertEqual(len(r["saves"]), 1)
+
+    def test_a_worker_without_a_memory_saves_nothing(self):
+        self.assertEqual(self.outcome("worker_without_memory"), {"done": True, "boundaries": True, "saves": 0, "forks": 0, "files": False})
 
     def test_without_the_mod_the_guard_refuses_compaction(self):
         r = self.outcome("guard_alone")

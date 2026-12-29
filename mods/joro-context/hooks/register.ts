@@ -1,6 +1,6 @@
 import type { EngineInterface, Register, SessionCompactInput, SessionCompactResult, SessionMessage } from 'claude-code'
 import {
-  awakenings, awakeningsWithin, beginning, chooseCut, cutAt, cutRows, isFromUser, isWrappedUp, LIMITS, shouldSave, trimmed, turnStarts, type Choice, type Cut, type Limits,
+  awakenings, awakeningsWithin, beginning, chooseCut, cutAt, cutRows, isFromUser, isWrappedUp, LIMITS, maySave, shouldSave, trimmed, turnStarts, type Choice, type Cut, type Limits,
 } from './rule'
 import { episodesIn, isNeeded, savedAnswer, settled } from './allow'
 import { argumentsOf, bounded, isMcp, removedSources, type Removed } from './sources'
@@ -97,6 +97,7 @@ const BEAT_MS = 60_000
 const DEAD_MS = 5 * BEAT_MS
 
 let config: Promise<Config> | undefined
+let saves: Promise<boolean> | undefined
 let session: Session | undefined
 let opening: Promise<Session> | undefined
 let privacy: Promise<void> | undefined
@@ -118,6 +119,8 @@ async function loadConfig($: Engine): Promise<Config> {
   }
 }
 
+/** False in a worker of Einherjar's that has no memory of its own: there the mod does nothing. */
+const isAllowedToSave = ($: Engine) => (saves ??= $.env.get('EINHERJAR_WORKER').then(maySave))
 const settings = ($: Engine) => (config ??= loadConfig($))
 const folderOf = async ($: Engine, id: string) => `${(await settings($)).folder}/${id}`
 
@@ -230,7 +233,9 @@ async function trim($: Engine, s: Session, rows: readonly SessionMessage[], cut:
 async function openSession($: Engine, id: string): Promise<Session> {
   let memory: Memory | undefined
   const path = `${await folderOf($, id)}/memory.json`
-  if (await $.fs.exists(path)) {
+  if (!(await isAllowedToSave($))) {
+    // No memory: nothing is counted, saved or trimmed.
+  } else if (await $.fs.exists(path)) {
     const stored: Memory = JSON.parse(await $.fs.read(path))
     memory = { ...stored, agents: stored.agents ?? [stored.agent] } // files of the first version have no list
   } else {
@@ -636,7 +641,7 @@ export const register: Register = on => {
     if (answer.deny !== undefined || answer.isError) return answer
     const s = await current($)
     if (e.tool === 'mcp__munnin__awaken') {
-      if (e.agentId !== undefined) return answer
+      if (e.agentId !== undefined || !(await isAllowedToSave($))) return answer
       if (s.memory) {
         s.memory.agents = [...new Set([...s.memory.agents, String(e.domain)])]
         return answer
@@ -702,6 +707,7 @@ export const register: Register = on => {
   })
 
   on('session.compact', async ($, e, next) => {
+    if (!(await isAllowedToSave($))) return next(e)
     if (e.trigger === 'precompute') return { skip: 'joro-context: not needed' }
     const s = e.agentId === undefined ? await current($) : undefined
     if (e.trigger === 'auto') {

@@ -17,6 +17,8 @@ The saving is done by a fork: a background copy of the conversation, with everyt
 | No fork can be started | Asks the agent in the conversation itself, in a turn of its own. |
 | A session ends before that save | The file stays. The next conversation of the same agent in the same project saves it. Another agent only gets a notice. |
 
+**Workers of Einherjar's.** Einherjar sets `EINHERJAR_WORKER` to the kind of worker. Only an `ask` worker saves, as the agent it is. In any other the mod does nothing, also when it awakened an agent, and Claude compacts by itself.
+
 It works only in conversations where Munnin's `awaken` succeeded. In any other, nothing is compacted automatically, and `/compact` is Claude's own.
 
 What always stays:
@@ -74,7 +76,7 @@ python setup-scripts/install_joro_context.py uninstall  # puts the earlier setti
 
 The mod is copied to `%LOCALAPPDATA%\Joro\context\mod`. The settings it changes in `~/.claude/settings.json` are listed at the top of [the installer](../../setup-scripts/install_joro_context.py); a backup is kept each time. Open conversations use it after a restart.
 
-**The guard.** Automatic compaction has to be on for the backstop to work. A `PreCompact` hook refuses it whenever this mod did not answer first, so Claude's own summary never replaces the awakening.
+**The guard.** Automatic compaction has to be on for the backstop to work. A `PreCompact` hook refuses it whenever this mod did not answer first, so Claude's own summary never replaces the awakening. It lets a worker pass that may not save.
 
 ## Limits
 

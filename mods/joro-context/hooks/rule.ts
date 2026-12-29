@@ -40,6 +40,13 @@ const EPISODE_SAVES = ['mcp__munnin__create_episode', 'mcp__munnin__prepend_epis
 // Where the client says a message of the user's came from.
 const FROM_USER = new Set(['composer', 'bridge', 'sdk', 'unclassified'])
 
+/**
+ * Whether this session may save memories. Einherjar tells its workers what kind
+ * they are: only one that was asked as an agent saves. Others may awaken an
+ * agent to know its rules, and would write into a memory that is not theirs.
+ */
+export const maySave = (worker: string | undefined): boolean => !worker || worker === 'ask'
+
 /** Whether the user wrote or said this message. A plugin such as joro-voice passes on spoken words as the user's. */
 export const isFromUser = (origin: { kind: string; asUser?: boolean }): boolean =>
   FROM_USER.has(origin.kind) || origin.asUser === true
