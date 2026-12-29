@@ -1,0 +1,13 @@
+# Names for joro-voice. You can edit this file; the next press of the talk key uses it.
+#
+# One name per line. After a colon, what the speech engine writes instead of it,
+# separated by commas. Only exactly those words are replaced, in any case:
+# "her mod" becomes Hermod, "her model" stays. So list nothing that could stand in
+# an ordinary sentence.
+
+Unreal
+TBPA
+LSGI
+Munnin: Munin, Monin
+Hermod: her mod
+Einherjar: and hire yar, and higher yar, and hire yarr, hire yar, energy yar, nheryar

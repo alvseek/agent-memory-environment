@@ -1,0 +1,7 @@
+{
+  "name": "joro-voice",
+  "version": "0.1.0",
+  "description": "Hold a key and talk to this conversation; a small bar shows who has the PC, what was said and the latest reply.",
+  "author": { "name": "alvseek" },
+  "license": "MIT"
+}

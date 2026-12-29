@@ -1,0 +1,149 @@
+"""The bar: who has the PC, his last sentence, the latest reply. It shrinks to a dot when idle.
+
+It never takes the focus, clicks pass through it, and it is not in screen pictures.
+"""
+
+import re
+
+import bridge
+
+SAID_MOST, REPLY_MOST = 150, 700
+MARGIN, WIDTH, DOT = 12, 420, 26     # at a scale of 100%
+COLOURS = {"green": "#3fb950", "red": "#f85149", "yellow": "#e3b341", "grey": "#8b949e"}
+_LISTENING = "#58a6ff"
+_BACK, _TEXT, _FAINT = "#161b22", "#f0f6fc", "#a5afba"
+
+
+def place(work, scale, width, height):
+    """The top left corner, for the top right of a monitor's free area."""
+    left, top, right, _ = work
+    margin = round(MARGIN * scale)
+    return max(left, right - width - margin), top + margin
+
+
+def plain(text):
+    """Markdown as one line of plain words."""
+    text = re.sub(r"```.*?(```|$)", " (code) ", text, flags=re.S)
+    text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)
+    text = re.sub(r"(?m)^\s*(?:#+|[-*+]|>)\s+", "", text)
+    return " ".join(re.sub(r"\*\*|`", "", text).split())
+
+
+class View:
+    """What the bar shows. Knows nothing of windows."""
+
+    def __init__(self, idle_seconds=12, read_key=""):
+        self._idle, self._read_key = idle_seconds, read_key
+        self._changed = 0.0
+        self.control, self.said, self.reply, self.note = None, "", "", ""
+        self.listening = None    # "pressed", "hold" or "tap": see gesture.py
+        self.is_open = False     # the microphone delivers sound
+        self.to_box = False      # the words go into the text box
+        self.unsent = ""         # words that wait for a tap
+        self.waiting = 0         # sentences that are sent and not in the conversation yet
+
+    def change(self, now, **values):
+        before = self._shown()
+        for name, value in values.items():
+            setattr(self, name, value)
+        if self._shown() != before:
+            self._changed = now
+
+    def _shown(self):
+        return bridge.describe(self.control), self.said, self.reply, self.note, self.listening, self.is_open, self.to_box, self.unsent, self.waiting
+
+    def is_small(self, now):
+        is_asking = bool(self.control) and self.control.get("state") == "checking_with_user"
+        return not self.listening and not self.unsent and not self.waiting and not is_asking and now - self._changed > self._idle
+
+    def listening_line(self):
+        """In plain words, because the key's own light stays off."""
+        if self.listening:
+            if not self.is_open:
+                return "Wait: the microphone opens"
+            if self.to_box:
+                return {"pressed": "Listening, for the text box", "hold": "Listening while you hold. Let go to put it into the text box",
+                        "tap": "Listening until you tap again. That puts it into the text box"}[self.listening]
+            return {"pressed": "Listening", "hold": "Listening while you hold. Let go to send",
+                    "tap": "Listening until you tap again. That sends it"}[self.listening]
+        return "Not sent. Tap to send, or hold to add more or to say cancel" if self.unsent else ""
+
+    def waiting_line(self):
+        """Only what is known. When they are in, this goes away; whether Claude read them, nobody can say."""
+        if not self.waiting:
+            return ""
+        what = "Received" if self.waiting == 1 else f"{self.waiting} messages received"
+        return f"{what}, not yet with Claude. Waits for the running step to end"
+
+    def said_line(self):
+        text = " ".join(f"{self.unsent} {self.said if self.listening or not self.unsent else ''}".split())
+        return text if len(text) <= SAID_MOST else "…" + text[-SAID_MOST + 1:].lstrip()
+
+    def _first_paragraph(self):
+        """The first line that is words, and whether there is anything else."""
+        words = re.sub(r"(?ms)^\s*(`{3,}|~{3,}).*?(^\s*\1|\Z)", "", self.reply)
+        first = next((text for text in map(plain, words.splitlines()) if re.search(r"\w", text)), "")
+        return first, len(self.reply.strip().splitlines()) > 1
+
+    def reply_line(self):
+        """Whole, unless it would fill the screen."""
+        first, _ = self._first_paragraph()
+        return first if len(first) <= REPLY_MOST else first[:REPLY_MOST - 1].rstrip() + "…"
+
+    def more_line(self):
+        first, has_more = self._first_paragraph()
+        return f"There is more. Read it with {self._read_key}" if has_more or len(first) > REPLY_MOST else ""
+
+
+class Window:
+    """Draws a View. Belongs to the thread that makes it, which must call `draw` often."""
+
+    def __init__(self, view, clock, which="primary"):
+        import windows
+        windows.use_real_pixels()
+        import panel
+        self._panel, self._windows, self._view, self._clock, self._which = panel, windows, view, clock, which
+        self._window, self._drawn = panel.Panel(_BACK), None
+        self.handle = self._window.handle
+
+    def draw(self):
+        self._window.pump()
+        view = self._view
+        work, scale = self._windows.monitor(self._which)
+        is_small = view.is_small(self._clock())
+        state = (work, scale, is_small, view._shown())
+        if state == self._drawn:
+            return
+        self._drawn = state
+        width, height, shapes = self._layout(scale, is_small)
+        self._window.show(*place(work, scale, width, height), width, height, shapes)
+
+    def _layout(self, scale, is_small):
+        view, panel = self._view, self._panel
+
+        def unit(size):
+            return round(size * scale)
+        colour, who = bridge.describe(view.control)
+        dot, edge = unit(DOT), unit(7)
+        shapes = [panel.Box(edge, edge, dot - edge, dot - edge, COLOURS[colour], is_round=True)]
+        if colour == "grey":  # told apart by its shape as well
+            shapes.append(panel.Line(edge, edge, dot - edge, dot - edge, _TEXT, unit(2)))
+        if is_small:
+            return dot, dot, shapes
+        width = unit(WIDTH)
+        signal = _LISTENING if view.listening else COLOURS["yellow"]
+        top = unit(4)
+        for text, fill, size, is_bold in ((who, COLOURS[colour], 13, True), (view.listening_line(), signal, 14, False),
+                                          (view.note, COLOURS["yellow"], 13, False), (view.said_line(), _TEXT, 15, False),
+                                          (view.waiting_line(), COLOURS["yellow"], 13, False),
+                                          (view.reply_line(), _FAINT, 14, False), (view.more_line(), _LISTENING, 13, False)):
+            if text:
+                shapes.append(panel.Text(dot, top, width - dot - unit(12), text, fill, unit(size), is_bold))
+                top += self._window.height_of(shapes[-1]) + unit(4)
+        height = top + unit(4)
+        if view.listening or view.unsent:
+            shapes.append(panel.Box(0, 0, unit(4), height, signal))
+        return width, height, shapes
+
+    def close(self):
+        self._window.close()

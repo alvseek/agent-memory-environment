@@ -1,0 +1,184 @@
+"""The talk key: caught before any app sees it. Of other keys only Ctrl and Shift matter, and only while held."""
+
+import ctypes
+from ctypes import wintypes
+import threading
+import time
+
+BRIDGE_TAG = 0x42525945      # the Bridge marks its own input with this: no hand did it
+_DOWN, _UP = {0x0100, 0x0104}, {0x0101, 0x0105}
+CAPS_LOCK = 0x14
+# The names and the choice are those of BRYES_TALK_KEY, so that one word serves both programs.
+_KEYS = {"capslock": CAPS_LOCK, "ctrlleft": 0xA2, "ctrlright": 0xA3, "shiftleft": 0xA0, "shiftright": 0xA1, "altleft": 0xA4,
+         "altright": 0xA5, **{f"f{number}": 0x6F + number for number in range(1, 25)}}
+_RENEW_MS = 60_000
+_LOST_AFTER = 2.0            # seconds without a repeat, after which another press means that the release was lost
+
+
+_NAMES = {"capslock": "Caps Lock", "ctrlleft": "left Ctrl", "ctrlright": "right Ctrl", "shiftleft": "left Shift",
+          "shiftright": "right Shift", "altleft": "left Alt", "altright": "right Alt"}
+_CTRL, _SHIFT = {0xA2, 0xA3}, {0xA0, 0xA1}
+
+
+def spoken_name(name):
+    """The key's name for the person."""
+    name = str(name).strip().lower()
+    return _NAMES.get(name, name.upper())
+
+
+def code_of(name):
+    code = _KEYS.get(str(name).strip().lower())
+    if code is None:
+        raise ValueError(f"talk_key: {name!r} cannot be the talk key; use one of {', '.join(_KEYS)}")
+    return code
+
+
+def switch_capitals_off(is_on, send):
+    """Called when voice starts, because from then on the key can no longer do it.
+
+    The press carries the Bridge's own mark. So the Bridge does not take it for a hand, and
+    KeyRule lets it through. False when capitals are on all the same.
+    """
+    if not is_on():
+        return True
+    for is_up in (False, True):
+        send(CAPS_LOCK, is_up, BRIDGE_TAG)
+    end = time.monotonic() + 0.5
+    while is_on():
+        if time.monotonic() > end:
+            return False
+        time.sleep(0.02)
+    return True
+
+
+class KeyRule:
+    """Decides about one key event: caught (True) or passed on. Must return at once.
+
+    The press, its repeats and the release are all caught, so Caps Lock never switches capitals.
+    `on_down(time, to_box)` and `on_up(time)` begin and end a press; with Shift held, `to_box` is
+    True. `on_shift()` tells of a Shift that comes while the key is held, because two keys pressed
+    together arrive in either order. With Ctrl held there is only `on_read()`.
+
+    Ctrl and Shift themselves always pass whole, so none can be left hanging in an app. This rule
+    only remembers which of the four are held by hand, and asks Windows (`is_down`) again before
+    it relies on one, because a release can be missed.
+    """
+
+    def __init__(self, code, on_down, on_up, on_read, clock=time.monotonic, is_down=lambda code: True,
+                 on_shift=lambda: None):
+        self._code, self._on_down, self._on_up, self._on_read = code, on_down, on_up, on_read
+        self._on_shift = on_shift
+        self._clock, self._is_down = clock, is_down
+        self._last = 0.0
+        self._modifiers = set()
+        self._is_reading = False
+        self.is_held = False
+
+    def _has(self, modifiers):
+        return any(self._is_down(code) for code in self._modifiers & modifiers)
+
+    def handle(self, code, message, tag):
+        if tag == BRIDGE_TAG:
+            return False
+        if code != self._code:
+            if code in _CTRL or code in _SHIFT:
+                (self._modifiers.add if message in _DOWN else self._modifiers.discard)(code)
+                if code in _SHIFT and message in _DOWN and self.is_held and not self._is_reading:
+                    self._on_shift()
+            return False
+        now = self._clock()
+        if message in _DOWN:
+            if not self.is_held or now - self._last > _LOST_AFTER:
+                self.is_held, self._is_reading = True, self._has(_CTRL)
+                if self._is_reading:
+                    self._on_read()
+                else:
+                    self._on_down(now, self._has(_SHIFT))
+            self._last = now
+            return True
+        if message in _UP and self.is_held:
+            self.is_held = False
+            if not self._is_reading:
+                self._on_up(now)
+            return True
+        return False
+
+
+class _Event(ctypes.Structure):
+    """KBDLLHOOKSTRUCT."""
+
+    _fields_ = [("code", wintypes.DWORD), ("scan", wintypes.DWORD), ("flags", wintypes.DWORD), ("time", wintypes.DWORD),
+                ("tag", ctypes.c_size_t)]
+
+
+class Listener:
+    """The low-level keyboard hook, on a thread that does nothing else.
+
+    Windows drops a hook that answers too slowly and tells nobody, so it is installed anew every
+    minute, while the key is up. When this process ends, Windows removes it and the key is normal.
+    """
+
+    def __init__(self, rule):
+        self._rule, self._id, self._error = rule, None, None
+        self.is_running = False
+        self._ready = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="talk-key", daemon=True)
+
+    def start(self):
+        self._thread.start()
+        self._ready.wait()
+        if self._error:
+            raise OSError(f"the talk key cannot be caught: {self._error}")
+        self.is_running = True
+
+    def stop(self):
+        ctypes.WinDLL("user32").PostThreadMessageW(self._id, 0x0012, 0, 0)  # WM_QUIT
+        self._thread.join(2)
+
+    def _run(self):
+        user, kernel = ctypes.WinDLL("user32", use_last_error=True), ctypes.WinDLL("kernel32")
+        procedure = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
+        user.SetWindowsHookExW.argtypes = [ctypes.c_int, procedure, wintypes.HINSTANCE, wintypes.DWORD]
+        user.SetWindowsHookExW.restype = wintypes.HHOOK
+        user.CallNextHookEx.argtypes = [wintypes.HHOOK, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM]
+        user.CallNextHookEx.restype = ctypes.c_ssize_t
+        user.UnhookWindowsHookEx.argtypes = [wintypes.HHOOK]
+        user.SetTimer.argtypes = [wintypes.HWND, ctypes.c_size_t, wintypes.UINT, ctypes.c_void_p]
+        kernel.GetModuleHandleW.argtypes, kernel.GetModuleHandleW.restype = [wintypes.LPCWSTR], wintypes.HMODULE
+        kernel.SetThreadPriority.argtypes = [wintypes.HANDLE, ctypes.c_int]
+        kernel.GetCurrentThread.restype = wintypes.HANDLE
+
+        @procedure
+        def handle(code, message, pointer):
+            if code == 0:
+                event = ctypes.cast(pointer, ctypes.POINTER(_Event))[0]
+                if self._rule.handle(event.code, message, event.tag):
+                    return 1
+            return user.CallNextHookEx(None, code, message, pointer)
+
+        def install():
+            hook = user.SetWindowsHookExW(13, handle, kernel.GetModuleHandleW(None), 0)
+            if not hook:
+                raise ctypes.WinError(ctypes.get_last_error())
+            return hook
+
+        kernel.SetThreadPriority(kernel.GetCurrentThread(), 2)
+        self._id = kernel.GetCurrentThreadId()
+        try:
+            hook = install()
+        except OSError as error:
+            self._error = error
+            return
+        finally:
+            self._ready.set()
+        user.SetTimer(None, 0, _RENEW_MS, None)
+        message = wintypes.MSG()
+        while user.GetMessageW(ctypes.byref(message), None, 0, 0) > 0:
+            if message.message == 0x0113 and not self._rule.is_held:  # WM_TIMER
+                try:
+                    newer = install()
+                except OSError:
+                    continue
+                user.UnhookWindowsHookEx(hook)
+                hook = newer
+        user.UnhookWindowsHookEx(hook)

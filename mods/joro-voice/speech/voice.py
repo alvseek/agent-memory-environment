@@ -1,0 +1,403 @@
+"""joro-voice's speech program: hold a key and speak, or tap it, speak and tap again.
+
+The Claude Code mod starts it and talks to it over its input and output, one JSON object a line.
+
+  in   {kind: "hello", session_id}                 whose voice this is; again when the id changes
+       {kind: "show", path}                         open this file for reading
+       {kind: "undrafted", text, why}               the text box or the conversation did not take these words
+       {kind: "waiting", count}                     so many sentences are sent and not in the conversation yet
+       {kind: "reply"|"status"|"question"|"warning", text, from?}   shown in the bar
+  out  {kind: "ready"}                              the engine is loaded
+       {kind: "heard", text, session_id}            a sentence for the conversation
+       {kind: "draft", text, session_id}            a sentence for Claude's text box
+       {kind: "open"}                               he wants to read the conversation
+       {kind: "stop", scope: "reply"|"everything", session_id}
+       {kind: "unsent", text}                       he said it and it is not sent; shown to the person
+       {kind: "problem", text}                      shown to the person
+       {kind: "moved"}                              another conversation took voice; this ends
+
+It ends when its input is closed. What is said goes nowhere else: no file, no log.
+"""
+
+from collections import deque
+import json
+import os
+from pathlib import Path
+import queue
+import sys
+import threading
+import time
+
+import bar
+import bridge
+import editor
+import gesture
+import listen
+import settings
+import sound
+import talk_key
+import words
+
+
+class Conversation:
+    """What a finished sentence, a stop or a message from the mod leads to.
+
+    Whatever he said is sent, or cancelled by him, or waits in the bar, or goes to the chat as a
+    notice. It is never dropped without a word.
+    """
+
+    def __init__(self, send, there, view, options, clock=time.monotonic):
+        self._send, self._bridge, self._view, self._options, self._clock = send, there, view, options, clock
+        self._session = ""
+        self._posts = []
+        self.control = None
+        self._was_asked = False
+        self._purposes = deque()          # of the listenings that ended and whose text is still to come
+        self._live, self._unsent_since = "", 0.0
+        self.open_file = lambda path: editor.open_file(options.editor, path)
+
+    def _show(self, **values):
+        self._view.change(self._clock(), **values)
+
+    def _beside(self, work):
+        """The Bridge, beside everything else: one that hangs must not hold up a stop."""
+        self._posts = [thread for thread in self._posts if thread.is_alive()]
+        self._posts.append(threading.Thread(target=work, daemon=True))
+        self._posts[-1].start()
+
+    def wait(self):
+        for thread in self._posts:
+            thread.join()
+
+    def told(self, message):
+        """A line from the mod."""
+        kind, text = message.get("kind"), str(message.get("text", ""))
+        if kind == "hello":
+            self._session = str(message["session_id"])
+        elif kind == "reply":
+            self._show(reply=text)
+        elif kind in ("status", "question", "warning"):
+            self._show(note=text)
+        elif kind == "waiting":
+            self._show(waiting=int(message["count"]))
+        elif kind == "undrafted":
+            self._keep(text)
+            self._show(note=str(message.get("why", "")))
+        elif kind == "show":
+            try:
+                self.open_file(str(message["path"]))
+            except OSError as error:
+                self._show(note=f"The page could not be opened: {error}")
+
+    def read(self):
+        self._send({"kind": "open"})
+
+    def saw(self, control):
+        self.control = control
+        self._show(control=control)
+
+    def _is_asking(self):
+        return bool(self.control) and self.control.get("state") == "checking_with_user"
+
+    # ---- a listening -------------------------------------------------------------------------
+    def pressed(self):
+        # He answers what the bar asked when he began to speak.
+        self._was_asked = self._is_asking()
+        self._live = ""
+        self._show(listening="pressed", said="", note="")
+
+    def goes_on(self, mode, to_box=False):
+        self._show(listening=mode, to_box=to_box)
+
+    def opened(self):
+        """The microphone delivers sound: from now on nothing he says is lost."""
+        if self._view.listening:
+            self._show(is_open=True)
+
+    def ended(self, purpose):
+        self._purposes.append(purpose)
+        self._show(listening=None, is_open=False)
+
+    def live(self, text):
+        if text:
+            self._live = text
+            if self._view.listening:
+                self._show(said=text)
+
+    def finished(self, result):
+        purpose = self._purposes.popleft() if self._purposes else "send"
+        if purpose == "drop":
+            return
+        if isinstance(result, Exception):
+            self._keep(getattr(result, "text", ""))
+            self.problem(str(result))
+            return
+        if result.has_cancel:
+            self._show(unsent="")
+        if result.dropped:
+            self._tell_unsent(result.dropped)
+        if result.text and purpose == "keep":
+            self._keep(result.text)
+        elif result.text and result.stop:
+            self._deliver(result.text, purpose)    # what waits is older than the stop, and goes on waiting
+        elif result.text:
+            text = f"{self._view.unsent} {result.text}".strip()
+            self._show(unsent="")
+            self._deliver(text, purpose)
+        elif result.is_cancelled:
+            self._show(said="Cancelled. Nothing was sent.")
+        elif not result.stop:
+            self._show(said="I heard nothing.")
+
+    def _deliver(self, text, purpose):
+        """To the text box, to the conversation, or to the Bridge when it answers the bar's question."""
+        self._show(said=text)
+        if purpose == "edit":
+            self._send({"kind": "draft", "text": text, "session_id": self._session})
+            return
+        answer = words.yes_or_no(text) if self._was_asked else None
+        if answer is None:
+            self._send({"kind": "heard", "text": text, "session_id": self._session})
+        elif self._is_asking():
+            self._beside(lambda: self._bridge.send("takeover" if answer else "resume"))
+        else:
+            self._show(said="That question is no longer open, so nothing was done.")
+
+    # ---- words that are not sent ---------------------------------------------------------------
+    def _keep(self, text):
+        if text:
+            self._unsent_since = self._clock()
+            self._show(unsent=f"{self._view.unsent} {text}".strip(), said="")
+
+    def has_unsent(self):
+        return bool(self._view.unsent) or bool(self._purposes and self._purposes[-1] == "keep")
+
+    def send_unsent(self, to_box=False):
+        purpose = "edit" if to_box else "send"
+        for number in range(len(self._purposes) - 1, -1, -1):
+            if self._purposes[number] == "keep":  # its text is still to come
+                self._purposes[number] = purpose
+                return
+        text = self._view.unsent
+        self._show(unsent="")
+        if text:
+            self._deliver(text, purpose)
+
+    def _tell_unsent(self, text):
+        self._send({"kind": "unsent", "text": text})
+
+    def tick(self):
+        """Old words must not go out by a tap that was meant to begin something new."""
+        if self._view.listening or self._purposes:
+            self._unsent_since = self._clock() if self._view.unsent else 0.0
+        elif self._view.unsent and self._clock() - self._unsent_since > self._options.unsent_seconds:
+            self._tell_unsent(self._view.unsent)
+            self._show(unsent="", note="What you had not sent is in the chat now.")
+
+    def leave(self):
+        """Voice ends."""
+        is_open = self._view.listening or any(purpose != "drop" for purpose in self._purposes)
+        text = f"{self._view.unsent} {self._live if is_open else ''}".strip()
+        self._purposes.clear()
+        self._show(unsent="", listening=None, is_open=False)
+        if text:
+            self._tell_unsent(text)
+
+    # ---- stop and problems ---------------------------------------------------------------------
+    def stopped(self, scope):
+        """The reply stops at once. The Bridge is stopped for "everything", and for a plain stop when
+        a task has the PC reserved or nobody can say."""
+        self._send({"kind": "stop", "scope": scope, "session_id": self._session})
+        self._show(note="Stopped everything." if scope == "everything" else "Stopped.")
+
+        def stop_bridge():
+            if scope == "everything" or bridge.may_be_reserved(self._bridge.control()):
+                self._bridge.send("stop")
+        self._beside(stop_bridge)
+
+    def problem(self, text):
+        self._show(**{"note" if self._view.unsent else "said": f"Voice has a problem: {text}"})
+        self._send({"kind": "problem", "text": text})
+
+
+class Program:
+    """Connects the parts. Only `run` touches Windows, the microphone and the engine."""
+
+    def __init__(self, options, output):
+        self._options, self._output, self._writing = options, output, threading.Lock()
+        self._work = queue.SimpleQueue()     # for the main thread, which owns the window
+        self._recording = None
+        self._next_draw = 0.0
+
+    def send(self, message):
+        with self._writing:
+            try:
+                self._output.write(json.dumps(message, ensure_ascii=False) + "\n")
+                self._output.flush()
+            except (OSError, ValueError):
+                self._work.put(self.quit)
+
+    def quit(self):
+        self._is_over = True
+
+    def on_main(self, action):
+        return lambda *values: self._work.put(lambda: action(*values))
+
+    # ---- one listening, on the main thread: what a Gesture asks for ----------------------------
+    def start(self):
+        self._listener.press()
+        self._conversation.pressed()
+        self._is_open = False
+        self._recording = sound.Recording(self._hear, self.on_main(self._microphone_failed))
+
+    def end(self, purpose):
+        recording, self._recording = self._recording, None
+        recording.stop()
+        self._conversation.ended(purpose)
+        self._listener.release(is_wanted=purpose != "drop")
+
+    def silence(self):
+        return self._listener.silence()
+
+    def _microphone_failed(self, error):
+        self._gesture.fail()
+        self._conversation.problem(str(error))
+
+    def _hear(self, data):
+        self._listener.hear(data)
+        if not self._is_open:
+            self._is_open = True
+            self.on_main(self._conversation.opened)()
+
+    # ---- other threads -----------------------------------------------------------------------
+    def _read(self, lines):
+        for line in lines:
+            try:
+                message = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(message, dict):
+                self._work.put(lambda message=message: self._conversation.told(message))
+        self._work.put(self.quit)
+
+    def _own(self, only_one, taken):
+        try:
+            only_one.take()
+        except OSError as error:
+            taken.put(error)
+            return
+        taken.put(None)
+        while not only_one.is_asked(1):
+            if self._is_over:
+                break
+        else:
+            self.send({"kind": "moved"})
+            self._work.put(self.quit)
+        self._ended.wait(5)
+        only_one.leave()
+
+    def _load(self, engine):
+        try:
+            engine.start()
+            self.send({"kind": "ready"})
+        except listen.Cancelled:
+            pass
+        except Exception as error:
+            self.on_main(self._conversation.problem)(str(error))
+
+    def run(self, lines):
+        import engine as speech_engine
+        import windows
+        self._is_over, self._ended = False, threading.Event()
+        there = bridge.Bridge(self._options.bridge_url)
+        code = talk_key.code_of(self._options.talk_key)
+        taken = queue.SimpleQueue()
+        owner = threading.Thread(target=self._own, args=(windows.OnlyOne(os.environ.get("JORO_VOICE_NAME", "joro-voice")), taken), daemon=True)
+        owner.start()
+        refused = taken.get()
+        if refused:
+            raise refused
+        view = bar.View(self._options.idle_seconds, f"Ctrl + {talk_key.spoken_name(self._options.talk_key)}")
+        self._conversation = Conversation(self.send, there, view, self._options)
+        self._gesture = gesture.Gesture(self, self._options, self._conversation.has_unsent, self._conversation.send_unsent)
+        engine = speech_engine.Engine(self._options.engine_folder)
+        self._listener = listen.Listener(engine, words.WordFile(self._options.words_file).read, self.on_main(self._conversation.live),
+                                         self._conversation.stopped, self.on_main(self._conversation.finished),
+                                         self.on_main(self._gesture.fail))
+        rule = talk_key.KeyRule(code, self.on_main(self._gesture.down), self.on_main(self._gesture.up),
+                                self.on_main(self._conversation.read), is_down=windows.is_down,
+                                on_shift=self.on_main(self._gesture.shift))
+        key = talk_key.Listener(rule)
+        watch = self._window = None
+        try:
+            self._window = bar.Window(view, time.monotonic, self._options.monitor)
+            watch = bridge.Watch(there, self.on_main(self._conversation.saw))
+            threading.Thread(target=self._read, args=(lines,), name="input", daemon=True).start()
+            threading.Thread(target=self._load, args=(engine,), name="load", daemon=True).start()
+            key.start()  # before the light is looked at: from here on no hand can change it
+            if code == talk_key.CAPS_LOCK and not talk_key.switch_capitals_off(windows.are_capitals_on, windows.send_key):
+                self._conversation.told({"kind": "warning", "text": "Capitals are still on. Switch voice off, press Caps Lock, and switch it on."})
+            while not self._is_over:
+                self._turn()
+                time.sleep(0.02)
+        finally:
+            self._is_over = True
+            self._conversation.leave()
+            if self._window:
+                self._window.close()
+            if key.is_running:
+                end = time.monotonic() + 1.5
+                while rule.is_held and time.monotonic() < end:
+                    time.sleep(0.02)  # a key let go only now would reach an app, and switch capitals
+                key.stop()
+            if self._recording:
+                self._recording.stop()
+            if watch:
+                watch.stop()
+            engine.close()
+            self._listener.close()
+            self._ended.set()
+            owner.join(3)
+
+    def _turn(self):
+        """What other threads asked for. Draws after that, and four times a second for the rest."""
+        is_news = False
+        while not self._is_over:
+            try:
+                action = self._work.get_nowait()
+            except queue.Empty:
+                break
+            action()
+            is_news = True
+        if self._is_over:
+            return
+        now = time.monotonic()
+        warning = self._gesture.tick(now)
+        if self._gesture.mode:
+            self._conversation.goes_on(self._gesture.mode, self._gesture.to_box)
+        self._conversation.tick()
+        if warning:
+            self._conversation.told({"kind": "warning", "text": warning})
+        if is_news or warning or now >= self._next_draw:
+            self._window.draw()
+            self._next_draw = now + 0.25
+
+
+def main():
+    for stream in (sys.stdin, sys.stdout):
+        stream.reconfigure(encoding="utf-8", newline="\n")
+    program = None
+    try:
+        config = sys.argv[1] if len(sys.argv) > 1 else Path(__file__).resolve().parents[1] / "config.json"
+        program = Program(settings.load(config), sys.stdout)
+        program.run(sys.stdin)
+    except Exception as error:  # the mod shows it; without this it would only see that we ended
+        text = f"{type(error).__name__}: {error}" if not isinstance(error, (OSError, ValueError)) else str(error)
+        sys.stdout.write(json.dumps({"kind": "problem", "text": text}, ensure_ascii=False) + "\n")
+        sys.stdout.flush()
+        os._exit(1)
+    os._exit(0)  # a thread that still waits for the engine or the input must not keep us
+
+
+if __name__ == "__main__":
+    main()

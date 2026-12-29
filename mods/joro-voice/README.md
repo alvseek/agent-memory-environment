@@ -1,0 +1,203 @@
+# joro-voice
+
+A Claude Code mod to talk to a conversation while you work in another app. Hold Caps Lock, speak, let go; or tap it, speak, and tap again. A small bar at the top right shows who has the PC, what you said and the latest reply. Windows only.
+
+Speech is recognized on this PC. Nothing you say leaves it as sound, and no sound is written to disk; the recognized text goes to your conversation like typed text. A conversation is written to a file only if you open it [for reading](#reading-the-whole-reply).
+
+## Use
+
+Type `/talk` in the conversation that should hear you. `/talk` again, or `/talk off`, ends it; `/talk status` tells. Nothing starts before that. Only one conversation has voice: switching it on in another one moves it there.
+
+| You do | What happens |
+|---|---|
+| Hold Caps Lock, speak, let go | The text is sent about a second after you let go. For short commands, or with other people in the room. |
+| Tap it, speak, tap again | The same, with your hand free meanwhile. For longer talk. |
+| The same with Shift | The words go into Claude's text box, where you can change them, and are not sent. |
+| Ctrl + Caps Lock | Opens the conversation for reading. |
+| Say "cancel" | What you said before it is dropped. |
+| Say "stop" | The running command and the reply end. Background work goes on. The Bridge halts too if an agent has reserved the PC, or if that is not known. |
+| Say "stop everything" | The same, and the background commands and agents of this conversation end too. The Bridge always halts. |
+| Say "yes" or "no" while the bar asks "Did you mean to take over?" | Answers the Bridge: you take over, or the agent goes on. It is not sent to the conversation. |
+
+Your words appear in the bar while you speak.
+
+### Speaking while Claude works
+
+Your words join the running reply when its running step ends, and that can take minutes. Until then the bar says "Received, not yet with Claude. Waits for the running step to end". The line goes away when they are in the conversation. That is all the client tells; whether Claude has read them shows only in its answer.
+
+- **The reply ends first:** your words begin a new one.
+- **You say "stop":** they still go in, but the reply ends, so no answer comes. The bar says so. Claude sees them with your next message.
+- **You press Stop in Claude's panel:** the client drops waiting words. They come back to the bar as "Not sent". From then on it takes no spoken words until you type something there; a tap with Shift puts yours into the text box, where Enter sends them.
+- **The conversation is compacted or trimmed:** they arrive as usual.
+- **Claude closes while they wait:** they are lost with it.
+
+### The key
+
+- A press shorter than 0.35 seconds is a tap, a longer one a hold. Recording begins at the press either way, so no word is lost while that is still open.
+- While voice is on, Caps Lock never switches capitals or its light, and no app sees it. If capitals are on when voice starts, they are switched off first. When voice ends, also by a crash, the key works as usual.
+
+- Shift counts at the first press or at the last one, or at any moment while you hold the key, and you may let go of it at once. Ctrl and Shift themselves reach the app in front as usual; only Caps Lock is caught.
+
+### After a tap
+
+- **Silence:** ten seconds without a voice end the listening. Nothing is sent then. The bar keeps your words, marked "Not sent".
+    - **Tap** to send them, or tap with Shift to put them into the text box.
+    - **Hold** and speak to add to them; letting go sends both together. Hold and say "cancel" to drop them.
+    - After five minutes they move to the chat as a notice, so that a later tap does not send old words by surprise.
+- **Commands** work without another tap: "stop" and "stop everything" act after you pause for 0.6 seconds. After "stop" or "cancel" alone, three seconds of silence end the listening. If you go on speaking instead, it is ordinary text again.
+- **Long talk** is not cut off. After half an hour the listening ends, and the words are kept as after a silence.
+
+What you said is sent, or cancelled by you, or shown as "Not sent". When voice ends before that, or the engine fails, or "stop" came after it in the same breath, it goes to the chat as a notice, which the agent does not read. Only a crash of the speech program can lose words.
+
+"Stop" and "cancel" count only as a sentence of their own. "Don't stop the server" and "click on cancel" are ordinary text. What follows them in the same breath is sent: "Stop. Use the other file."
+
+A very short press, silence or noise sends nothing.
+
+### Changing the words before they are sent
+
+With Shift, the words land in the text box of this conversation, at the cursor. What you typed there stays. The focus does not move: click the box when you want to change something, then press Enter as usual. Words sent that way are your typing and carry no `[spoken]`.
+
+If the box cannot take them, because the conversation is not visible or Claude shows a question, they wait in the bar as "Not sent".
+
+### Reading the whole reply
+
+The bar shows the first paragraph of the latest reply. Claude is asked to begin with one or two short sentences that carry the answer, and to write the complete reply after them. When there is more, the bar says so.
+
+Ctrl + Caps Lock opens the conversation in VS Code as one Markdown page: the newest exchange at the top, in it first what you said or typed, then the complete reply. What you say or type always begins a new exchange, also in the middle of a reply, and what Claude writes after it stands below it. Spoken words that still wait are there at once, marked "waiting, not yet with Claude"; words you typed in Claude's panel during a reply appear when they go in, because the client tells of them only then. The page follows every reply until voice ends, and goes on when you switch voice on again in the same conversation, also after a restart.
+
+A `/compact` or a trim by joro-context takes nothing from the page. After a restart the client itself gives back only what lies after the last trim, so the page on disk is kept and what is newer is added. If you delete the file, a new page can begin only there. From the start of a conversation, the mod keeps its last exchanges in memory, also while voice is off, so that `/talk` finds them.
+
+To see it as a preview, with Mermaid diagrams drawn, add this once to VS Code's settings (`Preferences: Open User Settings (JSON)`). Without it the page opens as text, and Ctrl+Shift+V shows the preview.
+
+```json
+"workbench.editorAssociations": { "joro-talk-*.md": "vscode.markdown.preview.editor" }
+```
+
+A new exchange does not move what you are reading further down; at the top you see it at once. For that, the page begins with a line of empty blocks for the exchanges to come, which only the text view shows. After every 20th exchange new blocks are needed, and the view moves once.
+
+**What is on disk:** one file for each conversation in which you pressed Ctrl + Caps Lock, `%LOCALAPPDATA%\Joro\voice\reading\joro-talk-<id>.md`, with the last 100 exchanges and no tool output. It lies in your Windows profile, so other accounts cannot read it, except administrators; any program of yours can. Files not changed for 14 days are removed when voice starts anywhere, and uninstall removes all. If you delete one, it comes back only when you press the key again. Claude Code keeps its own transcripts of every conversation in any case.
+
+## The bar
+
+| Dot | Meaning |
+|---|---|
+| Green | The PC is yours |
+| Red | An agent reserved the mouse and keyboard |
+| Yellow | Stopped, paused, or asking you |
+| Grey, crossed out | The Bridge is not running |
+
+A blue edge means that it listens, and the line beside it says until when: "while you hold" or "until you tap again". A yellow edge means that words are not sent.
+
+It shrinks to the dot when nothing changed for 12 seconds and nothing waits for you. It never takes the focus, clicks go through it, and it is not in screen pictures. An app that owns the screen exclusively, as some games do, covers it; use borderless window mode there.
+
+After the Bridge was halted it refuses input until the agent resumes it on your word, so the dot stays yellow until then.
+
+## Install
+
+```powershell
+powershell -ExecutionPolicy Bypass -File setup-scripts/build_voice_engine.ps1   # once: the speech engine
+python setup-scripts/install_joro_voice.py                                      # install or update
+python setup-scripts/install_joro_voice.py status
+python setup-scripts/install_joro_voice.py uninstall
+```
+
+Open conversations know `/talk` after a restart. The mod is copied to `%LOCALAPPDATA%\Joro\voice\mod`, and that folder is added to `CLAUDE_CODE_PLUGIN_DIRS` in `~/.claude/settings.json`, with a backup. Uninstall leaves the engine, and settings or names you edited.
+
+**The engine** is whisper.cpp 1.9.6 with Vulkan and the model large-v3-turbo q5, in `%LOCALAPPDATA%\Joro\voice\engine`. There is no official Windows build with Vulkan, so the script builds it. It pins the source commit and the hash of each download, and replaces an existing engine only after the new one recognized a sample.
+
+## Names
+
+Edit `%LOCALAPPDATA%\Joro\voice\words.txt`; the next press uses it.
+
+```text
+Unreal
+Hermod: her mod
+Munnin: Munin, Monin
+```
+
+Every name is given to the engine as a hint. What stands after the colon is replaced by the name, exactly and as whole words: "her mod" becomes Hermod, "her model" stays. So list nothing that could stand in an ordinary sentence.
+
+## Settings
+
+`config.json` in the installed mod folder. Switch voice off and on after a change.
+
+| Name | Usual | Meaning |
+|---|---|---|
+| `talk_key` | `capslock` | Also `ctrlleft`, `ctrlright`, `shiftleft`, `shiftright`, `altleft`, `altright`, `f1` to `f24`. Set `BRYES_TALK_KEY` for the Bridge to the same word, or it takes each sentence for your hand on the keyboard. |
+| `tap_seconds` | 0.35 | A shorter press is a tap |
+| `silence_seconds` | 10 | Without a voice, until a listening after a tap ends |
+| `unsent_seconds` | 300 | Until words that wait in the bar go to the chat |
+| `bridge_url` | `http://127.0.0.1:8110` | Only an address on this PC |
+| `editor` | VS Code, if found | The program that opens the page. Empty: the one Windows uses for `.md` files |
+| `monitor` | `primary` | `front`: the monitor with the window you work in |
+| `idle_seconds` | 12 | Until the bar shrinks |
+| `longest_seconds` | 180 | A key held longer is taken to be stuck: the words are kept, not sent |
+| `longest_tap_seconds` | 1800 | The same limit after a tap |
+| `python` | the one that installed it | Runs the speech program |
+| `engine_folder`, `words_file` | beside the mod | Only if you moved them |
+| `allow_unattended` | not set | `true` lets voice start where the client says that nobody is at the session |
+
+## How it works
+
+`/talk` makes the mod start the speech program as its own child process, and the two talk over its input and output. The program catches the key, records, asks the engine and draws the bar. If it ends for whatever reason, the key works normally again, the bar is gone and the engine ends with it. For Caps Lock it catches the press, its repeats and the release, so Windows never learns of them.
+
+- **Long speech** is recognized in pieces of at most 14.5 seconds. A piece ends in the middle of a pause. Where there is none, two pieces overlap by 2.5 seconds, and their texts are joined inside the stretch where they agree.
+- **While you speak** the engine looks at the sound so far about once a second. If you paused before letting go, the last look already is the final text.
+- **Silence**: Whisper writes "Amen" or "you" when it hears noise, and is sure of it. So the program itself checks for a voice, by pitch, before it asks the engine.
+- **A lone short word** gets a second look with a hint that names the commands and the words that sound like them, because a "stop" whose beginning is lost can come out as "then". Only a command can come of it. In a test with three synthetic voices under hard conditions it halved the missed stops, from 6 to 3 of 36, and made 13 of 228 other short words a "stop", against 2 without it; most were "stuff", "stopped", "shop" and "stock". It adds up to a second to such a word.
+- **Stop** goes to the conversation at once. Beside that, the program asks the Bridge whether a task has the PC, and halts it if so; a slow Bridge delays nothing. In the conversation, the running tool is answered with "Stopped by the user" and then the turn is ended; ending only the turn would leave the command running.
+- **The bar** is drawn with Windows' own functions. Tk activates its first window by itself, and that took the keyboard from the app in front.
+- **Waiting** is known from the client's answer to the mod's own call: it comes at the moment the words enter the conversation, and it is a refusal when they are dropped. Words without an answer after 0.4 seconds are shown as waiting.
+- **After a trim** the client puts every row that was kept into the conversation again: first a boundary row, then these. A real reply comes only from a model request, and none runs meanwhile. So from the boundary until the next request, replies are old ones and go neither to the bar nor to the page. No texts are compared for that.
+- **Spoken text** is sent as your own words and begins with `[spoken]`, so that the agent asks about an odd sentence instead of guessing.
+
+## What another program on this PC could do
+
+| Way in | What stops it | What remains |
+|---|---|---|
+| The engine's port | It listens on 127.0.0.1, on a free port, and answers only under a random path. Before sound is sent, the program checks that the port belongs to the engine it started. | A program under your own account can read the path from the engine's command line. It could then use the engine, swap its model or slow it down. It cannot read your sound or your words there. |
+| The page for reading | Your Windows profile keeps other accounts out. | A program under your account can read it, and change it: do not take its text for Claude's word if you do not trust what runs on your PC. |
+| Commands to the conversation | Nothing listens: only the child process can send. | A program under your account that can change the installed files, `config.json` included, can change what runs. The same is true of Claude's own settings. |
+| The key | A program can send Caps Lock, and so open the microphone, after a tap for as long as it hears a voice. The bar shows that it listens. | It would need to be heard as well to say something. Sound from a loudspeaker is heard like a voice. |
+| The Bridge's address | Only this PC is accepted. | A program that takes the Bridge's port first can show wrong colours and ignore a stop. The stop of the reply does not depend on it. |
+
+## Known limits
+
+- The microphone opens when you press the key, never before. Wait for "Listening", or the first word can be lost.
+- Windows does not show keys to other programs while a window running as administrator is in front. The talk key does nothing there, and that window gets it: Caps Lock switches capitals there.
+- Pressing Ctrl or Shift is a key press by hand for the Bridge, which knows only the talk key itself. If an agent is using the PC, either combination pauses it.
+- What the client does with waiting words was measured with Claude Code 2.1.357, and the reasons it gives are recognized by their wording. With another wording the words still come back, only the advice is missing.
+- When a typed and a spoken message wait together, the client may let the typed one in first and give the spoken one a reply of its own.
+- When several VS Code windows are open, the page opens in the one used last.
+- "Stop everything" ends what this conversation started through Claude Code. Agents that run on their own, such as Einherjar workers, go on; the Bridge is halted for them as well.
+- Voices from a loudspeaker or another person count as yours while it listens. After a tap they also keep it listening, and a "stop" from them counts.
+- After voice has ended, press Caps Lock once if capitals should be on.
+- The dot is green for an agent that uses the Bridge without reserving it.
+- The engine uses the graphics chip for up to a second at a time while you speak, which a game can feel.
+- While the mod is installed, web fetches and searches do not move to the background by themselves, and MCP tools show no live output. The client does this whenever a mod can stop a tool.
+
+## Development
+
+```powershell
+claude plugin validate mods/joro-voice
+claude plugin test mods/joro-voice
+python -m unittest tests.test_joro_voice_speech tests.test_joro_voice_installer
+$env:JORO_LIVE = "1"; python -m unittest tests.test_joro_voice_live -v     # real sessions, costs tokens
+
+# With the real engine and synthetic speech; none of these opens the microphone or catches a key
+powershell -File tests/joro_voice/make_speech.ps1 -Folder $env:TEMP\joro-speech
+python tests/joro_voice/measure.py $env:TEMP\joro-speech
+$env:JORO_VOICE_WAV = "$env:TEMP\joro-speech"; python -m unittest tests.test_joro_voice_whole -v
+python tests/joro_voice/bar_check.py                                       # shows the bar for a second; do not switch windows meanwhile
+```
+
+| Part | Does |
+|---|---|
+| `speech/gesture.py` | Hold and tap: when a listening begins and ends |
+| `hooks/register.ts`, `hooks/talk.ts`, `hooks/reading.ts` | The mod; the messages and texts, and the page for reading, both without side effects |
+| `speech/voice.py` | The program: connects the parts, and describes the messages |
+| `speech/listen.py`, `speech/words.py` | When to ask the engine, and where to cut; what the words mean |
+| `speech/sound.py`, `speech/talk_key.py` | Microphone and voice check; the key |
+| `speech/engine.py`, `speech/bridge.py`, `speech/bar.py`, `speech/panel.py`, `speech/editor.py`, `speech/windows.py` | The engine's process, the Bridge, the bar and its window, opening the page, and other calls to Windows |
+
+It needs Python 3.12 or newer and no packages: Windows itself records, catches the key and shows the window.

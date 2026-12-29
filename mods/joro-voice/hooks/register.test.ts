@@ -1,0 +1,478 @@
+import { describe, expect, mock, test } from 'claude-code/testing'
+
+// The mod with a made-up client and a made-up speech program beneath it.
+
+type Said = { sent: any[]; submitted: any[]; aborted: string[]; opened: string[][]; logs: string[]; removed: string[]; filled: any[] }
+
+const plain = (path: string) => path.replace(/\\/g, '/')
+
+function world($: any, on: any, { attended = '1', agents = [] as any[], rows = [] as any[], api = [] as any[], old = [] as string[], box = { text: '', cursor: 0 },
+  fill = { isFilled: true, text: '', cursor: 0 } as any, hasPage = false, pageText = '' } = {}) {
+  const seen: Said = { sent: [], submitted: [], aborted: [], opened: [], logs: [], removed: [], filled: [] }
+  const waiting: ((piece: any) => void)[] = []
+  const pieces: any[] = []
+  const clock = mock.clock(on)
+  const held = { isOn: false, waiting: [] as ((drop?: string) => void)[] }
+  on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
+  on('command.register', () => ({ value: { command: 'talk' } }))
+  on('session.id', () => ({ value: 's1' }))
+  on('fs.read', (_: any, e: any) => ({ value: e.path.endsWith('.md') ? pageText : '{"python":"C:/py/pythonw.exe"}' }))
+  on('process.hookEnv', () => ({ value: { CLAUDE_CODE_SESSION_ATTENDED: attended } }))
+  on('process.open', (_: any, e: any) => { seen.opened.push([...e.argv]); return { value: { token: 'c1', pid: 1 } } })
+  on('process.send', (_: any, e: any) => { seen.sent.push(JSON.parse(e.text)); return { value: undefined } })
+  on('process.end', () => ({ value: undefined }))
+  on('process.close', () => ({ value: undefined }))
+  on('process.read', async () => ({ value: pieces.shift() ?? (await new Promise(resolve => waiting.push(resolve))) }))
+  // As the client does: the answer comes when the words are in the conversation, not when they were sent.
+  on('prompt.submit', async (_: any, e: any) => {
+    seen.submitted.push(e)
+    const settle = held.isOn ? await new Promise<string | undefined>(resolve => held.waiting.push(resolve)) : undefined
+    if (settle !== undefined) return { drop: settle }
+    return { text: e.text }
+  })
+  on('turn.start', (_: any, e: any) => ({ turnId: e.turnId }))
+  on('turn.complete', (_: any, e: any) => ({ text: e.answer }))
+  on('turn.abort', (_: any, e: any) => { seen.aborted.push(e.turnId); return { value: undefined } })
+  on('agent.list', () => ({ value: agents }))
+  on('ui.log', (_: any, e: any) => { seen.logs.push(e.text); return { value: undefined } })
+  const speech = async (message: object | { exit: object }) => {
+    const piece = 'exit' in message ? message : { stream: 'stdout', text: `${JSON.stringify(message)}\n` }
+    const next = waiting.shift()
+    if (next) next(piece)
+    else pieces.push(piece)
+    for (let step = 0; step < 5; step++) await clock.settle() // read, take apart, act: each is a step of its own
+    await clock.settle()
+  }
+  const files = new Map<string, string>()
+  on('session.cwd', () => ({ value: 'C:/work/my-project' }))
+  on('session.messages', (_: any, e: any) => ({ value: e.as === 'api' ? api : rows }))
+  on('fs.write', (_: any, e: any) => { files.set(plain(e.path), e.text ?? e.data); return { value: undefined } })
+  on('fs.exists', (_: any, e: any) => ({ value: files.has(plain(e.path)) || /\/reading$/.test(plain(e.path)) || (hasPage && plain(e.path).endsWith('/reading/joro-talk-s1.md')) }))
+  on('fs.list', () => ({ value: old.map(name => ({ name, kind: 'file' })) }))
+  on('fs.stat', (_: any, e: any) => ({ value: { kind: 'file', size: 1, mtimeMs: e.path.includes('fresh') ? 0 : -30 * 86_400_000, isLink: false } }))
+  on('fs.remove', (_: any, e: any) => { seen.removed.push(plain(e.path)); return { value: undefined } })
+  on('prompt.read', () => ({ value: box }))
+  on('prompt.fill', (_: any, e: any) => { seen.filled.push(e); return fill })
+  const talk = (args = '', kind = 'composer') => $.command.run({ command: 'talk', args, origin: { kind } })
+  const settle = async () => { for (let step = 0; step < 5; step++) await clock.settle() }
+  return { seen, clock, speech, talk, files, held, settle }
+}
+
+describe('switching', () => {
+  test('nothing starts before the person asks', async ($, on) => {
+    const { seen } = world($, on)
+    await $.session.start({ cwd: '/', surface: null, isInteractive: false })
+    expect(seen.opened).toEqual([])
+  })
+  test('/talk starts the speech program and tells it the session', async ($, on) => {
+    const { seen, talk, clock } = world($, on)
+    const answer = await talk()
+    await clock.settle()
+    expect(answer.text).toContain('Voice is on')
+    expect(answer.context?.[0]).toContain('[spoken]')
+    expect(seen.opened[0]![0]).toBe('C:/py/pythonw.exe')
+    expect(seen.sent).toEqual([{ kind: 'hello', session_id: 's1' }])
+    expect((await talk('on')).text).toContain('already')
+    expect(seen.opened.length).toBe(1)
+    expect((await talk()).text).toBe('Voice is off.')
+  })
+  test('not in a session without a person', async ($, on) => {
+    const { seen, talk } = world($, on, { attended: '0' })
+    expect((await talk('on')).text).toContain('nobody')
+    expect(seen.opened).toEqual([])
+  })
+  test('the person hears when the speech program ends by itself', async ($, on) => {
+    const { seen, talk, speech, clock } = world($, on)
+    await talk('on')
+    await clock.settle()
+    await speech({ kind: 'unsent', text: 'Open the map.' })
+    await speech({ kind: 'problem', text: 'no microphone' })
+    await speech({ exit: { code: 1, signal: null } })
+    expect(seen.submitted).toEqual([])
+    expect(seen.logs).toEqual(['You said this, and it was not sent: Open the map.', 'Voice: no microphone', 'Voice ended. The talk key works as usual again. Type /talk to switch voice on.'])
+    expect((await talk('status')).text).toBe('Voice is off.')
+  })
+})
+
+describe('speaking', () => {
+  test('words go in as the person\'s own, marked, and join a running turn', async ($, on) => {
+    const { seen, talk, speech, clock } = world($, on)
+    await talk('on')
+    await clock.settle()
+    await speech({ kind: 'heard', text: 'Hello.', session_id: 's1' })
+    await $.turn.start({ text: 'x', turnId: 't1' })
+    await speech({ kind: 'heard', text: 'And this.', session_id: 's1' })
+    expect(seen.submitted.map(each => each.text)).toEqual(['[spoken] Hello.', '[spoken] And this.'])
+    expect(seen.submitted[0].origin.asUser).toBe(true)
+  })
+  test('a stop ends the running tool, whatever it is, and then the turn', async ($, on) => {
+    const { seen, talk, speech, clock } = world($, on)
+    on('tool.run', () => new Promise(() => {}))
+    await talk('on')
+    await clock.settle()
+    await $.turn.start({ text: 'x', turnId: 't1' })
+    const call = $.tool.run({ tool: 'mcp__lab__slow', tool_use_id: 'u1' } as any)
+    await clock.settle()
+    await speech({ kind: 'stop', scope: 'reply', session_id: 's1' })
+    expect((await call as any).deny).toBe('Stopped by the user.')
+    expect(seen.aborted).toEqual([])
+    await clock.advance(100)
+    expect(seen.aborted).toEqual(['t1'])
+  })
+  test('a stop with nothing running does nothing', async ($, on) => {
+    const { seen, talk, speech, clock } = world($, on)
+    await talk('on')
+    await clock.settle()
+    await speech({ kind: 'stop', scope: 'reply', session_id: 's1' })
+    expect(seen.aborted).toEqual([])
+  })
+  test('stop everything also ends background agents and shells', async ($, on) => {
+    const { talk, speech, clock } = world($, on, { agents: [{ id: 'a1', taskStatus: 'running' }, { id: 'a2', taskStatus: 'completed' }] })
+    const stopped: string[] = []
+    on('tool.run', (_: any, e: any) => {
+      if (e.tool !== 'TaskStop') return { result: { backgroundTaskId: 'b1' } }
+      stopped.push(e.task_id)
+      return { result: {} }
+    })
+    await talk('on')
+    await clock.settle()
+    await $.tool.run({ tool: 'Bash', tool_use_id: 'u1', command: 'x', run_in_background: true } as any)
+    await speech({ kind: 'stop', scope: 'reply', session_id: 's1' })
+    expect(stopped).toEqual([])
+    await speech({ kind: 'stop', scope: 'everything', session_id: 's1' })
+    expect(stopped).toEqual(['a1', 'b1'])
+  })
+  test('replies of the main conversation go to the bar, and only while voice is on', async ($, on) => {
+    const { seen, talk, clock } = world($, on)
+    const say = (text: string, agentId?: string) => $.session.append({
+      door: 'response', origin: { kind: 'model' }, uuid: `r${text}`, ...(agentId && { agentId }),
+      message: { type: 'assistant', role: 'assistant', content: [{ type: 'text', text }] },
+    } as any)
+    await say('before')
+    await talk('on')
+    await say('Done.')
+    await say('from a worker', 'a1')
+    await clock.settle()
+    expect(seen.sent.slice(1)).toEqual([{ kind: 'reply', text: 'Done.' }])
+  })
+})
+
+const said = (text: string, agentId?: string) => ({
+  door: 'response', origin: { kind: 'model' }, uuid: `r${text}`, ...(agentId && { agentId }),
+  message: { type: 'assistant', role: 'assistant', content: [{ type: 'text', text }] },
+}) as any
+
+describe('reading', () => {
+  const rows = [{ role: 'user', text: 'Before.', toolUses: [] }, { role: 'assistant', text: 'Earlier answer.', toolUses: [] }]
+  test('a form of the conversation that nobody expected does not keep voice from starting', async ($, on) => {
+    const { talk, files, speech, clock } = world($, on, { rows, api: [{ role: 'user' }] })
+    expect((await talk('on')).text).toContain('Voice is on')
+    await clock.settle()
+    await speech({ kind: 'open' })
+    expect([...files.values()][0]).toContain('Earlier answer.')
+  })
+  test('nothing goes into a file before he asks for it', async ($, on) => {
+    const { talk, files, clock } = world($, on, { rows })
+    await talk('on')
+    await $.prompt.submit({ text: 'Hi', origin: { kind: 'composer' } } as any)
+    await $.session.append(said('Hello.'))
+    await clock.settle()
+    expect(files.size).toBe(0)
+  })
+  test('the key writes the conversation, the speech program opens it, and it follows every reply', async ($, on) => {
+    const { seen, talk, files, speech, clock } = world($, on, { rows })
+    await talk('on')
+    await clock.settle()
+    await speech({ kind: 'open' })
+    const [path] = [...files.keys()]
+    expect(path).toContain('joro-talk-s1.md')
+    expect(files.get(path!)).toContain('Earlier answer.')
+    expect(seen.sent.at(-1)).toEqual({ kind: 'show', path })
+    await $.prompt.submit({ text: 'And now?', origin: { kind: 'composer' } } as any)
+    await $.session.append(said('First step.'))
+    await $.session.append(said('from a worker', 'a1'))
+    await $.session.append(said('All done.'))
+    await speech({ kind: 'heard', text: 'Thanks.', session_id: 's1' })
+    await $.session.append(said('Welcome.'))
+    for (let step = 0; step < 5; step++) await clock.settle()
+    const text = files.get(path!)!
+    const order = ['Thanks.', 'Welcome.', 'And now?', 'First step.', 'All done.', 'Before.', 'Earlier answer.'].map(each => text.indexOf(each))
+    expect(order.every((place, n) => place > 0 && (n === 0 || place > order[n - 1]!))).toBe(true)
+    expect(text.includes('from a worker')).toBe(false)
+    expect(text.includes('[spoken]')).toBe(false)
+  })
+  test('a page from before a restart is followed again at once', async ($, on) => {
+    const { talk, files, settle } = world($, on, { hasPage: true, rows: [{ role: 'user', text: 'Hi' }, { role: 'assistant', text: 'Hello.' }] })
+    await talk()
+    await settle()
+    const [text] = [...files.values()]
+    expect(text).toContain('Hello.')
+    await $.prompt.submit({ text: 'And now?', origin: { kind: 'composer' } } as any)
+    await settle()
+    expect([...files.values()][0]).toContain('And now?')
+    expect(files.size).toBe(1)
+  })
+  test('a file that he deleted does not come back by itself', async ($, on) => {
+    const { talk, files, speech, clock } = world($, on, { rows })
+    await talk('on')
+    await clock.settle()
+    await speech({ kind: 'open' })
+    files.clear()
+    await $.session.append(said('More.'))
+    await clock.settle()
+    expect(files.size).toBe(0)
+  })
+  test('old files go when voice starts, and only its own', async ($, on) => {
+    const { seen, talk, clock } = world($, on, { old: ['joro-talk-old.md', 'joro-talk-fresh.md', 'mine.md'] })
+    await talk('on')
+    for (let step = 0; step < 5; step++) await clock.settle()
+    expect(seen.removed.map(path => path.split('/').at(-1))).toEqual(['joro-talk-old.md'])
+  })
+})
+
+describe('the text box', () => {
+  test('takes the words where the cursor is, and what he typed stays', async ($, on) => {
+    const { seen, talk, speech, clock } = world($, on, { box: { text: 'Look atand go on', cursor: 7 } })
+    await talk('on')
+    await clock.settle()
+    await speech({ kind: 'draft', text: 'the map', session_id: 's1' })
+    expect(seen.filled.map(each => [each.text, each.mode])).toEqual([[' the map ', 'insert']])
+    expect(seen.submitted).toEqual([])
+    expect(seen.sent.at(-1).kind).toBe('status')
+  })
+  test('when it takes nothing, the words go back to the bar', async ($, on) => {
+    const { seen, talk, speech, clock } = world($, on, { fill: { isFilled: false, text: '', cursor: 0 } })
+    await talk('on')
+    await clock.settle()
+    await speech({ kind: 'draft', text: 'the map', session_id: 's1' })
+    expect(seen.sent.at(-1).kind).toBe('undrafted')
+    expect(seen.sent.at(-1).text).toBe('the map')
+    expect(seen.sent.at(-1).why).toContain('could not take')
+  })
+})
+
+describe('words said while a step runs', () => {
+  const start = async ($: any, on: any) => {
+    const made = world($, on)
+    await made.talk('on')
+    await made.clock.settle()
+    await $.prompt.submit({ text: 'Build it.', origin: { kind: 'composer' } } as any)
+    await $.turn.start({ text: 'Build it.', turnId: 't1' })
+    await $.session.append(said('I am building.'))
+    await made.speech({ kind: 'open' })
+    made.held.isOn = true
+    return made
+  }
+  const kinds = (sent: any[], kind: string) => sent.filter(each => each.kind === kind)
+
+  test('are shown as waiting until they are in the conversation', async ($, on) => {
+    const { seen, speech, clock, held, settle } = await start($, on)
+    await speech({ kind: 'heard', text: 'Use the map.', session_id: 's1' })
+    expect(kinds(seen.sent, 'waiting')).toEqual([])
+    await clock.advance(400)
+    await speech({ kind: 'heard', text: 'And the log.', session_id: 's1' })
+    await clock.advance(400)
+    expect(kinds(seen.sent, 'waiting').map(each => each.count)).toEqual([1, 2])
+    await clock.advance(90_000)
+    expect(kinds(seen.sent, 'waiting').length).toBe(2)
+    held.waiting.shift()!()
+    await settle()
+    held.waiting.shift()!()
+    await settle()
+    expect(kinds(seen.sent, 'waiting').map(each => each.count)).toEqual([1, 2, 1, 0])
+    expect(kinds(seen.sent, 'undrafted')).toEqual([])
+  })
+  test('are at the top of the page at once, and so is what Claude writes after them', async ($, on) => {
+    const { files, speech, clock, held, settle } = await start($, on)
+    await speech({ kind: 'heard', text: 'Use the map.', session_id: 's1' })
+    await clock.advance(400)
+    await settle()
+    const text = () => [...files.values()][0]!
+    expect(text().indexOf('Use the map.') < text().indexOf('Build it.')).toBe(true)
+    expect(text()).toContain('waiting, not yet with Claude')
+    held.waiting.shift()!()
+    await settle()
+    await $.session.append(said('With the map, then.'))
+    await settle()
+    expect(text().includes('not yet with Claude')).toBe(false)
+    expect(text().indexOf('With the map, then.') < text().indexOf('Build it.')).toBe(true)
+  })
+  test('go back to the bar when the client drops them', async ($, on) => {
+    const { seen, files, speech, clock, held, settle } = await start($, on)
+    await speech({ kind: 'heard', text: 'Use the map.', session_id: 's1' })
+    await clock.advance(400)
+    held.waiting.shift()!('the prompt was removed from the queue before it ran')
+    await settle()
+    expect(kinds(seen.sent, 'waiting').map(each => each.count)).toEqual([1, 0])
+    expect(kinds(seen.sent, 'undrafted').map(each => each.text)).toEqual(['Use the map.'])
+    expect([...files.values()][0]).toContain('**You said** · not sent')
+  })
+  test('that he types begin a new exchange as well', async ($, on) => {
+    const { files, held, settle } = await start($, on)
+    held.isOn = false
+    await $.prompt.submit({ text: 'Typed meanwhile.', origin: { kind: 'composer' }, turnId: 't1' } as any)
+    await settle()
+    const text = [...files.values()][0]!
+    expect(text.indexOf('Typed meanwhile.') < text.indexOf('Build it.')).toBe(true)
+  })
+  test('and that no step answered before a stop are named, because Claude has them', async ($, on) => {
+    const { seen, speech, held, settle } = await start($, on)
+    await speech({ kind: 'heard', text: 'Use the map.', session_id: 's1' })
+    held.waiting.shift()!()
+    await settle()
+    await $.turn.complete({ turnId: 't1', reason: 'aborted', answer: '' } as any)
+    await settle()
+    expect(kinds(seen.sent, 'status').at(-1)?.text).toContain('before it answered your last words')
+  })
+  test('nothing is named when a stop only ends work that had begun', async ($, on) => {
+    const { seen, settle } = await start($, on)
+    await $.turn.complete({ turnId: 't1', reason: 'aborted', answer: '' } as any)
+    await settle()
+    expect(kinds(seen.sent, 'status')).toEqual([])
+  })
+})
+
+describe('switching off and on again', () => {
+  test('keeps the page as it was, with what was said meanwhile', async ($, on) => {
+    const { talk, files, speech, clock, settle } = world($, on)
+    await talk('on')
+    await clock.settle()
+    await speech({ kind: 'open' })
+    await $.prompt.submit({ text: 'First.', origin: { kind: 'composer' } } as any)
+    await talk('off')
+    await settle()
+    const [path] = [...files.keys()]
+    await $.prompt.submit({ text: 'Meanwhile.', origin: { kind: 'composer' } } as any)
+    await settle()
+    expect(files.get(path!)!.includes('Meanwhile.')).toBe(false)
+    await talk('on')
+    await clock.settle()
+    await speech({ kind: 'open' })
+    expect(files.get(path!)).toContain('First.')
+    expect(files.get(path!)).toContain('Meanwhile.')
+  })
+})
+
+describe('a trim', () => {
+  const boundary = { door: 'compaction', origin: { kind: 'engine' }, uuid: 'b', message: { type: 'system', name: 'compact_boundary', content: [{ type: 'text', text: 'Conversation compacted' }] } } as any
+  const step = async ($: any, turnId = 't1') => { for await (const _ of $.turn.step({ turnId, index: 0, model: 'm', messageCount: 1 })) { /* its text comes as rows */ } }
+  const replies = (sent: any[]) => sent.filter(each => each.kind === 'reply').map(each => each.text)
+  const start = async ($: any, on: any) => {
+    const made = world($, on)
+    on('turn.step', async function* (_: any, e: any) { return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: null, usage: null } })
+    await made.talk('on')
+    await made.clock.settle()
+    for (const n of [1, 2]) {
+      await $.prompt.submit({ text: `Question ${n}`, origin: { kind: 'composer' } } as any)
+      await $.turn.start({ text: `Question ${n}`, turnId: `t${n}` })
+      await step($, `t${n}`)
+      await $.session.append(said(n === 1 ? 'Done.' : 'Second.'))
+      if (n === 1) await $.turn.complete({ turnId: 't1', reason: 'answer', answer: '' } as any)
+    }
+    await made.speech({ kind: 'open' })
+    const text = () => [...made.files.values()][0]!
+    return { ...made, text, count: (words: string) => text().split(words).length - 1 }
+  }
+  const trim = async ($: any) => {
+    await $.session.append(boundary)
+    await $.session.append(said('Done.'))
+    await $.session.append(said('Second.'))
+  }
+
+  test('between two turns puts no old reply on the page or into the bar', async ($, on) => {
+    const { seen, count, text, settle } = await start($, on)
+    await $.turn.complete({ turnId: 't2', reason: 'answer', answer: '' } as any)
+    await trim($)
+    await settle()
+    expect(replies(seen.sent)).toEqual(['Done.', 'Second.'])
+    expect([count('Done.'), count('Second.'), count('Question')]).toEqual([1, 1, 2])
+    expect(text().indexOf('Second.') < text().indexOf('Done.')).toBe(true)
+  })
+  test('does not hide a new reply that equals an old one', async ($, on) => {
+    const { seen, count, settle } = await start($, on)
+    await $.turn.complete({ turnId: 't2', reason: 'answer', answer: '' } as any)
+    await trim($)
+    await $.prompt.submit({ text: 'Question 3', origin: { kind: 'composer' } } as any)
+    await $.turn.start({ text: 'Question 3', turnId: 't3' })
+    await step($, 't3')
+    await $.session.append(said('Done.'))
+    await settle()
+    expect(replies(seen.sent)).toEqual(['Done.', 'Second.', 'Done.'])
+    expect(count('Done.')).toBe(2)
+  })
+  test('in the middle of a turn does the same', async ($, on) => {
+    const { seen, count, settle } = await start($, on)
+    await trim($)
+    await step($, 't2')
+    await $.session.append(said('Second.'))
+    await trim($)
+    await step($, 't2')
+    await $.session.append(said('Finished.'))
+    await settle()
+    expect(replies(seen.sent)).toEqual(['Done.', 'Second.', 'Second.', 'Finished.'])
+    expect([count('Done.'), count('Second.'), count('Finished.')]).toEqual([1, 2, 1])
+  })
+  test('of a subagent changes nothing for the conversation', async ($, on) => {
+    const { count, settle } = await start($, on)
+    await $.session.append({ ...boundary, agentId: 'a1' })
+    await $.session.append(said('Third.'))
+    await settle()
+    expect(count('Third.')).toBe(1)
+  })
+  test('is no answer to words that Claude has just got', async ($, on) => {
+    const { seen, speech, settle } = await start($, on)
+    await speech({ kind: 'heard', text: 'And this.', session_id: 's1' })
+    await trim($)
+    await $.turn.complete({ turnId: 't2', reason: 'aborted', answer: '' } as any)
+    await settle()
+    expect(seen.sent.filter(each => each.kind === 'status').at(-1)?.text).toContain('before it answered your last words')
+  })
+  test('does not begin the exchange of a turn that nobody asked for', async ($, on) => {
+    const { text, settle } = await start($, on)
+    await $.turn.complete({ turnId: 't2', reason: 'answer', answer: '' } as any)
+    await $.turn.start({ text: '<task-notification>build</task-notification>', turnId: 't3' })
+    await trim($)
+    await step($, 't3')
+    await $.session.append(said('The build is done.'))
+    await settle()
+    expect(text().match(/^## \d+/gm)).toEqual(['## 3', '## 2', '## 1'])
+    const newest = text().slice(text().indexOf('## 3'), text().indexOf('## 2'))
+    expect(['The build is done.', 'Done.', 'Second.'].map(each => newest.includes(each))).toEqual([true, false, false])
+  })
+  test('before voice is switched on for the first time takes nothing from the page', async ($, on) => {
+    const { talk, files, speech, clock } = world($, on, { rows: [{ role: 'user', text: 'Question 2', toolUses: [] }, { role: 'assistant', text: 'Second.', toolUses: [] }] })
+    {
+      await $.prompt.submit({ text: 'Question 3', origin: { kind: 'composer' } } as any)
+      await $.session.append(said('Third.'))
+      await trim($)
+    }
+    await talk('on')
+    await clock.settle()
+    await speech({ kind: 'open' })
+    const text = [...files.values()][0]!
+    expect(['Question 3', 'Third.', 'Question 2', 'Second.'].map(each => text.split(each).length - 1)).toEqual([1, 1, 1, 1])
+    expect(text.includes('Done.')).toBe(false)
+  })
+})
+
+describe('a new process', () => {
+  const rows = [
+    { role: 'user', text: 'Question 2', toolUses: [] }, { role: 'assistant', text: 'Second.', toolUses: [] },
+    { role: 'user', text: 'Question 3', toolUses: [] }, { role: 'assistant', text: 'Third.', toolUses: [] }]
+  const block = (n: number, you: string, reply: string) => `<div id="exchange-${n}">\n\n## ${n} · 14:0${n}\n\n**You typed**\n\n> ${you}\n\n${reply}\n\n</div>`
+  const pageText = `# p\n\n<div id="exchange-20"></div>${block(2, 'Question 2', 'Second.\n\nFirst.\n\nSecond.')}${block(1, 'Question 1', 'First.')}\n`
+  test('goes on with the page on disk, although the client no longer has its beginning', async ($, on) => {
+    const { talk, files, settle } = world($, on, { rows, hasPage: true, pageText })
+    await talk('on')
+    await settle()
+    const text = [...files.values()][0]!
+    expect(['First.', 'Second.', 'Third.'].map(each => text.split(each).length - 1)).toEqual([1, 1, 1])
+    expect(text.match(/^## .*$/gm)).toEqual(['## 3', '## 2 · 14:02', '## 1 · 14:01'])
+  })
+  test('starts voice also when the page cannot be read', async ($, on) => {
+    const { talk, files, settle } = world($, on, { rows, hasPage: true, pageText: 'odd' })
+    expect((await talk('on')).text).toContain('Voice is on')
+    await settle()
+    expect([...files.values()][0]).toContain('Third.')
+  })
+})

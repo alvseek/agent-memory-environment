@@ -1,0 +1,109 @@
+// What the speech program and the mod say to each other, and the texts the mod
+// writes. No side effects.
+
+/** A line from the speech program; speech/voice.py describes them all. */
+export type FromSpeech =
+  | { kind: 'ready' }
+  | { kind: 'heard'; text: string; session_id: string }
+  | { kind: 'stop'; scope: 'reply' | 'everything'; session_id: string }
+  | { kind: 'draft'; text: string; session_id: string }
+  | { kind: 'open' }
+  | { kind: 'unsent'; text: string }
+  | { kind: 'problem'; text: string }
+  | { kind: 'moved' }
+
+/** A line to the speech program. */
+export type ToSpeech =
+  | { kind: 'hello'; session_id: string }
+  | { kind: 'show'; path: string }
+  | { kind: 'undrafted'; text: string; why: string }
+  | { kind: 'waiting'; count: number }
+  | { kind: 'reply' | 'status' | 'question' | 'warning'; text: string; from?: string }
+
+export const line = (message: ToSpeech): string => `${JSON.stringify(message)}\n`
+
+const isText = (value: unknown): value is string => typeof value === 'string'
+
+function parse(text: string): FromSpeech | undefined {
+  let value: Record<string, unknown>
+  try {
+    value = JSON.parse(text)
+  } catch {
+    return undefined
+  }
+  const { kind } = value ?? {}
+  const isKnown =
+    kind === 'ready' || kind === 'moved' || kind === 'open' ||
+    ((kind === 'problem' || kind === 'unsent') && isText(value.text)) ||
+    ((kind === 'heard' || kind === 'draft') && isText(value.text) && value.text.trim() !== '' && isText(value.session_id)) ||
+    (kind === 'stop' && (value.scope === 'reply' || value.scope === 'everything') && isText(value.session_id))
+  return isKnown ? (value as FromSpeech) : undefined
+}
+
+/** The whole lines in what has arrived so far, and the rest that waits for its end. */
+export function linesOf(arrived: string): { messages: FromSpeech[]; rest: string } {
+  const lines = arrived.split('\n')
+  const rest = lines.pop() ?? ''
+  return { messages: lines.map(parse).filter(message => message !== undefined), rest }
+}
+
+const SPOKEN = '[spoken]'
+
+/** The person's own words, marked, so that an odd sentence is asked about and not guessed. */
+export const spoken = (text: string): string => `${SPOKEN} ${text}`
+
+/** What the agent reads once, when voice is switched on. */
+export const NOTE =
+  `The user switched voice on. A message that begins with ${SPOKEN} is what they said, written down by a speech engine, so names and single words ` +
+  'can be wrong. When a sentence is odd or could mean something that is hard to undo, ask instead of guessing. ' +
+  'While they work in another app they see only the first paragraph of a reply, in a small bar, and open the rest with a key. ' +
+  'So begin every reply with one or two short sentences that carry the answer or your question, as a paragraph of its own that ends with a line break. ' +
+  'After it write the complete reply as you would without voice, no shorter. Draw diagrams as Mermaid: the page where they read it shows them.'
+
+/** The words with a blank to each side where the draft has none. */
+export function fitted(text: string, draft: string, cursor: number): string {
+  const [before, after] = [draft.slice(0, cursor), draft.slice(cursor)]
+  return (/\S$/.test(before) ? ' ' : '') + text + (/^\S/.test(after) ? ' ' : '')
+}
+
+export type Wish = 'on' | 'off' | 'status'
+
+/** What `/talk <args>` asks for. Without an argument it switches. */
+export function wishOf(args: string, isOn: boolean): Wish | undefined {
+  const word = args.trim().toLowerCase()
+  if (word === '') return isOn ? 'off' : 'on'
+  return word === 'on' || word === 'off' || word === 'status' ? word : undefined
+}
+
+/** Why the text box took nothing. The client gives no reason when another mod refused. */
+export const whyNot = (refusal: string | undefined): string =>
+  refusal === 'unanswered' ? 'The text box did not answer. Look there before you send these words again.'
+    : refusal === 'dialog' ? 'Claude shows a question, so the text box could not take your words.'
+      : refusal === 'no_composer' ? 'The conversation is not visible, so its text box could not take your words.'
+        : 'The text box could not take your words.'
+
+/** Why the conversation did not take spoken words, from the client's own reason (2.1.357), and what he can do. */
+export function whyBack(reason: string): string {
+  if (reason.includes('removed from the queue')) {
+    return 'Claude was stopped before it got these words. Tap with Shift to put them into its text box, or type something there first.'
+  }
+  if (reason.includes('session was stopped')) {
+    return 'Claude was stopped in its panel and takes no spoken words until you type something there. Tap with Shift to put these into its text box.'
+  }
+  return `Your words did not reach the conversation: ${reason}`
+}
+
+export const FROM_PERSON = new Set(['composer', 'bridge', 'sdk', 'unclassified'])
+
+/** Why voice must not start here, or undefined when it may. `attended` is the client's own word. */
+export function refusal(origin: string, attended: string | undefined, mayBeUnattended: boolean): string | undefined {
+  if (!FROM_PERSON.has(origin)) return 'Only you can switch voice on.'
+  if (attended === '0' && !mayBeUnattended) return 'Voice was not switched on: the client says that nobody is at this session.'
+  return undefined
+}
+
+/** The ids of what a tool call left running in the background. */
+export function leftRunning(result: unknown): string[] {
+  const { backgroundTaskId, taskId } = (result ?? {}) as Record<string, unknown>
+  return [backgroundTaskId, taskId].filter(isText)
+}

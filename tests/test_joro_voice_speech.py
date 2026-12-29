@@ -1,0 +1,1174 @@
+"""joro-voice's speech program, with made-up keys and sound. Opens no microphone, hook or window."""
+
+import array
+import json
+import math
+from pathlib import Path
+import random
+import sys
+import tempfile
+import threading
+import time
+import unittest
+
+SPEECH = Path(__file__).resolve().parents[1] / "mods/joro-voice/speech"
+sys.path.insert(0, str(SPEECH))
+import bar  # noqa: E402
+import bridge  # noqa: E402
+import gesture  # noqa: E402
+import listen  # noqa: E402
+import settings  # noqa: E402
+import sound  # noqa: E402
+import talk_key  # noqa: E402
+import voice  # noqa: E402
+import words  # noqa: E402
+
+DOWN, UP = 0x0100, 0x0101
+CAPS_LOCK = 0x14
+
+
+def quiet(seconds, level=0, seed=1):
+    chance = random.Random(seed)
+    return array.array("h", (int(chance.gauss(0, level)) if level else 0 for _ in range(int(sound.RATE * seconds)))).tobytes()
+
+
+def tone(seconds, level=6000, pitch=140):
+    """A buzz with overtones, as a vowel is."""
+    step = 2 * math.pi * pitch / sound.RATE
+    return array.array("h", (int(level * (math.sin(step * n) + 0.5 * math.sin(2 * step * n)) / 1.5)
+                             for n in range(int(sound.RATE * seconds)))).tobytes()
+
+
+def numbered(parts):
+    """The same sound with a faint number every 20 ms, so that the fake engine finds where a piece belongs."""
+    count = 0
+    for part in parts:
+        samples = array.array("h", part)
+        for at in range(0, len(samples), sound.FRAME):
+            samples[at], count = count, count + 1
+        yield samples.tobytes()
+
+
+def recorded(*parts):
+    take = sound.Take()
+    take.add(b"".join(parts))
+    return take
+
+
+class WordsTests(unittest.TestCase):
+    def read(self, text):
+        return words.interpret(text)
+
+    def test_ordinary_words_are_sent_as_they_are(self):
+        for text in ("Open the settings page.", "Don't stop the server.", "Stop the server.", "Do not stop.",
+                     "Click on cancel.", "Can you stop everything that runs on port 80?", "The bus stop is empty.",
+                     "Never stop.", "Cancel the meeting."):
+            with self.subTest(text):
+                self.assertEqual(self.read(text), words.Meaning(text=text))
+
+    def test_stop_and_stop_everything(self):
+        for text in ("Stop.", "STOP!", "stop", "Stop, stop, stop!", "Please stop.", "Stop it.", "Okay, stop.", "Stop now, please."):
+            with self.subTest(text):
+                self.assertEqual(self.read(text), words.Meaning(stop="reply"))
+        for text in ("Stop everything.", "Please stop everything now!", "stop everything", "Stop. Everything.", "Stop. Stop everything."):
+            with self.subTest(text):
+                self.assertEqual(self.read(text), words.Meaning(stop="everything"))
+
+    def test_what_follows_a_stop_is_sent_and_what_came_before_is_not(self):
+        self.assertEqual(self.read("Stop. Use the other file instead."), words.Meaning("Use the other file instead.", stop="reply"))
+        self.assertEqual(self.read("No, no. Stop."), words.Meaning(stop="reply"))
+
+    def test_a_sentence_broken_by_the_engine_is_not_a_stop(self):
+        for text in ("Please don't. Stop the server.", "Please don't. Stop.", "You must never... stop.", "Do not. Stop everything."):
+            with self.subTest(text):
+                self.assertEqual(self.read(text).stop, None)
+
+    def test_cancel_drops_what_came_before(self):
+        for text in ("Cancel.", "Open the settings page. Cancel.", "Open the settings page, cancel that.", "Open the... cancel!"):
+            with self.subTest(text):
+                self.assertEqual(self.read(text), words.Meaning(is_cancelled=True))
+        self.assertEqual(self.read("Open the file. Cancel. Open the folder."), words.Meaning("Open the folder."))
+        self.assertEqual(self.read("Stop. Delete it. Cancel."), words.Meaning(stop="reply", is_cancelled=True))
+
+    def test_a_cancel_after_a_pause_needs_no_punctuation(self):
+        self.assertEqual(words.interpret("Open the settings page cancel", is_last_alone=True), words.Meaning(is_cancelled=True))
+        self.assertEqual(words.interpret("Open the settings page and click cancel"), words.Meaning("Open the settings page and click cancel"))
+
+    def test_corrections_are_exact(self):
+        known = words.parse("# mine\nHermod: her mod, her mode\nUnreal\nC++ : see plus plus\n\n")
+        self.assertEqual(known.correct("Ask her mod. Her  Mode, too."), "Ask Hermod. Hermod, too.")
+        self.assertEqual(known.correct("Her model and other mods stay."), "Her model and other mods stay.")
+        self.assertEqual(known.correct("I write see plus plus."), "I write C++.")
+        self.assertEqual(known.hint, "Hermod, Unreal, C++.")
+
+    def test_the_first_list_holds_the_agreed_names(self):
+        known = words.parse((SPEECH.parent / "words.txt").read_text(encoding="utf-8"))
+        for name in ("Unreal", "TBPA", "LSGI", "Munnin", "Hermod", "Einherjar"):
+            self.assertIn(name, known.hint)
+        self.assertEqual(known.correct("her mod"), "Hermod")
+
+    def test_the_list_is_read_again_after_an_edit_and_a_missing_one_is_empty(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "words.txt"
+            known = words.WordFile(path)
+            self.assertEqual(known.read().hint, "")
+            path.write_text("Hermod: her mod", encoding="utf-8-sig")
+            self.assertEqual(known.read().correct("her mod"), "Hermod")
+
+    def test_the_mishearings_of_the_first_recording(self):
+        known = words.parse((SPEECH.parent / "words.txt").read_text(encoding="utf-8"))
+        for heard, meant in {"Munin": "Munnin", "Monin": "Munnin", "and hire yar": "Einherjar", "and higher yar": "Einherjar",
+                             "Hire yar": "Einherjar", "energy yar": "Einherjar", "and hire-yarr": "Einherjar", "nheryar": "Einherjar"}.items():
+            with self.subTest(heard):
+                self.assertEqual(known.correct(f"Ask {heard}, please."), f"Ask {meant}, please.")
+        for ordinary in ("Her model is better than her module.", "We hire yarn makers and hire young people.", "Install the hair mod for the game.",
+                         "The energy yard is higher yardage.", "Hire her, and hire him.", "Money in the bank.", "Her modern and hire yearly plans."):
+            with self.subTest(ordinary):
+                self.assertEqual(known.correct(ordinary), ordinary)
+
+    def test_a_meaning_tells_how_often_he_said_stop_and_what_it_dropped(self):
+        meaning = self.read("Open the map. Stop. Close it. Stop.")
+        self.assertEqual((meaning.stops, meaning.dropped), (2, "Open the map. Close it."))
+        self.assertEqual(self.read("Open the map. Cancel.").dropped, "")
+        self.assertTrue(self.read("Cancel. Open the door.").has_cancel)
+
+    def test_which_words_get_a_second_look(self):
+        for text, expected in (("Then.", True), ("Job", True), ("Thank then", True), ("Stop.", False), ("Cancel.", False), ("Yes.", False),
+                               ("Okay.", False), ("Open the map.", False), ("", False)):
+            with self.subTest(text):
+                self.assertEqual(words.needs_second_look(text), expected)
+
+    def test_a_second_look_can_only_find_a_command(self):
+        self.assertEqual(words.second_choice("Then.", "Stop.", 0.4), "Stop.")
+        self.assertEqual(words.second_choice("Pencil.", "Cancel.", 0.4), "Cancel.")
+        for second in ("Then.", "Top.", "", "Stop the server."):
+            self.assertEqual(words.second_choice("Then.", second, 0.4), "Then.")
+
+    def test_stop_everything_is_too_long_for_a_short_sound(self):
+        self.assertEqual(words.second_choice("Then.", "Stop everything.", 0.3), "Then.")
+        self.assertEqual(words.second_choice("Up everything.", "Stop everything.", 0.9), "Stop everything.")
+
+    def test_yes_and_no(self):
+        self.assertEqual([words.yes_or_no(text) for text in ("Yes.", "Yes, please.", "No!", "No, sorry.", "Yes, open it.", "Now.")],
+                         [True, True, False, False, None, None])
+
+    def test_seams_lose_and_double_nothing(self):
+        self.assertEqual(words.join("the boss is moving too fast when the pla", "too fast when the players come"),
+                         "the boss is moving too fast when the players come")
+        self.assertEqual(words.join("Wait until it is loaded.", "Then start."), "Wait until it is loaded. Then start.")
+        self.assertEqual(words.join("one two three", "seven eight", is_overlap=True), "one two three seven eight")
+        self.assertEqual(words.join("", "Hello."), "Hello.")
+        self.assertEqual(words.join("Stop.", "Stop.", is_overlap=False), "Stop. Stop.")
+
+
+class KeyTests(unittest.TestCase):
+    def setUp(self):
+        self.seen, self.now = [], 0.0
+        self.is_down = lambda code: True
+        self.key = talk_key.KeyRule(CAPS_LOCK, lambda at, to_box: self.seen.append(("edit" if to_box else "down", at)),
+                                    lambda at: self.seen.append(("up", at)), lambda: self.seen.append("read"),
+                                    clock=lambda: self.now, is_down=lambda code: self.is_down(code))
+
+    def press(self, message, at=None, key=CAPS_LOCK, tag=0):
+        self.now = self.now if at is None else at
+        return self.key.handle(key, message, tag)
+
+    def test_the_key_is_caught_whole_and_reported_once_so_capitals_never_switch(self):
+        caught = [self.press(message, at) for message, at in ((DOWN, 1), (DOWN, 1.5), (DOWN, 1.53), (UP, 2))]
+        self.assertEqual((caught, self.seen), ([True] * 4, [("down", 1), ("up", 2)]))
+
+    def test_every_other_key_passes_also_while_it_is_held(self):
+        self.press(DOWN)
+        self.assertFalse(any(self.press(message, key=key) for key in (0x41, 0xA3, 0x11) for message in (DOWN, UP)))
+        self.assertEqual(len(self.seen), 1)
+
+    def test_what_the_agent_or_this_program_sends_passes(self):
+        self.assertFalse(self.press(DOWN, tag=talk_key.BRIDGE_TAG) or self.press(UP, tag=talk_key.BRIDGE_TAG))
+        self.assertEqual(self.seen, [])
+
+    def test_a_release_whose_press_an_app_saw_passes(self):
+        self.assertFalse(self.press(UP))
+        self.assertEqual(self.seen, [])
+
+    def test_with_alt_held_it_arrives_as_another_message(self):
+        self.assertTrue(self.press(0x0104) and self.press(0x0105))
+        self.assertEqual(len(self.seen), 2)
+
+    def test_after_a_lost_release_the_next_press_counts(self):
+        self.press(DOWN, 1)
+        self.press(DOWN, 1.5)
+        self.assertTrue(self.press(DOWN, 9))
+        self.assertEqual(self.seen, [("down", 1), ("down", 9)])
+
+    def test_with_ctrl_it_reads_and_starts_no_listening(self):
+        for ctrl in (0xA2, 0xA3):
+            with self.subTest(ctrl):
+                self.seen.clear()
+                self.assertFalse(self.press(DOWN, key=ctrl))   # the modifier itself is the app's, whole
+                caught = [self.press(message, at) for message, at in ((DOWN, 1), (DOWN, 1.5), (UP, 2))]
+                self.assertFalse(self.press(UP, key=ctrl))
+                self.assertEqual((caught, self.seen), ([True] * 3, ["read"]))
+                self.press(DOWN, 5)
+                self.press(UP, 6)
+                self.assertEqual(self.seen[1:], [("down", 5), ("up", 6)])
+
+    def test_with_shift_the_words_go_into_the_text_box(self):
+        self.press(DOWN, key=0xA0)
+        self.assertTrue(self.press(DOWN, 1))
+        self.press(UP, key=0xA0)     # he may let go of Shift at once
+        self.assertTrue(self.press(UP, 2))
+        self.assertEqual(self.seen, [("edit", 1), ("up", 2)])
+
+    def test_a_shift_that_comes_after_the_key_is_told(self):
+        shifts = []
+        key = talk_key.KeyRule(CAPS_LOCK, lambda at, to_box: None, lambda at: None, lambda: None, on_shift=lambda: shifts.append(1))
+        key.handle(0xA0, DOWN, 0)                            # he types a capital letter
+        key.handle(0xA0, UP, 0)
+        key.handle(CAPS_LOCK, DOWN, 0)
+        key.handle(0xA0, DOWN, talk_key.BRIDGE_TAG)          # the agent does
+        self.assertEqual(shifts, [])
+        self.assertFalse(key.handle(0xA0, DOWN, 0))
+        self.assertEqual(shifts, [1])
+        key.handle(CAPS_LOCK, UP, 0)
+        key.handle(0xA0, DOWN, 0)
+        self.assertEqual(shifts, [1])
+
+    def test_the_agents_modifiers_do_not_count(self):
+        self.press(DOWN, key=0xA0, tag=talk_key.BRIDGE_TAG)  # it types a capital letter
+        self.press(DOWN, 1)
+        self.assertEqual(self.seen, [("down", 1)])
+
+    def test_a_modifier_whose_release_was_missed_does_not_count(self):
+        self.press(DOWN, key=0xA2)
+        self.is_down = lambda code: False                    # let go while Windows showed a secure screen
+        self.press(DOWN, 1)
+        self.assertEqual(self.seen, [("down", 1)])
+
+    def test_a_modifier_that_is_the_talk_key_itself_is_not_one(self):
+        key = talk_key.KeyRule(0xA3, lambda at, to_box: self.seen.append(to_box), lambda at: None, lambda: self.seen.append("read"),
+                               clock=lambda: 1.0, is_down=lambda code: True)
+        self.assertTrue(key.handle(0xA3, DOWN, 0) and key.handle(0xA3, UP, 0))
+        self.assertEqual(self.seen, [False])
+
+    def test_the_names_are_those_of_the_bridge(self):
+        self.assertEqual([talk_key.code_of(name) for name in ("capslock", "CapsLock", "ctrlright", "altright", "f13")],
+                         [CAPS_LOCK, CAPS_LOCK, 0xA3, 0xA5, 0x7C])
+        self.assertEqual([talk_key.spoken_name(name) for name in ("capslock", "ctrlright", "f13")], ["Caps Lock", "right Ctrl", "F13"])
+        for wrong in ("space", "ctrl", ""):
+            with self.assertRaises(ValueError):
+                talk_key.code_of(wrong)
+
+    def test_capitals_are_switched_off_with_the_bridges_own_mark(self):
+        light, sent = [True], []
+
+        def send(code, is_up, tag):
+            sent.append((code, is_up, tag))
+            if is_up:
+                light[0] = False
+        self.assertTrue(talk_key.switch_capitals_off(lambda: light[0], send))
+        self.assertEqual(sent, [(CAPS_LOCK, False, talk_key.BRIDGE_TAG), (CAPS_LOCK, True, talk_key.BRIDGE_TAG)])
+        self.assertFalse(any(self.key.handle(code, UP if is_up else DOWN, tag) for code, is_up, tag in sent))
+        sent.clear()
+        self.assertTrue(talk_key.switch_capitals_off(lambda: False, send))
+        self.assertEqual((sent, self.seen), ([], []))
+        self.assertFalse(talk_key.switch_capitals_off(lambda: True, lambda *_: None))
+
+
+class FakeTake:
+    def __init__(self):
+        self.calls, self.quiet, self.is_command = [], 0.0, False
+
+    def start(self):
+        self.calls.append("start")
+
+    def end(self, purpose):
+        self.calls.append(purpose)
+
+    def silence(self):
+        return self.quiet, self.is_command
+
+
+class StructureTests(unittest.TestCase):
+    def test_the_key_that_is_sent_has_the_layout_windows_wants(self):
+        import windows
+        key = windows._KeyInput
+        self.assertEqual((windows.ctypes.sizeof(key), key.code.offset, key.flags.offset, key.tag.offset), (40, 8, 12, 24))
+
+
+class GestureTests(unittest.TestCase):
+    """Hold and tap. `keep` ends the listening without sending."""
+
+    def setUp(self):
+        self.take, self.unsent, self.sent = FakeTake(), False, []
+        self.talk = gesture.Gesture(self.take, settings.Settings(), lambda: self.unsent,
+                                    lambda to_box: self.sent.append("box" if to_box else "unsent"))
+
+    def press(self, at, seconds):
+        self.talk.down(at)
+        self.talk.up(at + seconds)
+
+    def test_a_hold_records_from_the_press_and_sends_at_the_release(self):
+        self.talk.down(1)
+        self.assertEqual((self.take.calls, self.talk.mode), (["start"], "pressed"))
+        self.talk.tick(1.5)
+        self.assertEqual(self.talk.mode, "hold")
+        self.talk.up(2)
+        self.assertEqual((self.take.calls, self.talk.mode), (["start", "send"], None))
+
+    def test_a_tap_records_from_the_press_until_the_next_tap(self):
+        self.press(1, 0.15)
+        self.assertEqual((self.take.calls, self.talk.mode), (["start"], "tap"))
+        self.talk.tick(8)
+        self.talk.down(9)  # ends at the press, so that the click of the key is not recorded
+        self.assertEqual((self.take.calls, self.talk.mode), (["start", "send"], None))
+        self.talk.up(9.8)
+        self.assertEqual((self.take.calls, self.talk.mode), (["start", "send"], None))
+        self.press(10, 0.1)
+        self.assertEqual(self.talk.mode, "tap")
+
+    def test_shift_at_the_first_or_the_last_press_sends_to_the_text_box(self):
+        self.talk.down(1, to_box=True)
+        self.talk.up(2)
+        self.assertEqual(self.take.calls, ["start", "edit"])
+        for first, last, purpose in ((True, False, "edit"), (False, True, "edit"), (False, False, "send")):
+            with self.subTest(first=first, last=last):
+                self.take.calls.clear()
+                self.talk.down(5, to_box=first)
+                self.talk.up(5.1)
+                self.assertEqual(self.talk.to_box, first)
+                self.talk.down(9, to_box=last)
+                self.talk.up(9.1)
+                self.assertEqual(self.take.calls, ["start", purpose])
+
+    def test_shift_during_a_hold_sends_to_the_text_box(self):
+        self.talk.down(1)
+        self.talk.shift()
+        self.talk.up(2)
+        self.assertEqual(self.take.calls, ["start", "edit"])
+
+    def test_shift_while_he_types_after_a_tap_changes_nothing(self):
+        self.press(1, 0.1)
+        self.talk.shift()
+        self.press(5, 0.1)
+        self.assertEqual(self.take.calls, ["start", "send"])
+
+    def test_shift_does_not_stay_for_the_next_listening(self):
+        self.talk.down(1, to_box=True)
+        self.talk.up(2)
+        self.press(5, 1)
+        self.assertEqual(self.take.calls, ["start", "edit", "start", "send"])
+
+    def test_shift_and_a_tap_put_what_was_kept_into_the_text_box(self):
+        self.unsent = True
+        self.talk.down(1, to_box=True)
+        self.talk.up(1.1)
+        self.assertEqual((self.take.calls, self.sent), (["start", "drop"], ["box"]))
+
+    def test_the_limit_between_the_two_is_a_setting(self):
+        self.talk = gesture.Gesture(self.take, settings.Settings(tap_seconds=0.6), lambda: False, lambda to_box: None)
+        self.press(1, 0.5)
+        self.assertEqual(self.talk.mode, "tap")
+
+    def test_silence_after_a_tap_ends_it_and_sends_nothing(self):
+        self.press(1, 0.1)
+        self.take.quiet = 9.9
+        self.assertIsNone(self.talk.tick(20))
+        self.take.quiet = 10
+        self.talk.tick(21)
+        self.assertEqual((self.take.calls, self.talk.mode), (["start", "keep"], None))
+
+    def test_silence_does_not_end_a_hold(self):
+        self.talk.down(1)
+        self.take.quiet = 60
+        self.talk.tick(61)
+        self.assertEqual(self.talk.mode, "hold")
+
+    def test_after_a_spoken_command_a_shorter_silence_is_enough(self):
+        self.press(1, 0.1)
+        self.take.quiet, self.take.is_command = gesture.AFTER_COMMAND, True
+        self.talk.tick(9)
+        self.assertEqual(self.take.calls, ["start", "keep"])
+
+    def test_long_talk_after_a_tap_goes_on_where_a_held_key_counts_as_stuck(self):
+        self.press(1, 0.1)
+        self.talk.tick(1700)
+        self.assertEqual(self.talk.mode, "tap")
+        self.talk.tick(1900)  # half an hour: ended, but kept
+        self.assertEqual(self.take.calls, ["start", "keep"])
+        self.talk.down(2000)
+        self.assertIn("stuck", self.talk.tick(2181))
+        self.assertEqual(self.take.calls, ["start", "keep", "start", "keep"])
+        self.talk.up(2200)  # the late release does nothing
+        self.assertIsNone(self.talk.mode)
+
+    def test_a_tap_sends_what_was_kept_and_a_hold_adds_to_it(self):
+        self.unsent = True
+        self.press(1, 0.1)
+        self.assertEqual((self.take.calls, self.sent, self.talk.mode), (["start", "drop"], ["unsent"], None))
+        self.press(5, 1)
+        self.assertEqual((self.take.calls[2:], self.sent), (["start", "send"], ["unsent"]))
+
+    def test_a_press_after_a_lost_release_ends_the_hold_and_keeps_it(self):
+        self.talk.down(1)
+        self.talk.tick(5)
+        self.talk.down(9)
+        self.assertEqual((self.take.calls, self.talk.mode), (["start", "keep"], None))
+
+    def test_a_microphone_that_fails_ends_it_and_keeps_what_was_heard(self):
+        self.press(1, 0.1)
+        self.talk.fail()
+        self.talk.fail()
+        self.assertEqual((self.take.calls, self.talk.mode), (["start", "keep"], None))
+
+
+class SoundTests(unittest.TestCase):
+    def test_silence_noise_and_clicks_are_not_speech(self):
+        clicks = b"".join(quiet(0.2, 40, n) + quiet(0.01, 9000, n) for n in range(8))
+        for name, take in {"silence": recorded(quiet(2)), "faint": recorded(quiet(2, 40)), "fan": recorded(quiet(2, 700)),
+                           "loud": recorded(quiet(1, 4000)), "clicks": recorded(clicks), "nothing": recorded()}.items():
+            with self.subTest(name):
+                self.assertFalse(take.has_speech())
+
+    def test_a_short_word_is_speech_also_in_a_noisy_room(self):
+        self.assertTrue(recorded(quiet(0.3, 40), tone(0.16), quiet(0.2, 40)).has_speech())
+        self.assertTrue(recorded(quiet(0.3, 400), tone(0.3), quiet(0.2, 400)).has_speech())
+
+    def test_a_quiet_voice_that_begins_at_once_is_not_taken_for_the_room(self):
+        syllables = b"".join(tone(0.18, 500, 120 + 5 * n) + quiet(0.04, 60, n) for n in range(8))
+        for room in (0, 40, 90):
+            with self.subTest(room):
+                take = recorded(syllables, quiet(0.8, room))
+                self.assertTrue(take.has_speech())
+                self.assertAlmostEqual(take.rest(), 0.8, delta=0.08)
+
+    def test_a_press_of_a_moment_is_not_speech(self):
+        self.assertFalse(recorded(tone(0.1)).has_speech())
+
+    def test_the_rest_since_the_last_sound(self):
+        self.assertAlmostEqual(recorded(quiet(0.3), tone(0.5), quiet(0.7)).rest(), 0.7, delta=0.05)
+
+    def test_silence_is_time_without_a_voice_and_noise_does_not_break_it(self):
+        self.assertAlmostEqual(recorded(tone(0.5), quiet(1, 40), quiet(0.01, 9000), quiet(1, 40)).silence(), 2.0, delta=0.1)
+        self.assertAlmostEqual(recorded(quiet(3, 40)).silence(), 3.0, delta=0.05)
+
+    def test_an_hour_of_talk_costs_no_more_a_second_than_a_minute(self):
+        def cost(take):
+            begin = time.perf_counter()
+            for at in range(0, len(second), sound.BUFFER):
+                take.add(second[at:at + sound.BUFFER])
+                take.has_speech(), take.rest(), take.silence()
+            return time.perf_counter() - begin
+        second = tone(0.6) + quiet(0.4, 40)
+        young, old = recorded(second * 30), recorded(second * 30)
+        frames = len(old.active)
+        old.pcm = old.pcm * 60
+        for name in ("active", "_levels", "_voiced"):
+            setattr(old, name, getattr(old, name) * 60)
+        self.assertEqual(len(old.active), frames * 60)
+        self.assertLess(min(cost(old) for _ in range(3)), 4 * min(cost(young) for _ in range(3)) + 0.01)
+
+    def test_a_last_word_alone_after_a_pause(self):
+        self.assertTrue(recorded(tone(1), quiet(0.6), tone(0.5), quiet(0.1)).is_last_alone())
+        self.assertFalse(recorded(tone(1), quiet(0.6), tone(2)).is_last_alone())
+        self.assertFalse(recorded(tone(1), quiet(0.1), tone(0.5)).is_last_alone())
+
+    def test_sound_arrives_in_pieces_of_any_size(self):
+        whole, take = quiet(0.3) + tone(0.4) + quiet(0.3), sound.Take()
+        for start in range(0, len(whole), 1234):
+            take.add(whole[start:start + 1234])
+        self.assertEqual((bytes(take.pcm), take.has_speech()), (whole, True))
+
+    def test_the_microphone_format(self):
+        self.assertEqual(sound.ctypes.sizeof(sound.WaveHeader), 48)
+        self.assertEqual(sound.ctypes.sizeof(sound.WaveFormat), 18)
+
+
+class FakeDevice:
+    """Stands for winmm: fills each buffer it is given, and one half when it is reset."""
+
+    def __init__(self, full):
+        self.full, self.calls, self.waiting = full, [], []
+
+    def open(self, event):
+        self.calls.append("open")
+
+    def add(self, header):
+        self.waiting.append(header)
+
+    def start(self):
+        self.calls.append("start")
+
+    def wait(self, event):
+        if self.full and self.waiting:
+            self.full -= 1
+            self.fill(self.waiting.pop(0), 1)
+        else:
+            time.sleep(0.002)
+
+    @staticmethod
+    def fill(header, part):
+        header.recorded = int(header.length * part)
+        header.flags |= sound.DONE
+
+    def reset(self):
+        self.calls.append("reset")
+        for number, header in enumerate(self.waiting):
+            self.fill(header, 0.5 if number == 0 else 0)
+        self.waiting = []
+
+    def close(self):
+        self.calls.append("close")
+
+
+class MicrophoneTests(unittest.TestCase):
+    def test_every_buffer_arrives_with_the_unfinished_last_one_and_the_device_is_closed(self):
+        device, got = FakeDevice(full=11), []
+        recording = sound.Recording(got.append, lambda error: self.fail(error), lambda: device)
+        while len(got) < 11:
+            time.sleep(0.002)
+        recording.stop()
+        self.assertEqual(sum(map(len, got)), int(11.5 * sound.BUFFER))
+        self.assertEqual(device.calls, ["open", "start", "reset", "close"])
+
+    def test_a_missing_microphone_is_reported(self):
+        def missing():
+            raise OSError("no microphone")
+        errors = []
+        sound.Recording(lambda data: None, errors.append, missing).stop()
+        self.assertEqual([str(error) for error in errors], ["no microphone"])
+
+
+class CutTests(unittest.TestCase):
+    def cut(self, *parts, start=0):
+        return listen.next_cut(recorded(*parts), start)
+
+    def test_short_speech_is_one_piece(self):
+        self.assertIsNone(self.cut(tone(3), quiet(0.5), tone(2)))
+
+    def test_long_speech_is_cut_in_the_middle_of_a_pause(self):
+        cut = self.cut(tone(5), quiet(0.6), tone(4))
+        self.assertFalse(cut.is_overlap)
+        self.assertEqual(cut.next_start, cut.end)
+        self.assertAlmostEqual(cut.end / sound.RATE, 5.3, delta=0.1)
+
+    def test_speech_without_a_pause_is_cut_with_an_overlap_before_the_engine_limit(self):
+        self.assertIsNone(self.cut(tone(13)))
+        cut = self.cut(tone(16))
+        self.assertTrue(cut.is_overlap)
+        self.assertLess(cut.end / sound.RATE, 15)
+        self.assertGreater((cut.end - cut.next_start) / sound.RATE, 2)
+
+
+class FakeEngine:
+    """Knows which word was said when, and answers the words that lie wholly in the sound it gets."""
+
+    def __init__(self, script, delay=0.0):
+        self.script, self.delay, self.asked, self.cancelled = script, delay, [], 0
+        self._cancel = threading.Event()
+        self.audio = None
+
+    def recognize(self, pcm, hint, is_quick, seconds):
+        start = self.audio.pcm.find(pcm) / 2 / sound.RATE if self.audio and pcm else 0
+        end = start + len(pcm) / 2 / sound.RATE
+        self.asked.append((round(start, 2), round(end, 2), is_quick))
+        self._cancel.clear()
+        if self._cancel.wait(self.delay):
+            raise listen.Cancelled
+        return " ".join(word for begin, stop, word in self.script if begin >= start - 0.01 and stop <= end + 0.01)
+
+    def cancel(self):
+        self.cancelled += 1
+        self._cancel.set()
+
+
+class ListenerTests(unittest.TestCase):
+    def setUp(self):
+        self.live, self.stops, self.results = [], [], []
+
+    def listener(self, engine):
+        listener = listen.Listener(engine, lambda: words.parse("Hermod: her mod"), self.live.append, self.stops.append, self.results.append)
+        self.addCleanup(listener.close)
+        return listener
+
+    def hold(self, engine, *steps, pause=0.0):
+        """Presses, feeds each step of sound, lets go, and waits for the result."""
+        listener = self.listener(engine)
+        take = listener.press()
+        engine.audio = take
+        for step in numbered(steps):
+            listener.hear(step)
+            time.sleep(pause)
+        listener.release()
+        end = time.time() + 5
+        while not self.results and time.time() < end:
+            time.sleep(0.005)
+        self.assertEqual(len(self.results), 1)
+        return self.results[0]
+
+    def test_words_show_while_he_speaks_and_the_result_is_corrected(self):
+        engine = FakeEngine([(0.1, 0.5, "Ask"), (0.6, 1.0, "her"), (1.1, 1.5, "mod.")])
+        result = self.hold(engine, tone(1.05), tone(0.55), pause=0.15)
+        self.assertEqual(result.text, "Ask Hermod.")
+        self.assertEqual(self.live[0], "Ask her")
+
+    def test_silence_asks_the_engine_nothing(self):
+        engine = FakeEngine([(0, 1, "Amen.")])
+        self.assertEqual(self.hold(engine, quiet(2, 60)), words.Meaning())
+        self.assertEqual(engine.asked, [])
+
+    def test_a_word_the_engine_likes_to_invent_needs_enough_voice(self):
+        engine = FakeEngine([(0, 0.4, "You")])
+        self.assertEqual(self.hold(engine, quiet(0.2), tone(0.1), quiet(0.3)), words.Meaning())
+
+    def test_long_speech_without_a_pause_keeps_every_word_once(self):
+        said = [(n * 0.4, n * 0.4 + 0.38, f"w{n}") for n in range(100)]
+        result = self.hold(FakeEngine(said), *[tone(2)] * 20, pause=0.01)
+        self.assertEqual(result.text.split(), [word for _, _, word in said])
+
+    def test_long_speech_with_pauses_keeps_every_word_once(self):
+        said, parts = [], []
+        for block in range(8):
+            said += [(block * 5 + n * 0.45, block * 5 + n * 0.45 + 0.4, f"b{block}w{n}") for n in range(10)]
+            parts += [tone(4.5), quiet(0.5)]
+        result = self.hold(FakeEngine(said), *parts, pause=0.01)
+        self.assertEqual(result.text.split(), [word for _, _, word in said])
+
+    def test_no_piece_is_longer_than_the_engine_hears(self):
+        engine = FakeEngine([])
+        self.hold(engine, tone(40))
+        self.assertTrue(engine.asked and all(end - start <= 15 for start, end, _ in engine.asked))
+
+    def test_stop_acts_while_the_key_is_still_held(self):
+        engine = FakeEngine([(0.1, 0.5, "Stop.")])
+        listener = self.listener(engine)
+        engine.audio = listener.press()
+        listener.hear(quiet(0.1) + tone(0.5))
+        time.sleep(0.1)
+        self.assertEqual(self.stops, [])  # more words may follow at once
+        for _ in range(7):
+            listener.hear(quiet(0.1))
+            time.sleep(0.03)
+        self.assertEqual(self.stops, ["reply"])
+        listener.release()
+        time.sleep(0.2)
+        self.assertEqual((self.stops, self.results), (["reply"], [words.Meaning(stop="reply")]))
+
+    def test_a_stop_that_turns_into_stop_everything(self):
+        engine = FakeEngine([(0.1, 0.5, "Stop"), (1.6, 2.1, "everything.")])
+        self.hold(engine, quiet(0.1), tone(0.5), quiet(0.9), tone(0.6), pause=0.1)
+        self.assertEqual(self.stops, ["reply", "everything"])
+
+    def test_a_second_stop_in_the_same_listening_works_and_the_first_is_not_repeated(self):
+        engine = FakeEngine([(0.1, 0.5, "Stop."), (1.6, 2.0, "Hello."), (3.1, 3.5, "Stop.")])
+        listener = self.listener(engine)
+        engine.audio = listener.press()
+        parts = [quiet(0.1), tone(0.5), quiet(0.9), tone(0.6), quiet(0.9), tone(0.5), quiet(0.9)]
+        for step in numbered([part for whole in parts for part in [whole[at:at + 3200] for at in range(0, len(whole), 3200)]]):
+            listener.hear(step)
+            time.sleep(0.02)
+        time.sleep(0.05)
+        self.assertEqual(self.stops, ["reply", "reply"])
+        listener.release()
+        time.sleep(0.2)
+        self.assertEqual(self.stops, ["reply", "reply"])
+
+    def test_a_spoken_command_is_known_while_it_listens(self):
+        for said, expected in (("Cancel.", True), ("Stop.", True), ("Hello.", False)):
+            with self.subTest(said):
+                listener = self.listener(FakeEngine([(0.1, 0.5, said)]))
+                listener.press()
+                listener.hear(quiet(0.1) + tone(0.5) + quiet(0.8))
+                time.sleep(0.15)
+                seconds, is_command = listener.silence()
+                self.assertAlmostEqual(seconds, 0.95, delta=0.2)
+                self.assertEqual(is_command, expected)
+
+    def test_silence_grows_also_when_the_microphone_delivers_nothing(self):
+        listener = self.listener(FakeEngine([]))
+        listener.press()
+        time.sleep(0.2)
+        self.assertGreater(listener.silence()[0], 0.15)
+
+    def test_a_lone_word_that_was_a_stop_after_all(self):
+        class Unsure(FakeEngine):
+            hints = []
+
+            def recognize(self, pcm, hint, is_quick, seconds):
+                self.hints.append((hint, round(len(pcm) / 2 / sound.RATE, 1)))
+                return "Stop." if hint == words.SECOND_HINT else "Then."
+        engine = Unsure([])
+        self.hold(engine, quiet(0.6), tone(0.4), *[quiet(0.1)] * 9, pause=0.05)
+        self.assertEqual((self.stops, self.results), (["reply"], [words.Meaning(stop="reply")]))
+        seconds = [length for hint, length in engine.hints if hint == words.SECOND_HINT]
+        self.assertEqual(len(seconds), 1)
+        self.assertAlmostEqual(seconds[0], 0.8, delta=0.11)  # only the word, not the silence around it
+
+    def test_after_a_long_silence_it_does_not_look_at_the_first_scrap_of_a_word(self):
+        engine = FakeEngine([(2.0, 2.5, "Stop.")])
+        self.hold(engine, quiet(2.0), *[tone(0.1)] * 5, *[quiet(0.1)] * 9, pause=0.03)
+        self.assertEqual(self.stops, ["reply"])
+        self.assertGreater(engine.asked[0][1], 2.7)  # the first look already had the whole word
+
+    def test_a_pause_drops_a_look_from_the_middle_of_a_word(self):
+        class Looping(FakeEngine):
+            def recognize(self, pcm, hint, is_quick, seconds):
+                self.delay = 5 if len(self.asked) == 0 else 0  # it repeats itself on half a word
+                return super().recognize(pcm, hint, is_quick, seconds)
+        engine = Looping([(0, 1.1, "Open the map.")])
+        listener = self.listener(engine)
+        engine.audio = listener.press()
+        listener.hear(tone(0.9))
+        time.sleep(0.05)
+        listener.hear(tone(0.25))
+        listener.hear(quiet(0.3))
+        time.sleep(0.15)
+        self.assertEqual((engine.cancelled, self.live), (1, ["Open the map."]))
+
+    def test_longer_speech_gets_no_second_look(self):
+        class Unsure(FakeEngine):
+            def recognize(self, pcm, hint, is_quick, seconds):
+                return "Stop." if hint == words.SECOND_HINT else "Then"
+        self.assertEqual(self.hold(Unsure([]), tone(2)).text, "Then")
+
+    def test_the_start_of_another_sentence_is_not_a_stop(self):
+        engine = FakeEngine([(0.1, 0.5, "Stop"), (0.7, 1.2, "the server.")])
+        result = self.hold(engine, quiet(0.1), tone(0.5), quiet(0.2), tone(0.5), pause=0.15)
+        self.assertEqual((self.stops, result.text), ([], "Stop the server."))
+
+    def test_a_finished_look_during_a_pause_is_the_final_text(self):
+        engine = FakeEngine([(0.1, 0.9, "Open the map.")])
+        self.hold(engine, tone(1), quiet(0.4), quiet(0.1), pause=0.15)
+        self.assertEqual([ask for ask in engine.asked if ask[1] > 1.35], [engine.asked[-1]])
+        self.assertFalse(engine.asked[-1][2])
+
+    def test_letting_go_drops_a_look_that_can_not_be_final(self):
+        engine = FakeEngine([(0.1, 0.9, "Hello"), (1.0, 1.5, "you.")], delay=0.3)
+        result = self.hold(engine, tone(1), tone(0.6), pause=0.05)
+        self.assertEqual((result.text, engine.cancelled), ("Hello you.", 1))
+
+    def test_a_look_that_takes_too_long_is_dropped(self):
+        class Slow(FakeEngine):
+            def recognize(self, pcm, hint, is_quick, seconds):
+                if seconds < 10:
+                    raise TimeoutError
+                return super().recognize(pcm, hint, is_quick, seconds)
+        result = self.hold(Slow([(0, 1, "Hello.")]), tone(1.1), quiet(0.4), pause=0.05)
+        self.assertEqual((result.text, self.live), ("Hello.", []))
+
+    def test_quick_mode_is_not_used_on_very_little_sound(self):
+        engine = FakeEngine([])
+        self.hold(engine, *[tone(0.5)] * 10, pause=0.05)
+        self.assertTrue(any(quick for _, _, quick in engine.asked))
+        self.assertTrue(all(2 <= end - start <= 6 for start, end, quick in engine.asked if quick))
+
+    def test_a_failing_engine_is_reported_and_the_next_press_works(self):
+        class Broken(FakeEngine):
+            def recognize(self, *_):
+                raise OSError("gone")
+        result = self.hold(Broken([]), tone(1))
+        self.assertIsInstance(result, OSError)
+
+    def test_a_second_press_waits_for_the_first_text(self):
+        engine = FakeEngine([(0, 1, "One.")], delay=0.05)
+        listener = self.listener(engine)
+        for _ in range(3):
+            engine.audio = listener.press()
+            listener.hear(tone(1.1))
+            listener.release()
+        time.sleep(0.6)
+        self.assertEqual([result.text for result in self.results], ["One."] * 3)
+
+
+class BridgeTests(unittest.TestCase):
+    def test_colours(self):
+        seen = {name: bridge.describe(control)[0] for name, control in {
+            "his": {"state": "running"}, "agent": {"state": "running", "owner": "Unreal test"}, "stopped": {"state": "stopped"},
+            "taken": {"state": "user_took_over", "owner": "x"}, "asking": {"state": "checking_with_user"}, "off": None,
+            "unknown": {"state": "new"}}.items()}
+        self.assertEqual(seen, {"his": "green", "agent": "red", "stopped": "yellow", "taken": "yellow", "asking": "yellow",
+                                "off": "grey", "unknown": "grey"})
+        self.assertIn("not running", bridge.describe(None)[1])
+        self.assertIn("Did you mean to take over?", bridge.describe({"state": "checking_with_user"})[1])
+        self.assertIn("Unreal test", bridge.describe({"state": "running", "owner": "Unreal test"})[1])
+
+    def test_only_an_address_on_this_pc(self):
+        for bad in ("http://example.com:8110", "https://127.0.0.1:8110", "http://127.0.0.1@evil.test:1"):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                bridge.Bridge(bad)
+
+    def test_it_reads_the_state_and_sends_a_stop(self):
+        import http.server
+        calls = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def reply(self):
+                calls.append((self.command, self.path, self.headers.get("Origin")))
+                body = json.dumps({"state": "stopped"}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            do_GET = do_POST = reply
+
+            def log_message(self, *_):
+                pass
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        there = bridge.Bridge(f"http://127.0.0.1:{server.server_port}")
+        self.assertEqual(there.control(), {"state": "stopped"})
+        self.assertTrue(there.send("stop"))
+        self.assertEqual(calls, [("GET", "/control", None), ("POST", "/stop", None)])
+
+    def test_no_bridge(self):
+        there = bridge.Bridge("http://127.0.0.1:9")
+        self.assertIsNone(there.control())
+        self.assertFalse(there.send("stop"))
+
+
+class BarTests(unittest.TestCase):
+    def test_place_is_top_right_on_any_monitor_and_scale(self):
+        self.assertEqual(bar.place((0, 0, 1920, 1040), 1.0, 400, 100), (1508, 12))
+        self.assertEqual(bar.place((-2560, -300, 0, 1140), 2.0, 800, 200), (-824, -276))
+
+    def test_it_shrinks_when_idle_but_not_while_asking_or_listening(self):
+        view = bar.View(idle_seconds=10)
+        view.change(0, reply="Done.")
+        self.assertFalse(view.is_small(9))
+        self.assertTrue(view.is_small(11))
+        view.change(20, listening="tap")
+        self.assertFalse(view.is_small(99))
+        view.change(100, listening=None)
+        self.assertTrue(view.is_small(111))
+        view.change(120, control={"state": "checking_with_user"})
+        self.assertFalse(view.is_small(999))
+        view.change(1000, control=None)
+        self.assertTrue(view.is_small(1011))
+        view.change(1020, unsent="Open the map.")
+        self.assertFalse(view.is_small(9999))
+
+    def test_it_says_in_which_way_it_listens(self):
+        view = bar.View()
+        self.assertEqual(view.listening_line(), "")
+        lines = []
+        for listening, is_open in (("pressed", False), ("pressed", True), ("hold", True), ("tap", True)):
+            view.change(0, listening=listening, is_open=is_open)
+            lines.append(view.listening_line())
+        self.assertTrue(lines[0].startswith("Wait"))
+        self.assertTrue(all(line.startswith("Listening") for line in lines[1:]))
+        self.assertIn("Let go", lines[2])
+        self.assertIn("tap", lines[3])
+        view.change(0, listening=None, unsent="Open the map.")
+        self.assertIn("Not sent", view.listening_line())
+        self.assertEqual(view.said_line(), "Open the map.")
+
+    def test_the_same_state_again_does_not_wake_it(self):
+        view = bar.View(idle_seconds=10)
+        view.change(0, control={"state": "running"})
+        view.change(9, control={"state": "running", "look_needed": True})
+        self.assertTrue(view.is_small(11))
+        view.change(12, control=None)
+        self.assertFalse(view.is_small(13))
+
+    def test_his_long_text_keeps_its_newest_words(self):
+        view = bar.View()
+        view.change(0, said="start " + "word " * 200 + "end")
+        said = view.said_line()
+        self.assertTrue(said.startswith("…") and said.endswith("end") and len(said) <= bar.SAID_MOST)
+
+    def reply(self, text):
+        view = bar.View(read_key="Ctrl + Caps Lock")
+        view.change(0, reply=text)
+        return view.reply_line(), view.more_line()
+
+    def test_a_reply_shows_its_first_paragraph_whole_and_says_when_there_is_more(self):
+        first = "The test passed. " + "It ran for a long time and covered every map of the game. " * 6
+        self.assertEqual(self.reply(first.strip()), (first.strip(), ""))
+        shown, more = self.reply(first + "\nDetails follow.\n\n- one")
+        self.assertEqual(shown, first.strip())
+        self.assertIn("Ctrl + Caps Lock", more)
+
+    def test_markdown_is_not_shown(self):
+        self.assertEqual(self.reply("## Done: **two** files in `src`, [one](http://x)\n")[0], "Done: two files in src, one")
+
+    def test_a_reply_that_begins_with_a_diagram_shows_its_first_words(self):
+        shown, more = self.reply("```mermaid\nflowchart TD\n  A --> B\n```\n\nThis is the flow.")
+        self.assertEqual(shown, "This is the flow.")
+        self.assertNotEqual(more, "")
+        self.assertNotEqual(self.reply("---\n```\ncode\n```")[1], "")
+
+    def test_a_first_paragraph_that_would_fill_the_screen_has_a_limit(self):
+        shown, more = self.reply("word " * 1000)
+        self.assertTrue(len(shown) <= bar.REPLY_MOST and shown.endswith("…") and more)
+
+    def test_waiting_words_keep_the_bar_open_and_nobody_says_they_were_read(self):
+        view = bar.View(idle_seconds=10)
+        view.change(0, waiting=1)
+        self.assertFalse(view.is_small(300))
+        self.assertIn("Received", view.waiting_line())
+        self.assertIn("not yet with Claude", view.waiting_line())
+        view.change(301, waiting=2)
+        self.assertIn("2", view.waiting_line())
+        view.change(302, waiting=0)
+        self.assertEqual((view.waiting_line(), view.is_small(313)), ("", True))
+
+    def test_it_says_that_the_words_go_to_the_text_box(self):
+        view = bar.View()
+        for listening in ("pressed", "hold", "tap"):
+            view.change(0, listening=listening, is_open=True, to_box=True)
+            self.assertIn("text box", view.listening_line())
+
+
+class SettingsTests(unittest.TestCase):
+    def test_usual_values_and_wrong_ones(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "config.json"
+            self.assertEqual(settings.load(path).talk_key, "capslock")
+            path.write_text('{"talk_key": "f13", "idle_seconds": 5, "python": "x"}', encoding="utf-8")
+            loaded = settings.load(path)
+            self.assertEqual((loaded.talk_key, loaded.idle_seconds), ("f13", 5))
+            path.write_text('{"idle_seconds": "soon"}', encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "idle_seconds"):
+                settings.load(path)
+
+
+class EditorTests(unittest.TestCase):
+    def test_vs_code_gets_the_file_and_no_leftovers_of_the_extension(self):
+        import editor
+        command, environment = editor.command_for("C:/Apps/Code.exe", "C:/x/a.md", {
+            "PATH": "p", "ELECTRON_RUN_AS_NODE": "1", "VSCODE_PID": "7", "CLAUDE_CODE_SESSION_ID": "s", "NODE_OPTIONS": "x"})
+        self.assertEqual(command, ["C:/Apps/Code.exe", "--reuse-window", "C:/x/a.md"])
+        self.assertEqual(environment, {"PATH": "p"})
+
+
+class ProgramTests(unittest.TestCase):
+    """What a finished sentence leads to."""
+
+    def setUp(self):
+        self.sent, self.posts, self.fresh, self.now = [], [], {"state": "running"}, 0.0
+        test = self
+
+        class Bridge:
+            def control(self):
+                return test.fresh
+
+            def send(self, name):
+                test.posts.append(name)
+                return True
+        self.view = bar.View()
+        self.program = voice.Conversation(self.sent.append, Bridge(), self.view, settings.Settings(), clock=lambda: self.now)
+        self.program.told({"kind": "hello", "session_id": "s1"})
+
+    def finish(self, meaning, control=None, purpose="send"):
+        self.program.saw(control or {"state": "running"})
+        self.program.pressed()
+        self.program.ended(purpose)
+        self.program.finished(meaning)
+        self.program.wait()
+
+    def heard(self):
+        return [message["text"] for message in self.sent if message["kind"] == "heard"]
+
+    def told(self):
+        return [message["text"] for message in self.sent if message["kind"] == "unsent"]
+
+    def test_a_sentence_goes_to_the_session(self):
+        self.finish(words.Meaning("Hello."))
+        self.assertEqual(self.sent, [{"kind": "heard", "text": "Hello.", "session_id": "s1"}])
+        self.assertEqual((self.view.said, self.posts), ("Hello.", []))
+
+    def test_cancel_and_silence_send_nothing(self):
+        self.finish(words.Meaning(is_cancelled=True))
+        self.assertIn("Cancelled", self.view.said)
+        self.finish(words.Meaning())
+        self.assertEqual((self.sent, self.posts), ([], []))
+
+    # ---- not sent --------------------------------------------------------------------------
+    def test_what_silence_ended_waits_in_the_bar_and_a_tap_sends_it(self):
+        self.finish(words.Meaning("Open the map."), purpose="keep")
+        self.assertEqual((self.sent, self.view.unsent), ([], "Open the map."))
+        self.assertTrue(self.program.has_unsent())
+        self.program.send_unsent(to_box=False)
+        self.assertEqual((self.heard(), self.view.unsent, self.program.has_unsent()), (["Open the map."], "", False))
+
+    def test_a_hold_adds_to_it(self):
+        self.finish(words.Meaning("Open the map."), purpose="keep")
+        self.finish(words.Meaning("Then start."))
+        self.assertEqual((self.heard(), self.view.unsent), (["Open the map. Then start."], ""))
+
+    def test_cancel_drops_it_and_a_new_start_after_cancel_does_too(self):
+        for meaning, heard in ((words.interpret("Cancel."), []), (words.interpret("Cancel. Close it."), ["Close it."])):
+            with self.subTest(meaning):
+                self.sent.clear()
+                self.finish(words.Meaning("Open the map."), purpose="keep")
+                self.finish(meaning)
+                self.assertEqual((self.heard(), self.view.unsent, self.told()), (heard, "", []))
+
+    def test_a_stop_or_silence_leaves_it_waiting(self):
+        self.finish(words.Meaning("Open the map."), purpose="keep")
+        self.finish(words.interpret("Stop."))
+        self.finish(words.Meaning())
+        self.finish(OSError("gone"))
+        self.finish(words.Meaning(), purpose="drop")
+        self.assertEqual((self.heard(), self.view.unsent), ([], "Open the map."))
+
+    def test_a_tap_that_comes_before_the_text_still_sends_it(self):
+        self.program.pressed()
+        self.program.ended("keep")
+        self.assertTrue(self.program.has_unsent())
+        self.program.send_unsent(to_box=False)
+        self.program.finished(words.Meaning("Open the map."))
+        self.assertEqual((self.heard(), self.view.unsent), (["Open the map."], ""))
+
+    def test_after_some_minutes_it_goes_to_the_chat_as_a_notice(self):
+        self.finish(words.Meaning("Open the map."), purpose="keep")
+        self.now = 299
+        self.program.tick()
+        self.assertEqual(self.told(), [])
+        self.now = 301
+        self.program.tick()
+        self.assertEqual((self.told(), self.heard(), self.program.has_unsent()), (["Open the map."], [], False))
+
+    def test_it_does_not_expire_while_he_adds_to_it(self):
+        self.finish(words.Meaning("Open the map."), purpose="keep")
+        self.now = 299
+        self.program.pressed()
+        self.now = 400
+        self.program.tick()
+        self.assertEqual(self.told(), [])
+
+    def test_when_voice_ends_nothing_is_lost_silently(self):
+        self.finish(words.Meaning("Open the map."), purpose="keep")
+        self.program.pressed()
+        self.program.live("Then sta")
+        self.program.leave()
+        self.assertEqual(self.told(), ["Open the map. Then sta"])
+        self.program.leave()
+        self.assertEqual(len(self.told()), 1)
+
+    def test_what_a_stop_dropped_is_told(self):
+        self.finish(words.interpret("Open the map. Stop. Close it."))
+        self.assertEqual((self.told(), self.heard()), (["Open the map."], ["Close it."]))
+
+    # ---- stop ------------------------------------------------------------------------------
+    def stop(self, scope, fresh):
+        self.sent.clear()
+        self.posts.clear()
+        self.fresh = fresh
+        self.program.stopped(scope)
+        self.program.wait()
+        self.assertEqual(self.sent, [{"kind": "stop", "scope": scope, "session_id": "s1"}])
+        return self.posts
+
+    def test_a_plain_stop_goes_to_the_bridge_only_when_the_pc_is_reserved_or_nobody_knows(self):
+        self.assertEqual(self.stop("reply", {"state": "running"}), [])
+        self.assertEqual(self.stop("reply", {"state": "checking_with_user"}), [])
+        self.assertEqual(self.stop("reply", {"state": "running", "owner": "Unreal test"}), ["stop"])
+        self.assertEqual(self.stop("reply", None), ["stop"])
+        self.assertEqual(self.stop("reply", {}), ["stop"])
+        self.assertEqual(self.stop("reply", {"state": "new"}), ["stop"])
+
+    def test_stop_everything_always_goes_to_the_bridge(self):
+        self.assertEqual(self.stop("everything", {"state": "running"}), ["stop"])
+
+    # ---- the text box and reading ----------------------------------------------------------
+    def test_words_for_the_text_box_are_not_sent(self):
+        self.finish(words.Meaning("Hello."), purpose="edit")
+        self.assertEqual(self.sent, [{"kind": "draft", "text": "Hello.", "session_id": "s1"}])
+        self.assertFalse(self.program.has_unsent())
+
+    def test_a_text_box_that_takes_nothing_leaves_them_unsent(self):
+        self.finish(words.Meaning("Hello."), purpose="edit")
+        self.program.told({"kind": "undrafted", "text": "Hello.", "why": "The panel is closed."})
+        self.assertEqual((self.view.unsent, self.view.note), ("Hello.", "The panel is closed."))
+        self.program.send_unsent(to_box=True)
+        self.assertEqual([message["kind"] for message in self.sent], ["draft", "draft"])
+        self.assertEqual(self.view.unsent, "")
+
+    def test_words_that_wait_for_a_running_step_are_shown_until_they_are_in(self):
+        self.finish(words.Meaning("Use the map."))
+        self.program.told({"kind": "waiting", "count": 1})
+        self.assertEqual(self.view.waiting, 1)
+        self.program.pressed()                       # he goes on speaking
+        self.assertEqual(self.view.waiting, 1)
+        self.program.told({"kind": "waiting", "count": 0})
+        self.assertEqual(self.view.waiting_line(), "")
+
+    def test_a_yes_for_the_text_box_answers_nothing(self):
+        self.finish(words.Meaning("Yes."), {"state": "checking_with_user"}, purpose="edit")
+        self.assertEqual((self.posts, self.sent[0]["kind"]), ([], "draft"))
+
+    def test_stop_and_cancel_work_there_too(self):
+        self.finish(words.interpret("Hello. Cancel."), purpose="edit")
+        self.assertEqual(self.sent, [])
+
+    def test_reading_asks_the_mod_and_opens_what_it_names(self):
+        opened = []
+        self.program.open_file = opened.append
+        self.program.read()
+        self.assertEqual(self.sent, [{"kind": "open"}])
+        self.program.told({"kind": "show", "path": "C:/x/joro-talk-1.md"})
+        self.assertEqual(opened, ["C:/x/joro-talk-1.md"])
+
+    def test_an_editor_that_cannot_start_is_told(self):
+        def missing(path):
+            raise OSError("no editor")
+        self.program.open_file = missing
+        self.program.told({"kind": "show", "path": "x"})
+        self.assertIn("no editor", self.view.note)
+
+    def test_the_reply_is_stopped_without_waiting_for_the_bridge(self):
+        slow = threading.Event()
+        self.program._bridge = type("Slow", (), {"control": lambda _: slow.wait(5) and None, "send": lambda *_: self.posts.append("stop")})()
+        begin = time.perf_counter()
+        self.program.stopped("reply")
+        self.assertLess(time.perf_counter() - begin, 0.1)
+        self.assertEqual([message["kind"] for message in self.sent], ["stop"])
+        slow.set()
+        self.program.wait()
+        self.assertEqual(self.posts, ["stop"])
+
+    # ---- the takeover question -------------------------------------------------------------
+    def test_yes_and_no_answer_the_takeover_question_only_while_it_is_asked(self):
+        asking = {"state": "checking_with_user"}
+        self.finish(words.Meaning("Yes."), asking)
+        self.finish(words.Meaning("No."), asking)
+        self.assertEqual((self.posts, self.sent), (["takeover", "resume"], []))
+        self.finish(words.Meaning("Yes."))
+        self.assertEqual(self.sent[-1]["text"], "Yes.")
+
+    def test_an_answer_that_comes_too_late_changes_nothing(self):
+        self.program.saw({"state": "checking_with_user"})
+        self.program.pressed()
+        self.program.saw({"state": "stopped"})
+        self.program.ended("send")
+        self.program.finished(words.Meaning("No."))
+        self.program.wait()
+        self.assertEqual((self.posts, self.sent), ([], []))
+        self.assertIn("no longer", self.view.said)
+
+    # ---- the bar ---------------------------------------------------------------------------
+    def test_the_bar_says_listening_only_when_the_microphone_delivers(self):
+        self.program.pressed()
+        self.assertEqual((self.view.listening, self.view.is_open), ("pressed", False))
+        self.program.opened()
+        self.assertTrue(self.view.is_open)
+        self.program.ended("send")
+        self.program.opened()  # the last sound may arrive late
+        self.assertEqual((self.view.listening, self.view.is_open), (None, False))
+
+    def test_a_problem_is_shown_and_told(self):
+        self.finish(OSError("the engine ended"))
+        self.assertEqual(self.sent[0]["kind"], "problem")
+        self.assertIn("the engine ended", self.view.said)
+
+    def test_replies_show_in_the_bar(self):
+        self.program.told({"kind": "reply", "text": "Done.", "from": "Orchestrator"})
+        self.assertEqual(self.view.reply_line(), "Done.")
+        self.program.told({"kind": "warning", "text": "Low disk."})
+        self.assertEqual(self.view.note, "Low disk.")
+
+
+if __name__ == "__main__":
+    unittest.main()

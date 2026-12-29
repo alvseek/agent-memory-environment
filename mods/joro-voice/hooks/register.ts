@@ -1,0 +1,429 @@
+import type { EngineInterface, Register } from 'claude-code'
+import { fromRows, his, joined, MOST, onPage, page, withDelivered, type Exchange, type Part } from './reading'
+import { fitted, FROM_PERSON, leftRunning, line, linesOf, NOTE, refusal, spoken, whyBack, whyNot, wishOf, type FromSpeech, type ToSpeech } from './talk'
+
+// joro-voice connects one Claude Code conversation to the speech program, which
+// it starts as its own child process. Nothing listens for other programs.
+//
+// Nothing starts by itself: only `/talk`, typed by the person, starts the speech
+// program. So the idle second process of the VS Code extension, a headless run or
+// a subagent never opens a microphone.
+
+type Engine = EngineInterface
+type Child = Awaited<ReturnType<Engine['process']['open']>>['token']
+type Voice = { child: Child; session: string; isReady: boolean; isLeaving: boolean }
+
+/**
+ * The conversation for reading, in memory from its first message in this
+ * process on, because a trim takes older ones out of the client's reach. `path`
+ * is set while voice is on and he has asked for the page; nothing is written before.
+ */
+type Reading = { session: string; exchanges: Exchange[]; path?: string }
+
+const PREFIX = 'joro-talk-'
+const KEEP_DAYS = 14
+const STOPPED = 'Stopped by the user.'
+/** Lets the answer of a stopped tool settle before its turn ends; proven with this value. */
+const SETTLE_MS = 100
+/** Words that are not in the conversation after this time are shown as waiting. */
+const WAITING_MS = 400
+
+let voice: Voice | undefined
+let reading: Reading | undefined
+let gathering: Promise<unknown> | undefined
+/**
+ * The client puts the rows that a trim or a compaction kept into the
+ * conversation again, through the doors they first came in by, most often with
+ * new ids: first the boundary, then these, before anything new. No model request
+ * runs meanwhile, and a real reply comes only from one. So until the next
+ * request begins, a "response" is an old one.
+ */
+let isKeptAgain = false
+let turn: string | undefined
+/** The running turn was not begun by the person, and has said nothing yet. */
+let isUnasked = false
+/** His words are in the running turn, and Claude has written and called nothing since. */
+let isUnanswered = false
+/** Words that the client has taken and that are not in the conversation yet. */
+const waiting = new Set<Part>()
+/** One for each tool call of the main conversation that runs now: ends it. */
+const running = new Set<() => void>()
+/** Shells and monitors that went to the background. */
+const background = new Set<string>()
+/** What the speech program said is done in order, so that a stop comes before the words after it. */
+let work: Promise<unknown> = Promise.resolve()
+let writing: Promise<unknown> = Promise.resolve()
+
+const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
+const debug = ($: Engine, text: string) => $.ui.log(`joro-voice: ${text}`, { to: 'debug' })
+
+async function tell($: Engine, message: ToSpeech) {
+  const { child } = voice ?? {}
+  if (child === undefined) return
+  await $.process.send({ token: child, text: line(message) }).catch(error => debug($, errorText(error)))
+}
+
+/** Stops the reply and the tool that runs now; with `everything` also what runs in the background. */
+async function stop($: Engine, scope: 'reply' | 'everything') {
+  if (running.size > 0) {
+    for (const end of running) end()
+    running.clear()
+    await $.clock.sleep(SETTLE_MS)
+  }
+  if (turn !== undefined) {
+    const turnId = turn
+    turn = undefined
+    await $.turn.abort({ turnId }).catch(error => debug($, errorText(error))) // it may have ended by itself
+  }
+  if (scope === 'reply') return
+  const agents = (await $.agent.list()).filter(agent => ['pending', 'running', 'paused'].includes(agent.taskStatus)).map(agent => agent.id)
+  const ids = [...agents, ...background]
+  background.clear()
+  const failed: string[] = []
+  await Promise.all(ids.map(id => $.tool.call({ tool: 'TaskStop', task_id: id }).catch(error => failed.push(errorText(error)))))
+  for (const why of failed) debug($, why) // most often it had ended already
+  if (failed.some(why => why.includes('no tool named'))) {
+    await tell($, { kind: 'warning', text: 'Background work goes on: this session has no tool to stop it.' })
+  }
+}
+
+// ---- the page to read --------------------------------------------------------------
+
+/** Beside the mod: in the person's own profile, which other accounts of this PC cannot read. */
+const folderOf = ($: Engine) => `${$.plugin.root.replace(/\\/g, '/').replace(/\/[^/]*$/, '')}/reading`
+
+/** Notes what was said. A new exchange begins with the person, or with a turn that nobody asked for. */
+async function note($: Engine, part: Part, isNew: boolean) {
+  await gather($)
+  if (!reading) return
+  const { exchanges } = reading
+  if (isNew || exchanges.length === 0) exchanges.push({ number: (exchanges.at(-1)?.number ?? 0) + 1, at: await $.clock.now(), parts: [] })
+  exchanges.at(-1)!.parts.push(part)
+  exchanges.splice(0, exchanges.length - MOST - 1) // one more than is shown, so that the page knows of older ones
+  await refresh($)
+}
+
+const refresh = async ($: Engine) => {
+  if (reading?.path !== undefined) await write($, reading.path, false)
+}
+
+/** Sees to it that `reading` is this conversation's. Must have ended before a new message goes in, or that is noted twice. */
+async function gather($: Engine) {
+  const session = await $.session.id() // /clear goes on under another id
+  if (reading?.session === session) return
+  gathering ??= readBack($, session)
+    .then(exchanges => { reading = { session, exchanges } })
+    .finally(() => { gathering = undefined })
+  await gathering
+}
+
+/**
+ * What was said before. Read by id, the rows begin at the last compaction and
+ * come once each; other reads hold the kept rows a second time. What is older
+ * stands on the page, if he ever asked for one. Messages that came in the middle
+ * of a turn are only in the API form.
+ */
+async function readBack($: Engine, session: string): Promise<Exchange[]> {
+  const rows = await $.session.messages({ id: session }).catch(() => [])
+  const api = await $.session.messages({ as: 'api', last: 2000 }).catch(() => [])
+  const path = pageOf($, session)
+  const text = (await $.fs.exists(path).catch(() => false)) ? await $.fs.read(path).catch(() => '') : ''
+  const plain = Array.isArray(rows) ? rows : []
+  let now: Exchange[]
+  try {
+    now = fromRows(withDelivered(plain, Array.isArray(api) ? api : []))
+  } catch (error) {
+    debug($, errorText(error))
+    now = fromRows(plain)
+  }
+  return joined(onPage(String(text)), now)
+}
+
+/** He asked for this conversation's page before voice or the client started anew, and may still have it open. */
+async function goOn($: Engine, session: string) {
+  const path = pageOf($, session)
+  if (!reading || !(await $.fs.exists(path).catch(() => false))) return
+  reading.path = path
+  await refresh($)
+}
+
+/** One write at a time. A file that the person deleted stays deleted until he asks again. */
+function write($: Engine, path: string, isAsked: boolean): Promise<void> {
+  const done = writing.then(async () => {
+    if (!reading || (!isAsked && !(await $.fs.exists(path)))) return
+    const project = (await $.session.cwd()).split(/[\\/]/).filter(each => each !== '').at(-1)
+    await $.fs.write(path, page(project ?? 'Conversation', reading.exchanges))
+  })
+  writing = done.catch(error => debug($, errorText(error)))
+  return done
+}
+
+const pageOf = ($: Engine, session: string) => `${folderOf($)}/${PREFIX}${session.slice(0, 8)}.md`
+
+async function open($: Engine) {
+  if (!reading) return
+  reading.path = pageOf($, await $.session.id())
+  await write($, reading.path, true)
+  await tell($, { kind: 'show', path: reading.path })
+}
+
+async function removeOld($: Engine) {
+  const folder = folderOf($)
+  if (!(await $.fs.exists(folder).catch(() => false))) return
+  const oldest = (await $.clock.now()) - KEEP_DAYS * 86_400_000
+  for (const { name } of await $.fs.list(folder)) {
+    if (!name.startsWith(PREFIX) || !name.endsWith('.md')) continue
+    const { mtimeMs } = await $.fs.stat(`${folder}/${name}`)
+    if (mtimeMs < oldest) await $.fs.remove(`${folder}/${name}`)
+  }
+}
+
+// ---- what he says -------------------------------------------------------------------
+
+/** Into the text box, where he can change them. What he typed there stays. */
+async function draft($: Engine, text: string) {
+  let why = whyNot(undefined)
+  try {
+    const box = await $.prompt.read()
+    const { isFilled, refusal } = await $.prompt.fill({ text: fitted(text, box.text, box.cursor), mode: 'insert' })
+    if (isFilled) return await tell($, { kind: 'status', text: 'In the text box, not sent.' })
+    why = whyNot(refusal)
+  } catch (error) {
+    debug($, errorText(error))
+  }
+  await tell($, { kind: 'undrafted', text, why })
+}
+
+const showWaiting = ($: Engine) => tell($, { kind: 'waiting', count: waiting.size })
+
+/**
+ * Hands the words to the conversation. In a running turn they join it when the
+ * running step ends, which can take minutes. The client answers this call at the
+ * moment they are in, and rejects it when it drops them; that is all that is
+ * known, and nothing more is claimed.
+ */
+async function say($: Engine, text: string) {
+  await gather($)
+  const part: Part = { who: 'you', text, isSpoken: true }
+  let isSettled = false
+  $.clock.after(WAITING_MS, () => {
+    if (isSettled) return
+    waiting.add(part)
+    part.state = 'waiting'
+    void showWaiting($)
+    void refresh($)
+  })
+  void note($, part, true)
+  try {
+    const sent = await $.prompt.submit({ text: spoken(text), asUser: true, ...(turn !== undefined && { wait: false }) })
+    if (sent.drop !== undefined) throw new Error(sent.drop)
+    delete part.state
+    isUnanswered = true
+  } catch (error) {
+    part.state = 'unsent'
+    await tell($, { kind: 'undrafted', text, why: whyBack(errorText(error)) })
+  }
+  isSettled = true
+  if (waiting.delete(part)) await showWaiting($)
+  await refresh($)
+}
+
+async function act($: Engine, message: FromSpeech) {
+  switch (message.kind) {
+    case 'ready':
+      if (voice) voice.isReady = true
+      return
+    case 'heard':
+      void say($, message.text) // not awaited: it may resolve only when the turn does
+      return
+    case 'draft':
+      return draft($, message.text)
+    case 'open':
+      return open($).catch(error => tell($, { kind: 'warning', text: `The page could not be written: ${errorText(error)}` }))
+    case 'stop':
+      return stop($, message.scope)
+    case 'unsent':
+      $.ui.log(`You said this, and it was not sent: ${message.text}`)
+      return
+    case 'problem':
+      $.ui.log(`Voice: ${message.text}`)
+      return
+    case 'moved':
+      if (voice) voice.isLeaving = true
+      $.ui.log('Voice moved to another conversation.')
+  }
+}
+
+/** The page stops following; what is said goes on being noted, in memory only. */
+function leave() {
+  voice = undefined
+  if (reading) delete reading.path
+}
+
+/** Reads what the speech program says until it ends. */
+async function listen($: Engine, mine: Voice) {
+  let rest = ''
+  try {
+    for (;;) {
+      const piece = await $.process.read({ token: mine.child })
+      if ('exit' in piece) break
+      if (!('text' in piece)) continue
+      if (piece.stream === 'stderr') {
+        debug($, piece.text)
+        continue
+      }
+      const read = linesOf(rest + piece.text)
+      rest = read.rest
+      for (const message of read.messages) work = work.then(() => act($, message)).catch(error => debug($, errorText(error)))
+    }
+  } catch (error) {
+    debug($, errorText(error))
+  }
+  await work
+  if (!mine.isLeaving) $.ui.log('Voice ended. The talk key works as usual again. Type /talk to switch voice on.')
+  if (voice === mine) leave()
+}
+
+type Config = { python?: unknown; allow_unattended?: unknown }
+
+async function switchOn($: Engine, origin: string): Promise<{ text: string; context?: string[] }> {
+  if (voice) return { text: 'Voice is on already.' }
+  const root = $.plugin.root
+  const config: Config = JSON.parse(await $.fs.read(`${root}/config.json`).catch(() => '{}'))
+  const attended = (await $.process.hookEnv()).CLAUDE_CODE_SESSION_ATTENDED
+  const no = refusal(origin, attended, config.allow_unattended === true)
+  if (no) return { text: no }
+  if (typeof config.python !== 'string') return { text: 'Voice is not installed completely. Run setup-scripts/install_joro_voice.py again.' }
+  const session = await $.session.id()
+  const { token } = await $.process.open({ argv: [config.python, '-s', '-E', `${root}/speech/voice.py`, `${root}/config.json`], cwd: root })
+  const mine: Voice = { child: token, session, isReady: false, isLeaving: false }
+  voice = mine
+  await gather($)
+  await tell($, { kind: 'hello', session_id: session })
+  void goOn($, session).then(() => removeOld($)).catch(error => debug($, errorText(error)))
+  $.clock.after(0, () => { void listen($, mine) }) // a timer, because this command must not wait for it
+  return {
+    text: 'Voice is on. The talk key is Caps Lock unless you changed it. Hold it, speak, and let go to send. ' +
+      'Or tap it, speak, and tap again to send. With Shift the words go into the text box instead; Ctrl with the key opens the conversation for reading. Say "cancel" to send nothing, "stop" to end the reply, "stop everything" to end background work too.',
+    context: [NOTE],
+  }
+}
+
+async function switchOff($: Engine): Promise<string> {
+  if (!voice) return 'Voice is off already.'
+  const { child } = voice
+  voice.isLeaving = true
+  leave()
+  await $.process.end({ token: child }) // it ends by itself when its input is closed
+  $.clock.after(5000, () => { void $.process.close({ token: child }).catch(() => {}) })
+  return 'Voice is off.'
+}
+
+export const register: Register = on => {
+  on('session.start', async ($, e, next) => {
+    await $.command.register({
+      name: 'talk',
+      description: 'Switch voice on or off for this conversation',
+      argumentHint: '[on|off|status]',
+      immediate: true,
+    })
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  on('command.run', { command: 'talk' }, async ($, e) => {
+    switch (wishOf(e.args, voice !== undefined)) {
+      case 'on':
+        return switchOn($, e.origin.kind)
+      case 'off':
+        return { text: await switchOff($) }
+      case 'status':
+        return { text: !voice ? 'Voice is off.' : voice.isReady ? 'Voice is on.' : 'Voice is on; the speech engine is still loading.' }
+      default:
+        return { text: 'Use /talk, /talk on, /talk off or /talk status.' }
+    }
+  }).catch((_, __, next) => ({ text: `Voice could not be switched: ${errorText(next.error)}` }))
+
+  on('turn.start', async ($, e, next) => {
+    if (e.agentId === undefined) {
+      turn = e.turnId
+      isUnasked = his(e.text) === undefined
+      isKeptAgain = false
+      await gather($)
+      const id = await $.session.id()
+      if (voice && id !== voice.session) {
+        voice.session = id
+        await tell($, { kind: 'hello', session_id: id })
+      }
+    }
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  on('turn.complete', async ($, e, next) => {
+    if (e.agentId === undefined) {
+      if (turn === e.turnId) turn = undefined
+      running.clear()
+      if (e.reason === 'aborted' && isUnanswered) {
+        void tell($, { kind: 'status', text: 'Claude was stopped before it answered your last words. It has them, and sees them with your next message.' })
+      }
+      isUnanswered = false
+      if (voice && e.reason === 'error') void tell($, { kind: 'warning', text: 'The reply ended with an error.' })
+    }
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  // What the person types. A spoken sentence is noted when it is sent.
+  on('prompt.submit', async ($, e, next) => {
+    // For a message that comes in the middle of a turn, the client raises this when it goes in, not when it was typed.
+    const part = FROM_PERSON.has(e.origin.kind) ? his(e.text) : undefined
+    if (part) {
+      isUnanswered = true
+      await note($, part, true)
+    }
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  on('turn.step', async function* ($, e, next) {
+    if (e.agentId === undefined) isKeptAgain = false
+    return yield* next(e)
+  })
+
+  on('session.append', { door: 'compaction' }, async ($, e, next) => {
+    if (e.agentId === undefined && e.message.name === 'compact_boundary') isKeptAgain = true
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  // What the agent says, also between its tool calls.
+  on('session.append', { door: 'response' }, async ($, e, next) => {
+    if (e.agentId === undefined && !isKeptAgain) {
+      isUnanswered = false
+      const text = e.message.content.map(block => (block.type === 'text' ? block.text : '')).join('\n').trim()
+      if (text) {
+        void tell($, { kind: 'reply', text })
+        void note($, { who: 'claude', text }, isUnasked)
+        isUnasked = false
+      }
+    }
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  // A plain abort leaves a running command alive, and its end wakes the agent later.
+  // So each call races against the stop, and an answer given here ends the run.
+  on('tool.run', async ($, e, next) => {
+    if (e.agentId !== undefined) return next(e)
+    let end = () => {}
+    const stopped = new Promise<{ deny: string }>(resolve => { end = () => resolve({ deny: STOPPED }) })
+    running.add(end)
+    try {
+      const ran = await Promise.race([next(e), stopped])
+      if ('result' in ran) for (const id of leftRunning(ran.result)) background.add(id)
+      return ran
+    } finally {
+      running.delete(end)
+    }
+  }).catch(($, e, next) => next(e))
+
+  on('session.end', async ($, e, next) => {
+    if (voice) await switchOff($)
+    return next(e)
+  }).catch(($, e, next) => next(e))
+}
