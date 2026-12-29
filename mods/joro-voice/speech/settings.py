@@ -19,6 +19,7 @@ class Settings:
     editor: str = ""                 # VS Code's program; empty: what Windows opens .md files with
     monitor: str = "primary"         # or "front": the one with the window he works in
     idle_seconds: float = 12         # until the bar shrinks to a dot
+    reply_seconds: float = 60        # that a new reply keeps the bar open, unless he speaks
     tap_seconds: float = 0.35        # a shorter press is a tap, a longer one a hold
     silence_seconds: float = 10      # without a voice, until a listening after a tap ends
     unsent_seconds: float = 300      # that words wait in the bar, until they go to the chat as a notice

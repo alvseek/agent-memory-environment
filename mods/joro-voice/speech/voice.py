@@ -329,7 +329,7 @@ class Program:
         refused = taken.get()
         if refused:
             raise refused
-        view = bar.View(self._options.idle_seconds, f"Ctrl + {talk_key.spoken_name(self._options.talk_key)}")
+        view = bar.View(self._options.idle_seconds, f"Ctrl + {talk_key.spoken_name(self._options.talk_key)}", self._options.reply_seconds)
         those = workers.Workers()
         self._conversation = Conversation(self.send, there, view, self._options, stop_workers=those.stop_all)
         self._gesture = gesture.Gesture(self, self._options, self._conversation.has_unsent, self._conversation.send_unsent)

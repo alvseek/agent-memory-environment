@@ -90,7 +90,7 @@ A new exchange does not move what you are reading further down; at the top you s
 
 A blue edge means that it listens, and the line beside it says until when: "while you hold" or "until you tap again". A yellow edge means that words are not sent.
 
-It shrinks to the dot when nothing changed for 12 seconds and nothing waits for you. It never takes the focus, clicks go through it, and it is not in screen pictures. An app that owns the screen exclusively, as some games do, covers it; use borderless window mode there.
+It shrinks to the dot when nothing changed for 12 seconds and nothing waits for you. A new reply keeps it open for a minute, so that you can read to the end; what else the bar shows then stays with it. When you begin to speak, that minute is over and the 12 seconds count again. It never takes the focus, clicks go through it, and it is not in screen pictures. An app that owns the screen exclusively, as some games do, covers it; use borderless window mode there.
 
 After the Bridge was halted it refuses input until the agent resumes it on your word, so the dot stays yellow until then.
 
@@ -132,7 +132,8 @@ Every name is given to the engine as a hint. What stands after the colon is repl
 | `bridge_url` | `http://127.0.0.1:8110` | Only an address on this PC |
 | `editor` | VS Code, if found | The program that opens the page. Empty: the one Windows uses for `.md` files |
 | `monitor` | `primary` | `front`: the monitor with the window you work in |
-| `idle_seconds` | 12 | Until the bar shrinks |
+| `idle_seconds` | 12 | Without a change, until the bar shrinks |
+| `reply_seconds` | 60 | That a new reply keeps the bar open, unless you speak |
 | `longest_seconds` | 180 | A key held longer is taken to be stuck: the words are kept, not sent |
 | `longest_tap_seconds` | 1800 | The same limit after a tap |
 | `python` | the one that installed it | Runs the speech program |

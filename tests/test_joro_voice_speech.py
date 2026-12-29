@@ -881,7 +881,7 @@ class BarTests(unittest.TestCase):
 
     def test_it_shrinks_when_idle_but_not_while_asking_or_listening(self):
         view = bar.View(idle_seconds=10)
-        view.change(0, reply="Done.")
+        view.change(0, said="Go on.")
         self.assertFalse(view.is_small(9))
         self.assertTrue(view.is_small(11))
         view.change(20, listening="tap")
@@ -894,6 +894,37 @@ class BarTests(unittest.TestCase):
         self.assertTrue(view.is_small(1011))
         view.change(1020, unsent="Open the map.")
         self.assertFalse(view.is_small(9999))
+
+    def test_a_reply_stays_long_enough_to_read(self):
+        view = bar.View(idle_seconds=12, reply_seconds=60)
+        view.change(0, reply="One.")
+        self.assertEqual((view.is_small(59), view.is_small(60)), (False, True))
+        view.change(100, reply="Two.")
+        view.change(130, reply="Three.")  # a new one takes its place, and has its own time
+        self.assertEqual((view.is_small(189), view.is_small(190)), (False, True))
+        view.change(200, reply="Three.")
+        self.assertTrue(view.is_small(200))
+
+    def test_other_texts_do_not_stay_longer(self):
+        for name in ("said", "note"):
+            view = bar.View(idle_seconds=12, reply_seconds=60)
+            view.change(0, **{name: "Stopped."})
+            self.assertEqual((view.is_small(12), view.is_small(13)), (False, True))
+        view.change(20, reply="Done.")
+        view.change(75, note="Late.")  # it has its 12 seconds, also when the reply's time ends before
+        self.assertEqual((view.is_small(86), view.is_small(88)), (False, True))
+
+    def test_the_time_to_read_ends_when_he_speaks(self):
+        view = bar.View(idle_seconds=12, reply_seconds=60)
+        view.change(0, reply="Done.")
+        view.change(5, listening="pressed", said="", note="")
+        view.change(6, listening="hold")
+        view.change(8, listening=None)
+        self.assertEqual((view.is_small(19), view.is_small(21)), (False, True))
+        view.change(30, listening="tap")
+        view.change(31, reply="It came while he spoke.")
+        view.change(32, listening=None)
+        self.assertEqual((view.is_small(90), view.is_small(92)), (False, True))
 
     def test_it_says_in_which_way_it_listens(self):
         view = bar.View()
@@ -972,9 +1003,9 @@ class SettingsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "config.json"
             self.assertEqual(settings.load(path).talk_key, "capslock")
-            path.write_text('{"talk_key": "f13", "idle_seconds": 5, "python": "x"}', encoding="utf-8")
+            path.write_text('{"talk_key": "f13", "idle_seconds": 5, "reply_seconds": 90, "python": "x"}', encoding="utf-8")
             loaded = settings.load(path)
-            self.assertEqual((loaded.talk_key, loaded.idle_seconds), ("f13", 5))
+            self.assertEqual((loaded.talk_key, loaded.idle_seconds, loaded.reply_seconds), ("f13", 5, 90))
             path.write_text('{"idle_seconds": "soon"}', encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "idle_seconds"):
                 settings.load(path)

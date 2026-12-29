@@ -52,7 +52,7 @@ PREVIEW = '"workbench.editorAssociations": { "joro-talk-*.md": "vscode.markdown.
 
 def usual_settings(python):
     return {"python": windowless(python), "editor": vs_code(), "talk_key": "capslock", "bridge_url": "http://127.0.0.1:8110", "monitor": "primary",
-            "idle_seconds": 12, "tap_seconds": 0.35, "silence_seconds": 10}
+            "idle_seconds": 12, "reply_seconds": 60, "tap_seconds": 0.35, "silence_seconds": 10}
 
 
 class Installer(ContextInstaller):
@@ -90,7 +90,9 @@ class Installer(ContextInstaller):
             replace(self.words, (SOURCE / "words.txt").read_bytes())
             written["words.txt"] = digest(self.words.read_bytes())
         for name, data in files.items():
-            replace(self.mod / name, data)
+            # What is the same is not written again: a conversation may be using it.
+            if not (self.mod / name).exists() or (self.mod / name).read_bytes() != data:
+                replace(self.mod / name, data)
         for name in set(previous.get("files", {})) - set(files):  # a file that this version no longer has
             self._remove(self.mod / name, previous["files"][name])
         replace(self.manifest, as_json({"files": {name: digest(data) for name, data in files.items()}, "written": written}))

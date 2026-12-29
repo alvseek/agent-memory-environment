@@ -32,9 +32,10 @@ def plain(text):
 class View:
     """What the bar shows. Knows nothing of windows."""
 
-    def __init__(self, idle_seconds=12, read_key=""):
-        self._idle, self._read_key = idle_seconds, read_key
+    def __init__(self, idle_seconds=12, read_key="", reply_seconds=60):
+        self._idle, self._read_key, self._reply_seconds = idle_seconds, read_key, reply_seconds
         self._changed = 0.0
+        self._reply_until = 0.0  # he may still be reading it
         self.control, self.said, self.reply, self.note = None, "", "", ""
         self.question = ""       # a worker waits for his answer
         self.listening = None    # "pressed", "hold" or "tap": see gesture.py
@@ -44,18 +45,23 @@ class View:
         self.waiting = 0         # sentences that are sent and not in the conversation yet
 
     def change(self, now, **values):
-        before = self._shown()
+        before, reply, was_listening = self._shown(), self.reply, self.listening
         for name, value in values.items():
             setattr(self, name, value)
         if self._shown() != before:
             self._changed = now
+        if self.reply != reply:
+            self._reply_until = now + self._reply_seconds
+        if self.listening and not was_listening:
+            self._reply_until = 0.0  # he goes on, so he has read it
 
     def _shown(self):
         return bridge.describe(self.control), self.said, self.reply, self.note, self.question, self.listening, self.is_open, self.to_box, self.unsent, self.waiting
 
     def is_small(self, now):
         is_asking = bool(self.control) and self.control.get("state") == "checking_with_user"
-        return not self.listening and not self.unsent and not self.waiting and not self.question and not is_asking and now - self._changed > self._idle
+        return not self.listening and not self.unsent and not self.waiting and not self.question and not is_asking \
+            and now - self._changed > self._idle and now >= self._reply_until
 
     def listening_line(self):
         """In plain words, because the key's own light stays off."""

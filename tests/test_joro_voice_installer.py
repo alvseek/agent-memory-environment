@@ -58,7 +58,8 @@ class InstallerTests(unittest.TestCase):
         self.tool.install()
         loaded = settings.load(self.tool.config)
         usual = settings.Settings()
-        self.assertEqual((loaded.talk_key, loaded.bridge_url, loaded.idle_seconds), (usual.talk_key, usual.bridge_url, usual.idle_seconds))
+        self.assertEqual((loaded.talk_key, loaded.bridge_url, loaded.idle_seconds, loaded.reply_seconds),
+                         (usual.talk_key, usual.bridge_url, usual.idle_seconds, usual.reply_seconds))
         self.assertTrue(Path(json.loads(self.tool.config.read_text(encoding="utf-8"))["python"]).exists())
 
     def test_a_repeat_keeps_what_the_person_wrote(self):
@@ -73,6 +74,18 @@ class InstallerTests(unittest.TestCase):
         report = self.tool.uninstall()
         self.assertEqual(sorted(report["changed_files_kept"]), sorted([str(self.tool.config), str(self.tool.words)]))
         self.assertEqual(self.tool.words.read_text(encoding="utf-8"), "Asgard: as guard\n")
+
+    def test_an_update_writes_only_what_changed(self):
+        self.tool.install()
+        same, old = self.tool.mod / "hooks/register.ts", self.tool.mod / "speech/bar.py"
+        os.utime(same, (1, 1))
+        old.write_bytes(b"# an older version")
+        manifest = json.loads(self.tool.manifest.read_text(encoding="utf-8"))
+        manifest["files"]["speech/bar.py"] = installer.digest(b"# an older version")
+        self.tool.manifest.write_text(json.dumps(manifest), encoding="utf-8")
+        self.tool.install()
+        self.assertEqual(same.stat().st_mtime, 1)
+        self.assertEqual(old.read_bytes(), (installer.SOURCE / "speech/bar.py").read_bytes())
 
     def test_a_python_that_is_gone_is_replaced(self):
         self.tool.install()
