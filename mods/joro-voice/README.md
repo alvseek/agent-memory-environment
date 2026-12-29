@@ -15,11 +15,13 @@ Type `/talk` in the conversation that should hear you. `/talk` again, or `/talk 
 | The same with Shift | The words go into Claude's text box, where you can change them, and are not sent. |
 | Ctrl + Caps Lock | Opens the conversation for reading. |
 | Say "cancel" | What you said before it is dropped. |
-| Say "stop" | The running command and the reply end. Background work goes on. The Bridge halts too if an agent has reserved the PC, or if that is not known. |
-| Say "stop everything" | The same, and the background commands and agents of this conversation end too. The Bridge always halts. |
+| Say "stop" | The running command and the reply end. Background work and Einherjar's workers go on. The Bridge halts too if an agent has reserved the PC, or if that is not known. |
+| Say "stop everything" | The same, and the background commands and agents of this conversation end too. The Bridge always halts, and every worker of Einherjar's on this PC is interrupted; they stay open. |
 | Say "yes" or "no" while the bar asks "Did you mean to take over?" | Answers the Bridge: you take over, or the agent goes on. It is not sent to the conversation. |
 
 Your words appear in the bar while you speak.
+
+**A worker's question.** When the agent brings you a question of one of Einherjar's workers, the bar shows it in pink until it is answered. Answer in the conversation, by voice or typed; the agent passes it on.
 
 ### Speaking while Claude works
 

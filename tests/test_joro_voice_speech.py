@@ -22,6 +22,7 @@ import sound  # noqa: E402
 import talk_key  # noqa: E402
 import voice  # noqa: E402
 import words  # noqa: E402
+import workers  # noqa: E402
 
 DOWN, UP = 0x0100, 0x0101
 CAPS_LOCK = 0x14
@@ -779,6 +780,52 @@ class ListenerTests(unittest.TestCase):
         self.assertEqual([result.text for result in self.results], ["One."] * 3)
 
 
+class WorkersTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        (self.folder / "open").mkdir()
+
+    def write(self, name, **worker):
+        usual = {"state": "asking", "with_user": True, "task": "login fix", "folder": "C:/x/invintiry", "question": {"text": "Bash:  git push"}}
+        (self.folder / "open" / f"{name}.json").write_text(json.dumps({**usual, **worker}), encoding="utf-8")
+
+    def test_only_a_question_that_was_brought_to_the_user(self):
+        there = workers.Workers(self.folder)
+        self.assertEqual(there.question(), "")
+        self.write("a", with_user=False)
+        self.write("b", state="working")
+        (self.folder / "open" / "c.json").write_text('{"state": "ask', encoding="utf-8")
+        self.assertEqual(there.question(), "")
+        self.write("d")
+        self.assertEqual(there.question(), "login fix asks: Bash: git push")
+        self.write("d", task="", question={"text": "x" * 500})
+        self.assertTrue(there.question().startswith("invintiry asks: "))
+        self.assertEqual(len(there.question()), workers.MOST)
+        self.assertEqual(workers.Workers(self.folder / "missing").question(), "")
+
+    def test_stopping(self):
+        self.assertTrue(workers.Workers(self.folder, "no-such-program").stop_all())  # nothing is open
+        self.write("a")
+        self.assertFalse(workers.Workers(self.folder, "no-such-program").stop_all())
+        script = self.folder / "einherjar-test.cmd"
+        for code, is_done in ((0, True), (1, False)):
+            script.write_text(f'@echo %* > "{self.folder / "said.txt"}"\n@exit /b {code}\n', encoding="utf-8")
+            self.assertEqual(workers.Workers(self.folder, str(script)).stop_all(), is_done)
+        self.assertEqual((self.folder / "said.txt").read_text().strip(), "stop --all")
+
+    def test_the_watch_tells_each_change_once(self):
+        seen = []
+        watch = workers.Watch(workers.Workers(self.folder), seen.append)
+        self.addCleanup(watch.stop)
+        self.write("a")
+        time.sleep(1.3)
+        (self.folder / "open" / "a.json").unlink()
+        time.sleep(0.8)
+        self.assertEqual(seen, ["login fix asks: Bash: git push", ""])
+
+
 class BridgeTests(unittest.TestCase):
     def test_colours(self):
         seen = {name: bridge.describe(control)[0] for name, control in {
@@ -1071,6 +1118,27 @@ class ProgramTests(unittest.TestCase):
 
     def test_stop_everything_always_goes_to_the_bridge(self):
         self.assertEqual(self.stop("everything", {"state": "running"}), ["stop"])
+
+    def test_only_stop_everything_reaches_the_workers(self):
+        calls = []
+        self.program._stop_workers = lambda: calls.append("workers") or True
+        self.stop("reply", None)
+        self.assertEqual(calls, [])
+        self.stop("everything", {"state": "running"})
+        self.assertEqual((calls, self.view.note), (["workers"], "Stopped everything."))
+        self.program._stop_workers = lambda: False
+        self.stop("everything", {"state": "running"})
+        self.assertIn("not every worker", self.view.note)
+
+    def test_a_question_of_a_worker_stays_until_it_is_answered(self):
+        self.program.asked_by_worker("invintiry asks: Bash: git push")
+        self.program.pressed()
+        self.finish(words.Meaning("Yes."))
+        self.assertEqual([message["kind"] for message in self.sent], ["heard"])  # the conversation passes it on
+        self.assertFalse(self.view.is_small(10 ** 9))
+        self.assertIn("git push", self.view.question)
+        self.program.asked_by_worker("")
+        self.assertTrue(self.view.is_small(10 ** 9))
 
     # ---- the text box and reading ----------------------------------------------------------
     def test_words_for_the_text_box_are_not_sent(self):

@@ -9,7 +9,7 @@ import bridge
 
 SAID_MOST, REPLY_MOST = 150, 700
 MARGIN, WIDTH, DOT = 12, 420, 26     # at a scale of 100%
-COLOURS = {"green": "#3fb950", "red": "#f85149", "yellow": "#e3b341", "grey": "#8b949e"}
+COLOURS = {"green": "#3fb950", "red": "#f85149", "yellow": "#e3b341", "grey": "#8b949e", "pink": "#ff6db3"}
 _LISTENING = "#58a6ff"
 _BACK, _TEXT, _FAINT = "#161b22", "#f0f6fc", "#a5afba"
 
@@ -36,6 +36,7 @@ class View:
         self._idle, self._read_key = idle_seconds, read_key
         self._changed = 0.0
         self.control, self.said, self.reply, self.note = None, "", "", ""
+        self.question = ""       # a worker waits for his answer
         self.listening = None    # "pressed", "hold" or "tap": see gesture.py
         self.is_open = False     # the microphone delivers sound
         self.to_box = False      # the words go into the text box
@@ -50,11 +51,11 @@ class View:
             self._changed = now
 
     def _shown(self):
-        return bridge.describe(self.control), self.said, self.reply, self.note, self.listening, self.is_open, self.to_box, self.unsent, self.waiting
+        return bridge.describe(self.control), self.said, self.reply, self.note, self.question, self.listening, self.is_open, self.to_box, self.unsent, self.waiting
 
     def is_small(self, now):
         is_asking = bool(self.control) and self.control.get("state") == "checking_with_user"
-        return not self.listening and not self.unsent and not self.waiting and not is_asking and now - self._changed > self._idle
+        return not self.listening and not self.unsent and not self.waiting and not self.question and not is_asking and now - self._changed > self._idle
 
     def listening_line(self):
         """In plain words, because the key's own light stays off."""
@@ -133,7 +134,7 @@ class Window:
         width = unit(WIDTH)
         signal = _LISTENING if view.listening else COLOURS["yellow"]
         top = unit(4)
-        for text, fill, size, is_bold in ((who, COLOURS[colour], 13, True), (view.listening_line(), signal, 14, False),
+        for text, fill, size, is_bold in ((who, COLOURS[colour], 13, True), (view.question, COLOURS["pink"], 15, True), (view.listening_line(), signal, 14, False),
                                           (view.note, COLOURS["yellow"], 13, False), (view.said_line(), _TEXT, 15, False),
                                           (view.waiting_line(), COLOURS["yellow"], 13, False),
                                           (view.reply_line(), _FAINT, 14, False), (view.more_line(), _LISTENING, 13, False)):

@@ -37,6 +37,7 @@ import settings
 import sound
 import talk_key
 import words
+import workers
 
 
 class Conversation:
@@ -46,8 +47,9 @@ class Conversation:
     notice. It is never dropped without a word.
     """
 
-    def __init__(self, send, there, view, options, clock=time.monotonic):
+    def __init__(self, send, there, view, options, clock=time.monotonic, stop_workers=None):
         self._send, self._bridge, self._view, self._options, self._clock = send, there, view, options, clock
+        self._stop_workers = stop_workers
         self._session = ""
         self._posts = []
         self.control = None
@@ -95,6 +97,10 @@ class Conversation:
     def saw(self, control):
         self.control = control
         self._show(control=control)
+
+    def asked_by_worker(self, question):
+        """He answers it like anything else, in the conversation: the agent there passes it on."""
+        self._show(question=question)
 
     def _is_asking(self):
         return bool(self.control) and self.control.get("state") == "checking_with_user"
@@ -206,14 +212,20 @@ class Conversation:
     # ---- stop and problems ---------------------------------------------------------------------
     def stopped(self, scope):
         """The reply stops at once. The Bridge is stopped for "everything", and for a plain stop when
-        a task has the PC reserved or nobody can say."""
+        a task has the PC reserved or nobody can say. Einherjar's workers go on after a plain stop."""
         self._send({"kind": "stop", "scope": scope, "session_id": self._session})
         self._show(note="Stopped everything." if scope == "everything" else "Stopped.")
 
         def stop_bridge():
             if scope == "everything" or bridge.may_be_reserved(self._bridge.control()):
                 self._bridge.send("stop")
+
+        def stop_workers():
+            if not self._stop_workers():
+                self._show(note="Stopped, but not every worker answered. Look at the tray icon.")
         self._beside(stop_bridge)
+        if scope == "everything" and self._stop_workers:
+            self._beside(stop_workers)
 
     def problem(self, text):
         self._show(**{"note" if self._view.unsent else "said": f"Voice has a problem: {text}"})
@@ -318,7 +330,8 @@ class Program:
         if refused:
             raise refused
         view = bar.View(self._options.idle_seconds, f"Ctrl + {talk_key.spoken_name(self._options.talk_key)}")
-        self._conversation = Conversation(self.send, there, view, self._options)
+        those = workers.Workers()
+        self._conversation = Conversation(self.send, there, view, self._options, stop_workers=those.stop_all)
         self._gesture = gesture.Gesture(self, self._options, self._conversation.has_unsent, self._conversation.send_unsent)
         engine = speech_engine.Engine(self._options.engine_folder)
         self._listener = listen.Listener(engine, words.WordFile(self._options.words_file).read, self.on_main(self._conversation.live),
@@ -328,10 +341,11 @@ class Program:
                                 self.on_main(self._conversation.read), is_down=windows.is_down,
                                 on_shift=self.on_main(self._gesture.shift))
         key = talk_key.Listener(rule)
-        watch = self._window = None
+        watch = watch_workers = self._window = None
         try:
             self._window = bar.Window(view, time.monotonic, self._options.monitor)
             watch = bridge.Watch(there, self.on_main(self._conversation.saw))
+            watch_workers = workers.Watch(those, self.on_main(self._conversation.asked_by_worker))
             threading.Thread(target=self._read, args=(lines,), name="input", daemon=True).start()
             threading.Thread(target=self._load, args=(engine,), name="load", daemon=True).start()
             key.start()  # before the light is looked at: from here on no hand can change it
@@ -352,8 +366,9 @@ class Program:
                 key.stop()
             if self._recording:
                 self._recording.stop()
-            if watch:
-                watch.stop()
+            for each in (watch, watch_workers):
+                if each:
+                    each.stop()
             engine.close()
             self._listener.close()
             self._ended.set()
