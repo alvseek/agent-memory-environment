@@ -27,7 +27,7 @@ from install_joro_context import PLUGIN_DIRS, as_json, digest, read, replace, sa
 
 SOURCE = Path(__file__).resolve().parents[1] / "mods/joro-voice"
 FILES = (".claude-plugin/plugin.json", "hooks/hooks.json", "hooks/reading.ts", "hooks/register.ts", "hooks/talk.ts", "README.md",
-         *(f"speech/{name}.py" for name in ("bar", "box", "bridge", "chime", "connectors", "editor", "engine", "gesture", "journal", "listen", "panel", "progress", "settings", "sound", "talk_key", "voice", "windows", "words", "workers")))
+         *(f"speech/{name}.py" for name in ("agents", "bar", "box", "bridge", "chime", "connectors", "editor", "engine", "gesture", "journal", "listen", "panel", "progress", "settings", "sound", "talk_key", "voice", "windows", "words", "workers")))
 ENGINE_FILES = ("whisper-server.exe", "whisper.dll", "ggml.dll", "ggml-base.dll", "ggml-cpu.dll", "ggml-vulkan.dll", "ggml-medium.en-q5_0.bin")
 
 

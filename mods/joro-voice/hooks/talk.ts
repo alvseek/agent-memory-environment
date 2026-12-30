@@ -30,7 +30,7 @@ export type Work =
 
 /** A line to the speech program. */
 export type ToSpeech =
-  | { kind: 'hello'; session_id: string; typed: true }
+  | { kind: 'hello'; session_id: string; typed: true; name?: string }
   | { kind: 'show'; path: string }
   | { kind: 'undrafted'; text: string; why: string; typed?: true }
   | { kind: 'waiting'; count: number }
@@ -38,6 +38,28 @@ export type ToSpeech =
   | { kind: 'reply' | 'status' | 'question' | 'warning'; text: string; from?: string }
 
 export const line = (message: ToSpeech): string => `${JSON.stringify(message)}\n`
+
+type Called = { tool: string; input: unknown; text?: string; isError?: boolean }
+
+/** How a conversation becomes an agent: Munnin gives it that agent's memories. */
+export const AWAKENING = 'mcp__munnin__awaken'
+
+/** "software-architect" as a name for a person. */
+export const nameOf = (domain: unknown): string | undefined =>
+  typeof domain === 'string' && domain.trim() !== ''
+    ? domain.trim().split(/[-_\s]+/).map(word => word.charAt(0).toUpperCase() + word.slice(1)).join(' ')
+    : undefined
+
+/** The agent that this conversation is: the first that awakened in it. Later ones were only read. */
+export function agentIn(rows: readonly { toolUses?: readonly Called[] }[]): string | undefined {
+  for (const { toolUses } of rows) {
+    for (const use of toolUses ?? []) {
+      const name = nameOf((use.input as { domain?: unknown } | undefined)?.domain)
+      if (use.tool === AWAKENING && !use.isError && use.text !== undefined && name) return name
+    }
+  }
+  return undefined
+}
 
 const isText = (value: unknown): value is string => typeof value === 'string'
 

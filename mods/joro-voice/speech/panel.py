@@ -190,6 +190,14 @@ class Panel:
         gdi.SelectObject(device, before)
         return height, area.right - area.left
 
+    def wide(self, text, size, is_bold):
+        """The width of a text on one line."""
+        device = gdi.CreateCompatibleDC(None)
+        try:
+            return self._write(device, Text(0, 0, 1_000_000, text, "#000000", size, is_bold), 0x0400)[1]
+        finally:
+            gdi.DeleteDC(device)
+
     def flow(self, left, top, width, parts, colour, size):
         """Shapes for text in parts, each a text and whether it is bold, and how tall they are together.
 

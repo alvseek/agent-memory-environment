@@ -76,6 +76,25 @@ describe('switching', () => {
     expect(seen.opened.length).toBe(1)
     expect((await talk()).text).toBe('Voice is off.')
   })
+  test('the speech program hears which agent this conversation is, at once or when it awakens', async ($, on) => {
+    const awakened = { role: 'assistant', text: '', toolUses: [{ tool: 'mcp__munnin__awaken', input: { domain: 'admiral' }, text: 'ok' }] }
+    const { seen, talk, settle } = world($, on, { rows: [awakened] })
+    await talk('on')
+    await settle()
+    expect(seen.sent).toEqual([{ kind: 'hello', session_id: 's1', typed: true, name: 'Admiral' }])
+  })
+  test('an awakening while voice is on names the agent, a second one and a worker\'s do not', async ($, on) => {
+    const { seen, talk, settle } = world($, on)
+    on('tool.run', () => ({ result: {} }))
+    await talk('on')
+    await settle()
+    const awaken = (domain: string, more = {}) => $.tool.run({ tool: 'mcp__munnin__awaken', tool_use_id: domain, domain, ...more } as any)
+    await awaken('python', { agentId: 'a1' })
+    await awaken('admiral')
+    await awaken('mentor')
+    await settle()
+    expect(seen.sent.filter(each => each.kind === 'hello').map(each => each.name)).toEqual([undefined, 'Admiral'])
+  })
   test('not in a session without a person', async ($, on) => {
     const { seen, talk } = world($, on, { attended: '0' })
     expect((await talk('on')).text).toContain('nobody')

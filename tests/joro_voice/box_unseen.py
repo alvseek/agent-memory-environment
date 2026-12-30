@@ -12,14 +12,16 @@ import time
 import unittest
 
 HERE = Path(__file__).resolve().parent
-sys.path[:0] = [str(HERE.parents[1] / "mods/joro-voice/speech"), str(HERE)]
+sys.path[:0] = [str(HERE.parents[1] / "mods/joro-voice/speech"), str(HERE), str(HERE.parent)]
 import apart  # noqa: E402
 import bar  # noqa: E402
 import box  # noqa: E402
+import contract  # noqa: E402
 import panel  # noqa: E402
 import talk_key  # noqa: E402
 import unseen  # noqa: E402
 import windows  # noqa: E402
+from test_joro_voice_connectors import ASKS, READY, UNREAL, MadeUp  # noqa: E402
 
 user = ctypes.WinDLL("user32", use_last_error=True)
 user.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
@@ -247,12 +249,15 @@ class ProgramTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
-        config = self.folder / "config.json"
-        config.write_text(json.dumps({"bridge_url": apart.NOWHERE, "engine_folder": str(self.folder), "words_file": str(self.folder / "words.txt"),
+        self.config = self.folder / "config.json"
+        self.config.write_text(json.dumps({"bridge_url": apart.NOWHERE, "engine_folder": str(self.folder), "words_file": str(self.folder / "words.txt"),
                                       "journal_file": str(self.folder / "listening.log")}), encoding="utf-8")
+        self.begin()
+
+    def begin(self):
         self.errors = open(self.folder / "errors.txt", "w+", encoding="utf-8")
         self.addCleanup(self.errors.close)
-        self.process = subprocess.Popen([sys.executable, "-B", str(HERE / "driven.py"), str(config)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        self.process = subprocess.Popen([sys.executable, "-B", str(HERE / "driven.py"), str(self.config)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         stderr=self.errors, text=True, encoding="utf-8",
                                         env=apart.environment(self.folder))
         self.addCleanup(self.end)
@@ -308,6 +313,46 @@ class ProgramTests(unittest.TestCase):
         while not apart.asked(self.folder) and time.monotonic() < end:
             time.sleep(0.05)
         self.assertEqual(apart.asked(self.folder), ["stop --all"])   # the made-up workers
+
+    def questions(self):
+        """What the bar showed in pink, one after the other."""
+        path = self.folder / "questions.txt"
+        return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+
+    def until(self, ready):
+        end = time.monotonic() + 10
+        while not ready():
+            self.assertLess(time.monotonic(), end, (self.questions(), self.said, (self.folder / "errors.txt").read_text(encoding="utf-8")))
+            time.sleep(0.02)
+
+    def test_a_connector_takes_over_and_the_built_in_way_comes_back(self):
+        """The seam in the whole program: one question at a time, and "stop everything" always reaches somebody, once."""
+        worker = {"state": "asking", "with_user": True, "task": "login fix", "question": {"id": "q", "text": "Bash: git push"}}
+        asking = self.folder / "einherjar/open/made-up.json"
+        asking.write_text(json.dumps(worker), encoding="utf-8")
+        self.until(lambda: self.questions() == ["login fix asks: Bash: git push"])    # without any connector
+        self.end()
+        (self.folder / "questions.txt").unlink()
+
+        made_up = MadeUp(self.folder, first=(READY, {"kind": "here", "agents": [UNREAL]}, ASKS), on_stop={"ok": True})
+        self.begin()
+        asking.write_text(json.dumps(worker), encoding="utf-8")      # each start makes its made-up worker anew
+        self.tell("hello", session_id="s1", typed=True, name="Admiral")
+        self.until(lambda: self.questions()[-1:] == ["Unreal asks: Bash: git push"])
+        self.write("stop everything")
+        self.until(lambda: "stop" in [message["kind"] for message in made_up.heard()])
+        self.assertEqual(apart.asked(self.folder), [])
+        made_up.say({**ASKS, "question": None})
+        self.until(lambda: self.questions()[-1:] == [""])
+        made_up.say(ASKS, "END")
+        self.until(lambda: self.questions()[-1:] == ["login fix asks: Bash: git push"])
+        self.write("stop everything")
+        self.until(lambda: apart.asked(self.folder) == ["stop --all"])
+        for message in made_up.heard():
+            contract.check(message)
+        self.finish()
+        self.assertEqual([each["text"] for each in self.said if each["kind"] == "problem" and "made-up" in each["text"]],
+                         ["The connector made-up has stopped: it ended by itself"])
 
     def test_with_an_older_mod_nothing_is_lost(self):
         self.tell("hello", session_id="s1")

@@ -604,6 +604,27 @@ def off_and_on(root):
         s.close()
 
 
+def awakened(root):
+    """The speech program hears which agent the conversation is: when it awakens, and in a new process from what is stored."""
+    s = Session(root, "awakened", munnin=True, keep=True)
+    try:
+        s.voice_on()
+        assert "name" not in s.told("hello")[0], s.told("hello")
+        ask(s, AWAKENING)
+        s.wait(lambda: s.told("hello")[-1].get("name") == "Tester", 10, "the name")
+    finally:
+        s.close()
+    again = Session(root, "awakened", munnin=True, resume=s.id)
+    try:
+        hellos = len(again.told("hello"))
+        again.type("/talk on")
+        again.wait(lambda: len(again.told("hello")) > hellos, 20, "voice again")
+        assert again.told("hello")[-1].get("name") == "Tester", again.told("hello")
+        return "the name came with the awakening, and again after a restart"
+    finally:
+        again.close()
+
+
 def text_box(root):
     """Words for the text box land at the cursor, the draft stays, and nothing is sent. Without a panel they come back."""
     s = Session(root, "text_box")
@@ -674,7 +695,7 @@ def nobody_there(root):
 
 SCENARIOS = {each.__name__: each for each in (speak, typed, stop_bash, stop_powershell, stop_mcp, stop_agent, stop_everything, join_turn, waits, stop_button, stop_while_waiting, turn_ends_first, compacted, trimmed, during_compaction,
                                           trim_plain, trim_typed, trim_by_mod,
-                                          off_and_on, text_box, read_page, first_paragraph, nobody_there)}
+                                          off_and_on, awakened, text_box, read_page, first_paragraph, nobody_there)}
 
 
 @unittest.skipUnless(WANTED, "set JORO_LIVE to run real Claude sessions")

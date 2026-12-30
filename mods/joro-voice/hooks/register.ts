@@ -1,6 +1,6 @@
 import type { EngineInterface, Register } from 'claude-code'
 import { fromRows, his, joined, MOST, onPage, page, withDelivered, type Exchange, type Part } from './reading'
-import { fitted, FROM_PERSON, leftRunning, line, linesOf, NO_COMMAND, NOTE, refusal, spoken, whyBack, whyNot, wishOf, type FromSpeech, type ToSpeech, type Work } from './talk'
+import { agentIn, AWAKENING, fitted, FROM_PERSON, leftRunning, line, linesOf, nameOf, NO_COMMAND, NOTE, refusal, spoken, whyBack, whyNot, wishOf, type FromSpeech, type ToSpeech, type Work } from './talk'
 
 // joro-voice connects one Claude Code conversation to the speech program, which
 // it starts as its own child process. Nothing listens for other programs.
@@ -18,7 +18,7 @@ type Voice = { child: Child; session: string; isReady: boolean; isLeaving: boole
  * process on, because a trim takes older ones out of the client's reach. `path`
  * is set while voice is on and he has asked for the page; nothing is written before.
  */
-type Reading = { session: string; exchanges: Exchange[]; path?: string }
+type Reading = { session: string; exchanges: Exchange[]; path?: string; agent?: string }
 
 const PREFIX = 'joro-talk-'
 const KEEP_DAYS = 14
@@ -121,6 +121,10 @@ function came($: Engine, kind: string) {
   else if (failed.count > 0 && failed.since === 2) progress($, { now: 'asked' })
 }
 
+/** Whose voice this is. */
+const hello = ($: Engine, session: string) =>
+  tell($, { kind: 'hello', session_id: session, typed: true, ...(reading?.agent && { name: reading.agent }) })
+
 // ---- the page to read --------------------------------------------------------------
 
 /** Beside the mod: in the person's own profile, which other accounts of this PC cannot read. */
@@ -146,7 +150,7 @@ async function gather($: Engine) {
   const session = await $.session.id() // /clear goes on under another id
   if (reading?.session === session) return
   gathering ??= readBack($, session)
-    .then(exchanges => { reading = { session, exchanges } })
+    .then(found => { reading = { session, ...found } })
     .finally(() => { gathering = undefined })
   await gathering
 }
@@ -157,7 +161,7 @@ async function gather($: Engine) {
  * stands on the page, if he ever asked for one. Messages that came in the middle
  * of a turn are only in the API form.
  */
-async function readBack($: Engine, session: string): Promise<Exchange[]> {
+async function readBack($: Engine, session: string): Promise<{ exchanges: Exchange[]; agent?: string }> {
   const rows = await $.session.messages({ id: session }).catch(() => [])
   const api = await $.session.messages({ as: 'api', last: 2000 }).catch(() => [])
   const path = pageOf($, session)
@@ -170,7 +174,8 @@ async function readBack($: Engine, session: string): Promise<Exchange[]> {
     debug($, errorText(error))
     now = fromRows(plain)
   }
-  return joined(onPage(String(text)), now)
+  const agent = agentIn(plain)
+  return { exchanges: joined(onPage(String(text)), now), ...(agent && { agent }) }
 }
 
 /** He asked for this conversation's page before voice or the client started anew, and may still have it open. */
@@ -338,7 +343,7 @@ async function switchOn($: Engine, origin: string): Promise<{ text: string; cont
   const mine: Voice = { child: token, session, isReady: false, isLeaving: false }
   voice = mine
   await gather($)
-  await tell($, { kind: 'hello', session_id: session, typed: true })
+  await hello($, session)
   if (turn !== undefined) progress($, { now: 'began', seconds: (Date.now() - began) / 1000 })
   void goOn($, session).then(() => removeOld($)).catch(error => debug($, errorText(error)))
   $.clock.after(0, () => { void listen($, mine) }) // a timer, because this command must not wait for it
@@ -396,7 +401,7 @@ export const register: Register = on => {
       const id = await $.session.id()
       if (voice && id !== voice.session) {
         voice.session = id
-        await tell($, { kind: 'hello', session_id: id, typed: true })
+        await hello($, id)
       }
     }
     return next(e)
@@ -494,6 +499,13 @@ export const register: Register = on => {
     try {
       const ran = await Promise.race([next(e), stopped])
       if ('result' in ran) for (const id of leftRunning(ran.result)) background.add(id)
+      if ('result' in ran && !ran.isError && e.tool === AWAKENING && reading && !reading.agent) {
+        const agent = nameOf((e as { domain?: unknown }).domain)
+        if (agent) {
+          reading.agent = agent
+          if (voice) void hello($, voice.session)
+        }
+      }
       return ran
     } finally {
       running.delete(end)

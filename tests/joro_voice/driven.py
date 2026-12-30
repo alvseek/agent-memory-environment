@@ -5,6 +5,8 @@ is tapped, the file is said, and silence follows until {"kind": "tap"} or the pr
 
 Only on a desktop that nobody sees (unseen.py): {"kind": "write"} presses Alt and the key, {"kind": "type", "text"} writes
 into the box, and {"kind": "enter"} and {"kind": "esc"} press and release those keys there.
+
+What the bar shows in pink is written to `questions.txt` beside the settings, a line for each change.
 """
 
 import ctypes
@@ -164,7 +166,16 @@ def lines():
             yield line
 
 
+def note_questions(self, now, **values):
+    before = self.question
+    real_change(self, now, **values)
+    if self.question != before:
+        with open(Path(sys.argv[1]).with_name("questions.txt"), "a", encoding="utf-8") as file:
+            file.write(self.question + "\n")
+
+
 talk_key.Listener, sound.Recording, box.Box = Key, Recording, Box
+real_change, bar.View.change = bar.View.change, note_questions
 bar.place = lambda *_: (-6000, -6000)  # beside every monitor: a real bar may stand at the usual place
 talk_key.switch_capitals_off = lambda *_: True  # sends no real key
 chime.play = lambda: print(json.dumps({"kind": "sound"}), flush=True)  # plays nothing

@@ -2,7 +2,8 @@
 
 The Claude Code mod starts it and talks to it over its input and output, one JSON object a line.
 
-  in   {kind: "hello", session_id, typed}           whose voice this is; again when the id changes. `typed`: it takes typed words
+  in   {kind: "hello", session_id, typed, name?}    whose voice this is; again when the id or the agent's name changes.
+                                                    `typed`: it takes typed words
        {kind: "show", path}                         open this file for reading
        {kind: "undrafted", text, why, typed?}       the text box or the conversation did not take these words
        {kind: "work", now, ...}                     what is known about the running reply; see progress.py
@@ -31,10 +32,12 @@ import sys
 import threading
 import time
 
+import agents
 import bar
 import box
 import bridge
 import chime
+import connectors
 import editor
 import gesture
 import journal
@@ -53,9 +56,10 @@ class Conversation:
     notice. It is never dropped without a word.
     """
 
-    def __init__(self, send, there, view, options, clock=time.monotonic, stop_workers=None):
+    def __init__(self, send, there, view, options, clock=time.monotonic, stop_agents=None):
         self._send, self._bridge, self._view, self._options, self._clock = send, there, view, options, clock
-        self._stop_workers = stop_workers
+        self._stop_agents = stop_agents
+        self._agents = agents.Agents()
         self._session = ""
         self._posts = []
         self.control = None
@@ -84,6 +88,8 @@ class Conversation:
         kind, text = message.get("kind"), str(message.get("text", ""))
         if kind == "hello":
             self._session, self._takes_typed = str(message["session_id"]), message.get("typed") is True
+            self._agents.at_home(self._session, str(message.get("name") or ""))
+            self._show(agent=self._agents.current.name)
         elif kind == "reply":
             self._show(reply=text)
         elif kind in ("status", "question", "warning"):
@@ -111,9 +117,19 @@ class Conversation:
         self.control = control
         self._show(control=control)
 
-    def asked_by_worker(self, question):
-        """He answers it like anything else, in the conversation: the agent there passes it on."""
-        self._show(question=question)
+    # ---- other agents ------------------------------------------------------------------------
+    def heard_from(self, connector, message):
+        """He answers a question like anything else, in the conversation: the agent there passes it on."""
+        self._agents.heard(connector, message)
+        self._show(question=self._agents.question())
+
+    def hides(self, names):
+        self._agents.hide(names)
+        self._show(question=self._agents.question())
+
+    def lost(self, connector):
+        self._agents.gone(connector)
+        self._show(question=self._agents.question())
 
     def _is_asking(self):
         return bool(self.control) and self.control.get("state") == "checking_with_user"
@@ -250,7 +266,7 @@ class Conversation:
     # ---- stop and problems ---------------------------------------------------------------------
     def stopped(self, scope):
         """The reply stops at once. The Bridge is stopped for "everything", and for a plain stop when
-        a task has the PC reserved or nobody can say. Einherjar's workers go on after a plain stop."""
+        a task has the PC reserved or nobody can say. Other agents go on after a plain stop."""
         self._send({"kind": "stop", "scope": scope, "session_id": self._session})
         self._show(note="Stopped everything." if scope == "everything" else "Stopped.")
 
@@ -258,12 +274,13 @@ class Conversation:
             if scope == "everything" or bridge.may_be_reserved(self._bridge.control()):
                 self._bridge.send("stop")
 
-        def stop_workers():
-            if not self._stop_workers():
-                self._show(note="Stopped, but not every worker answered. Look at the tray icon.")
+        def stop_agents():
+            is_done, why = self._stop_agents()
+            if not is_done:
+                self._show(note=f"Stopped, but not every agent answered. {why}".strip())
         self._beside(stop_bridge)
-        if scope == "everything" and self._stop_workers:
-            self._beside(stop_workers)
+        if scope == "everything" and self._stop_agents:
+            self._beside(stop_agents)
 
     def problem(self, text):
         self._show(**{"note" if self._view.unsent else "said": f"Voice has a problem: {text}"})
@@ -387,8 +404,10 @@ class Program:
             raise refused
         self._view = view = bar.View(self._options.idle_seconds, f"Ctrl + {talk_key.spoken_name(self._options.talk_key)}", self._options.reply_seconds,
                         f"Alt + {talk_key.spoken_name(self._options.talk_key)}")
-        those = workers.Workers()
-        self._conversation = Conversation(self.send, there, view, self._options, stop_workers=those.stop_all)
+        others = connectors.Connectors({workers.NAME: workers.Workers()}, self.on_main(lambda *said: self._conversation.heard_from(*said)),
+                                       self.on_main(lambda names: self._conversation.hides(names)), self.on_main(lambda name: self._conversation.lost(name)),
+                                       lambda text: self.send({"kind": "problem", "text": text}))
+        self._conversation = Conversation(self.send, there, view, self._options, stop_agents=others.stop_all)
         self._gesture = gesture.Gesture(self, self._options, self._conversation.has_unsent, self._conversation.send_unsent)
         engine = speech_engine.Engine(self._options.engine_folder, self._options.engine_model)
         self._listener = listen.Listener(engine, words.WordFile(self._options.words_file).read, self.on_main(self._conversation.live),
@@ -398,13 +417,13 @@ class Program:
                                 self.on_main(self._conversation.read), is_down=windows.is_down,
                                 on_shift=self.on_main(self._gesture.shift), on_write=self.on_main(self._write))
         key = talk_key.Listener(rule)
-        watch = watch_workers = self._window = self._box = None
+        watch = self._window = self._box = None
         try:
             self._window = bar.Window(view, time.monotonic, self._options.monitor)
             self._box = box.Box(self._conversation.typed, lambda: self._conversation.writes(False, self._box.text))
             self._conversation.put_back = self._box.put_back
             watch = bridge.Watch(there, self.on_main(self._conversation.saw))
-            watch_workers = workers.Watch(those, self.on_main(self._conversation.asked_by_worker))
+            others.start()
             threading.Thread(target=self._read, args=(lines,), name="input", daemon=True).start()
             threading.Thread(target=self._load, args=(engine,), name="load", daemon=True).start()
             key.start()  # before the light is looked at: from here on no hand can change it
@@ -417,6 +436,7 @@ class Program:
             self._is_over = True
             if self._recording:
                 self._note_end("keep", "voice ended")
+            others.close()
             if self._box:
                 self._box.dismiss()
             self._conversation.leave(self._box.text if self._box else "")
@@ -431,9 +451,9 @@ class Program:
                 key.stop()
             if self._recording:
                 self._recording.stop()
-            for each in (watch, watch_workers):
-                if each:
-                    each.stop()
+            if watch:
+                watch.stop()
+            others.wait()
             engine.close()
             self._listener.close()
             self._ended.set()

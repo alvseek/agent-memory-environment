@@ -87,7 +87,8 @@ class View:
         self._changed = 0.0
         self._reply_until = 0.0  # he may still be reading it
         self.control, self.said, self.reply, self.note = None, "", "", ""
-        self.question = ""       # a worker waits for his answer
+        self.agent = ""          # whom he talks to
+        self.question = ""       # another agent waits for his answer
         self.listening = None    # "pressed", "hold" or "tap": see gesture.py
         self.is_open = False     # the microphone delivers sound
         self.to_box = False      # the words go into the text box
@@ -126,7 +127,7 @@ class View:
         return 0.05 if 0 < self.work.faded(now) < 1 else _STEP if self.ring(now) is not None else 0.25
 
     def _shown(self):
-        return bridge.describe(self.control), self.said, self.reply, self.note, self.question, self.listening, self.is_open, self.to_box, self.unsent, self.waiting, self.is_writing, self.has_draft
+        return bridge.describe(self.control), self.agent, self.said, self.reply, self.note, self.question, self.listening, self.is_open, self.to_box, self.unsent, self.waiting, self.is_writing, self.has_draft
 
     def is_small(self, now):
         is_asking = bool(self.control) and self.control.get("state") == "checking_with_user"
@@ -233,7 +234,14 @@ class Window:
         width = unit(WIDTH)
         signal = _LISTENING if view.listening else COLOURS["yellow"]
         top = unit(4)
-        for text, fill, size, weight in ((who, COLOURS[colour], 13, True), (view.question, COLOURS["pink"], 15, True), (view.listening_line(), signal, 14, False),
+        # Whom he is with and who has the PC, on one line.
+        name = self._window.wide(f"{view.agent}   ", unit(13), True) if view.agent else 0
+        if name:
+            shapes += self._window.flow(dot, top, width, ((view.agent, True),), _TEXT, unit(13))[0]
+        made, tall = self._window.flow(dot + name, top, width - dot - unit(12) - name, ((who, True),), COLOURS[colour], unit(13))
+        shapes += made
+        top += tall + unit(4)
+        for text, fill, size, weight in ((view.question, COLOURS["pink"], 15, True), (view.listening_line(), signal, 14, False),
                                          (view.note, COLOURS["yellow"], 13, False), (view.said_line(), _TEXT, 15, False),
                                          (view.draft_line(), COLOURS["yellow"], 13, False),
                                          (view.status_line(now), self._colour_of_status(now), 13, "status"),

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'claude-code/testing'
-import { fitted, leftRunning, line, linesOf, NOTE, refusal, spoken, whyBack, whyNot, wishOf } from './talk'
+import { agentIn, fitted, leftRunning, line, linesOf, NOTE, refusal, spoken, whyBack, whyNot, wishOf } from './talk'
 
 describe('lines from the speech program', () => {
   test('arrive in pieces of any size', async () => {
@@ -34,6 +34,14 @@ test('voice starts only for a person', async () => {
   expect(refusal('sdk', '0', true)).toBe(undefined)
   expect(refusal('sdk', '0', false)).toContain('nobody')
   expect(refusal('plugin', '1', true)).toContain('Only you')
+})
+
+test('a conversation is the agent that awakened in it first', async () => {
+  const row = (tool: string, domain: unknown, more = {}) => ({ toolUses: [{ tool, input: { domain }, text: 'ok', ...more }] })
+  const [admiral, architect] = [row('mcp__munnin__awaken', 'admiral'), row('mcp__munnin__awaken', 'software-architect')]
+  expect(agentIn([{}, row('Bash', 'x'), admiral, architect])).toBe('Admiral')
+  expect(agentIn([architect])).toBe('Software Architect')
+  expect(agentIn([row('mcp__munnin__awaken', 'admiral', { isError: true }), row('mcp__munnin__awaken', 'admiral', { text: undefined }), row('mcp__munnin__awaken', 7), { toolUses: [] }])).toBe(undefined)
 })
 
 test('background work is known by its id', async () => {

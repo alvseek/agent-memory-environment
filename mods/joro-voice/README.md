@@ -17,12 +17,14 @@ Type `/talk` in the conversation that should hear you. `/talk` again, or `/talk 
 | Alt + Caps Lock | Opens a box below the bar [to type in](#typing-instead-of-speaking). |
 | Say "cancel" | What you said before it is dropped. |
 | Say "stop" | The running command and the reply end. Background work and Einherjar's workers go on. The Bridge halts too if an agent has reserved the PC, or if that is not known. |
-| Say "stop everything" | The same, and the background commands and agents of this conversation end too. The Bridge always halts, and every worker of Einherjar's on this PC is interrupted; they stay open. |
+| Say "stop everything" | The same, and the background commands and agents of this conversation end too. The Bridge always halts, and every other agent that the bar knows of is interrupted, such as Einherjar's workers; they stay open. |
 | Say "yes" or "no" while the bar asks "Did you mean to take over?" | Answers the Bridge: you take over, or the agent goes on. It is not sent to the conversation. |
 
 Your words appear in the bar while you speak.
 
-**A worker's question.** When the agent brings you a question of one of Einherjar's workers, the bar shows it in pink until it is answered. Answer in the conversation, by voice or typed; the agent passes it on.
+**Whom you talk to.** The first line of the bar names the agent of this conversation, once one has awakened in it.
+
+**Another agent's question.** When this agent brings you a question of another one, such as a worker of Einherjar's, the bar shows it in pink until it is answered. Answer in the conversation, by voice or typed; the agent passes it on.
 
 ### Speaking while Claude works
 
@@ -214,6 +216,7 @@ An accent is still harder than none: twelve such speakers reading 69 words each 
 - **The bar** is drawn with Windows' own functions. Tk activates its first window by itself, and that took the keyboard from the app in front.
 - **Waiting** is known from the client's answer to the mod's own call: it comes at the moment the words enter the conversation, and it is a refusal when they are dropped. Words without an answer after 0.4 seconds are shown as waiting.
 - **How the reply goes on** is read from the client's own events: a turn begins and ends, a request goes out, pieces of the answer arrive, a tool begins. A failed request leaves a notice without a reason. Signs of life go to the bar once a second at most, and only the ring is painted again between them.
+- **Other agents** come from connectors: programs that announced themselves in `%LOCALAPPDATA%\Joro\voice\connectors`, one small file each. They are started with voice, talk over input and output, and end with it. joro-voice knows only the agreement with them, [agent-connector.yaml](../../tests/joro_voice/agent-connector.yaml), and no product behind it. Until Einherjar brings a connector of its own, `speech/workers.py` does its part from inside, with the same messages. A connector can take its place; when that connector ends, or does not carry out a "stop everything", the part inside does it again.
 - **After a trim** the client puts every row that was kept into the conversation again: first a boundary row, then these. A real reply comes only from a model request, and none runs meanwhile. So from the boundary until the next request, replies are old ones and go neither to the bar nor to the page. No texts are compared for that.
 - **Spoken text** is sent as your own words and begins with `[spoken]`, so that the agent asks about an odd sentence instead of guessing.
 
@@ -226,6 +229,7 @@ An accent is still harder than none: twelve such speakers reading 69 words each 
 | The engine's port | It listens on 127.0.0.1, on a free port, and answers only under a random path. Before sound is sent, the program checks that the port belongs to the engine it started. | A program under your own account can read the path from the engine's command line. It could then use the engine, swap its model or slow it down. It cannot read your sound or your words there. |
 | The page for reading | Your Windows profile keeps other accounts out. | A program under your account can read it, and change it: do not take its text for Claude's word if you do not trust what runs on your PC. |
 | Commands to the conversation | Nothing listens: only the child process can send. | A program under your account that can change the installed files, `config.json` included, can change what runs. The same is true of Claude's own settings. |
+| The connectors | Only what lies in that folder of your profile is started, and only an .exe named by its full path, without a shell. | A program under your account can put a file there, and voice starts what it names. The same is true of the installed files. |
 | The key | A program can send Caps Lock, and so open the microphone, after a tap for up to half an hour. The bar shows that it listens. | It would need to be heard as well to say something. Sound from a loudspeaker is heard like a voice. |
 | The Bridge's address | Only this PC is accepted. | A program that takes the Bridge's port first can show wrong colours and ignore a stop. The stop of the reply does not depend on it. |
 
@@ -239,7 +243,7 @@ An accent is still harder than none: twelve such speakers reading 69 words each 
 - What the client does with waiting words was measured with Claude Code 2.1.357, and the reasons it gives are recognized by their wording. With another wording the words still come back, only the advice is missing.
 - When a typed and a spoken message wait together, the client may let the typed one in first and give the spoken one a reply of its own.
 - When several VS Code windows are open, the page opens in the one used last.
-- "Stop everything" ends what this conversation started through Claude Code, and interrupts Einherjar's workers, which stay open. Any other agent or program that runs on its own goes on; the Bridge is halted for it as well.
+- "Stop everything" ends what this conversation started through Claude Code, and interrupts the agents that connectors know, which stay open. Any other agent or program that runs on its own goes on; the Bridge is halted for it as well.
 - Voices from a loudspeaker or another person count as yours while it listens. After a tap that can be for a long time: they are written down with your words, and a "stop" from them counts.
 - If you forget the second tap, it goes on listening for up to half an hour. The bar shows it all the time.
 - After voice has ended, press Caps Lock once if capitals should be on.
@@ -252,7 +256,7 @@ An accent is still harder than none: twelve such speakers reading 69 words each 
 ```powershell
 claude plugin validate mods/joro-voice
 claude plugin test mods/joro-voice
-python -m unittest tests.test_joro_voice_speech tests.test_joro_voice_bar_drawing tests.test_joro_voice_box tests.test_joro_voice_installer
+python -m unittest tests.test_joro_voice_speech tests.test_joro_voice_bar_drawing tests.test_joro_voice_box tests.test_joro_voice_connectors tests.test_joro_voice_installer
 python -m unittest tests.test_joro_voice_progress                          # real sessions against a made-up API, cost nothing
 $env:JORO_LIVE = "1"; python -m unittest tests.test_joro_voice_live -v     # real sessions, costs tokens
 
@@ -274,6 +278,7 @@ python tests/joro_voice/bar_check.py                                       # sho
 | `speech/listen.py`, `speech/words.py` | When to ask the engine, and where to cut; what the words mean |
 | `speech/sound.py`, `speech/talk_key.py` | Microphone and voice check; the key |
 | `speech/chime.py`, `speech/journal.py` | The sound at an end that was not yours; why each listening ended |
+| `speech/agents.py`, `speech/connectors.py`, `speech/workers.py` | Whom he can see, the programs that lead to them, and Einherjar's workers until it has a connector |
 | `speech/progress.py` | What is known about the running reply, in words |
 | `speech/box.py` | The text box at the bar, and handing the keyboard over and back |
 | `speech/engine.py`, `speech/bridge.py`, `speech/bar.py`, `speech/panel.py`, `speech/editor.py`, `speech/windows.py` | The engine's process, the Bridge, the bar and its window, opening the page, and other calls to Windows |

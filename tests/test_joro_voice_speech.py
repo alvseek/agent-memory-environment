@@ -16,11 +16,13 @@ import unittest
 SPEECH = Path(__file__).resolve().parents[1] / "mods/joro-voice/speech"
 DRIVEN = Path(__file__).resolve().parent / "joro_voice/driven.py"
 sys.path[:0] = [str(SPEECH), str(DRIVEN.parent)]
+import agents  # noqa: E402
 import apart  # noqa: E402
 import bar  # noqa: E402
 import bridge  # noqa: E402
 import connectors  # noqa: E402
 import chime  # noqa: E402
+import contract  # noqa: E402
 import gesture  # noqa: E402
 import journal  # noqa: E402
 import listen  # noqa: E402
@@ -1198,7 +1200,7 @@ class ApartTests(unittest.TestCase):
         script = ("import sys; sys.path.insert(0, sys.argv[1]); import workers; there = workers.Workers(); "
                   "print(workers.usual_folder(), there.stop_all())")
         done = subprocess.run([sys.executable, "-B", "-c", script, str(SPEECH)], env=self.own, capture_output=True, text=True)
-        self.assertEqual(done.stdout.strip(), f"{self.folder / 'einherjar'} True")
+        self.assertEqual(done.stdout.strip(), f"{self.folder / 'einherjar'} (True, '')")
         self.assertEqual(apart.asked(self.folder), ["stop --all"])
 
     def test_it_refuses_the_real_folder_command_and_bridge(self):
@@ -1279,39 +1281,109 @@ class WorkersTests(unittest.TestCase):
         usual = {"state": "asking", "with_user": True, "task": "login fix", "folder": "C:/x/invintiry", "question": {"text": "Bash:  git push"}}
         (self.folder / "open" / f"{name}.json").write_text(json.dumps({**usual, **worker}), encoding="utf-8")
 
+    def question(self, there):
+        """What the bar would show."""
+        known = agents.Agents()
+        for message in there.look():
+            contract.check(message)
+            known.heard(workers.NAME, message)
+        return known.question()
+
     def test_only_a_question_that_was_brought_to_the_user(self):
         there = workers.Workers(self.folder)
-        self.assertEqual(there.question(), "")
+        self.assertEqual(self.question(there), "")
         self.write("a", with_user=False)
-        self.write("b", state="working")
+        self.write("b", state="working", question=None)
         (self.folder / "open" / "c.json").write_text('{"state": "ask', encoding="utf-8")
-        self.assertEqual(there.question(), "")
+        self.assertEqual(self.question(there), "")
+        self.assertEqual([agent["state"] for agent in there.look()[0]["agents"]], ["asking", "working"])
         self.write("d")
-        self.assertEqual(there.question(), "login fix asks: Bash: git push")
+        self.assertEqual(self.question(there), "login fix asks: Bash: git push")
         self.write("d", task="", question={"text": "x" * 500})
-        self.assertTrue(there.question().startswith("invintiry asks: "))
-        self.assertEqual(len(there.question()), workers.MOST)
-        self.assertEqual(workers.Workers(self.folder / "missing").question(), "")
+        self.assertTrue(self.question(there).startswith("invintiry asks: "))
+        self.assertEqual(len(self.question(there)), agents.MOST)
+        self.assertEqual(self.question(workers.Workers(self.folder / "missing")), "")
 
     def test_stopping(self):
-        self.assertTrue(workers.Workers(self.folder, "no-such-program").stop_all())  # nothing is open
+        self.assertTrue(workers.Workers(self.folder, "no-such-program").stop_all()[0])  # nothing is open
         self.write("a")
-        self.assertFalse(workers.Workers(self.folder, "no-such-program").stop_all())
+        self.assertEqual(workers.Workers(self.folder, "no-such-program").stop_all(), (False, "Look at the tray icon."))
         script = self.folder / "einherjar-test.cmd"
         for code, is_done in ((0, True), (1, False)):
             script.write_text(f'@echo %* > "{self.folder / "said.txt"}"\n@exit /b {code}\n', encoding="utf-8")
-            self.assertEqual(workers.Workers(self.folder, str(script)).stop_all(), is_done)
+            self.assertEqual(workers.Workers(self.folder, str(script)).stop_all()[0], is_done)
         self.assertEqual((self.folder / "said.txt").read_text().strip(), "stop --all")
 
-    def test_the_watch_tells_each_change_once(self):
+    def test_it_tells_each_change_once(self):
         seen = []
-        watch = workers.Watch(workers.Workers(self.folder), seen.append)
-        self.addCleanup(watch.stop)
+        there = workers.Workers(self.folder)
+        self.addCleanup(there.close)
+        there.start(seen.append)
         self.write("a")
         time.sleep(1.3)
         (self.folder / "open" / "a.json").unlink()
         time.sleep(0.8)
-        self.assertEqual(seen, ["login fix asks: Bash: git push", ""])
+        kinds = [(message["kind"], len(message.get("agents", []))) for message in seen]
+        self.assertEqual(kinds[-3:], [("here", 1), ("question", 0), ("here", 0)])
+        self.assertLessEqual(len(kinds), 4)          # and at most one look before the file was there
+
+
+class AgentsTests(unittest.TestCase):
+    def setUp(self):
+        self.agents = agents.Agents()
+
+    def here(self, connector, *ids, **more):
+        self.agents.heard(connector, {"kind": "here", "agents": [{"id": each, "platform": "claude", "state": "asking", "task": f"task {each}", **more} for each in ids]})
+
+    def asks(self, connector, agent, text):
+        self.agents.heard(connector, {"kind": "question", "agent": agent, "question": text and {"id": text, "text": text, "for": "show"}})
+
+    def test_he_is_at_home(self):
+        self.assertEqual((self.agents.current.name, self.agents.current.connector), ("", agents.HOME))
+        self.agents.at_home("s1", "Admiral")
+        self.here("some", "a")
+        self.assertEqual((self.agents.current.name, [agent.id for agent in self.agents.all()]), ("Admiral", ["s1", "a"]))
+
+    def test_one_question_at_a_time_the_longest_open_first(self):
+        self.here("some", "a", "b")
+        self.asks("some", "b", "first")
+        self.asks("some", "a", "second")
+        self.assertEqual(self.agents.question(), "task b asks: first")
+        self.asks("some", "b", "another of b")
+        self.assertEqual(self.agents.question(), "task b asks: another of b")
+        self.asks("some", "b", None)
+        self.assertEqual(self.agents.question(), "task a asks: second")
+        self.here("some", "b")                       # a has closed, and its question with it
+        self.assertEqual(self.agents.question(), "")
+        self.here("some", "c", name="Unreal")
+        self.asks("some", "c", "Bash:\n git push")
+        self.assertEqual(self.agents.question(), "Unreal asks: Bash: git push")
+
+    def test_the_same_id_in_two_connectors_is_two_agents(self):
+        self.here("one", "a")
+        self.here("two", "a")
+        self.asks("one", "a", "q")
+        self.agents.gone("two")
+        self.assertEqual((len(self.agents.all()), self.agents.question()), (2, "task a asks: q"))
+
+    def test_a_replaced_connector_is_silent_and_comes_back_with_what_it_knows(self):
+        self.here("workers", "a")
+        self.asks("workers", "a", "old way")
+        self.agents.hide({"workers"})
+        self.assertEqual((len(self.agents.all()), self.agents.question()), (1, ""))
+        self.asks("workers", "a", "newer")
+        self.agents.hide(set())
+        self.assertEqual(self.agents.question(), "task a asks: newer")
+
+    def test_what_is_not_as_agreed_changes_nothing(self):
+        self.here("some", "a")
+        self.asks("some", "a", "q")
+        for odd in ({"kind": "here"}, {"kind": "here", "agents": {}}, {"kind": "question", "agent": "zz", "question": {"text": "x"}},
+                    {"kind": "question", "agent": "a", "question": "x"}, {"kind": "question", "agent": "a", "question": {"text": 5}}, {"kind": "new"}, {}):
+            self.agents.heard("some", odd)
+        self.assertEqual(self.agents.question(), "task a asks: q")
+        self.agents.heard("some", {"kind": "here", "agents": [None, {}, {"id": 5}, {"id": "a", "task": 7}]})
+        self.assertEqual([agent.task for agent in self.agents.all()], ["", ""])
 
 
 class BridgeTests(unittest.TestCase):
@@ -1576,6 +1648,11 @@ class ProgramTests(unittest.TestCase):
     def told(self):
         return [message["text"] for message in self.sent if message["kind"] == "unsent"]
 
+    def test_the_bar_names_the_agent_of_this_conversation(self):
+        self.assertEqual(self.view.agent, "")
+        self.program.told({"kind": "hello", "session_id": "s1", "name": "Admiral"})
+        self.assertEqual(self.view.agent, "Admiral")
+
     def test_a_sentence_goes_to_the_session(self):
         self.finish(words.Meaning("Hello."))
         self.assertEqual(self.sent, [{"kind": "heard", "text": "Hello.", "session_id": "s1"}])
@@ -1677,23 +1754,25 @@ class ProgramTests(unittest.TestCase):
 
     def test_only_stop_everything_reaches_the_workers(self):
         calls = []
-        self.program._stop_workers = lambda: calls.append("workers") or True
+        self.program._stop_agents = lambda: (not calls.append("agents"), "")
         self.stop("reply", None)
         self.assertEqual(calls, [])
         self.stop("everything", {"state": "running"})
-        self.assertEqual((calls, self.view.note), (["workers"], "Stopped everything."))
-        self.program._stop_workers = lambda: False
+        self.assertEqual((calls, self.view.note), (["agents"], "Stopped everything."))
+        self.program._stop_agents = lambda: (False, "Look at the tray icon.")
         self.stop("everything", {"state": "running"})
-        self.assertIn("not every worker", self.view.note)
+        self.assertEqual(self.view.note, "Stopped, but not every agent answered. Look at the tray icon.")
 
     def test_a_question_of_a_worker_stays_until_it_is_answered(self):
-        self.program.asked_by_worker("invintiry asks: Bash: git push")
+        self.program.heard_from("some", {"kind": "here", "agents": [{"id": "a1", "name": "invintiry"}]})
+        self.program.heard_from("some", {"kind": "question", "agent": "a1", "question": {"id": "q", "text": "Bash: git push", "for": "show"}})
+        self.assertEqual(self.view.question, "invintiry asks: Bash: git push")
         self.program.pressed()
         self.finish(words.Meaning("Yes."))
         self.assertEqual([message["kind"] for message in self.sent], ["heard"])  # the conversation passes it on
         self.assertFalse(self.view.is_small(10 ** 9))
         self.assertIn("git push", self.view.question)
-        self.program.asked_by_worker("")
+        self.program.heard_from("some", {"kind": "question", "agent": "a1", "question": None})
         self.assertTrue(self.view.is_small(10 ** 9))
 
     # ---- the text box and reading ----------------------------------------------------------

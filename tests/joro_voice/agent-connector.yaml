@@ -1,0 +1,332 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: agent-connector
+title: How joro-voice reaches agents
+description: >
+  A connector is a program that gives joro-voice access to agents. joro-voice knows this protocol and no
+  product behind it. Einherjar's connector (`einherjar connector`) is the first one. Local to this PC.
+protocol: 1
+
+# ---- what is needed when ---------------------------------------------------------------------------
+# `step` at a message says when it is needed: 2 for seeing which agents are there, their questions, and "stop everything";
+# 3 for talking to one of them; 4 for the note it writes when he leaves. A connector that begins with step 2 handles
+# hello and stop, and sends ready, here, question and stopped. Nothing else is asked of it, because its `can` does not
+# name it.
+
+starting:
+  announcement:
+    where: "%LOCALAPPDATA%\\Joro\\voice\\connectors\\<name>.json"
+    written_by: The product's own installer, in one step (write another file, then replace). Its uninstaller removes it.
+    read: Once, each time voice is switched on. A file that does not fit the schema is skipped, and the person is told.
+    schema: {$ref: "#/$defs/announcement"}
+  process:
+    - joro-voice starts `command` as its child, without a console window and without a shell.
+    - Input and output carry the protocol. Error output is free text that nobody is shown; it is read and thrown away.
+    - The environment is that of joro-voice. The working folder is the folder of the program in `command`.
+    - It must open no window, take no keyboard, listen on no port and start no agent by itself.
+    - Its input is closed when voice ends. It then ends within 3 seconds, and is ended with all its children after that.
+    - When it ends by itself, its agents and questions are gone from the bar. It is started again only with voice.
+  first_messages:
+    - joro-voice sends `hello` as its first line.
+    - The connector answers `ready` as its first line, within 10 seconds, or it is ended and the person is told.
+    - Right after `ready` come one `here` and, for each question that he has to see now, one `question`.
+
+lines:
+  - One JSON object on each line, in UTF-8 without a byte order mark, ended by a line feed. At most 1,000,000 bytes.
+  - Every object has `kind`. A kind or a field that a side does not know is ignored, never an error.
+  - Each line is sent at once (flush). Nothing but these lines may be written to the output.
+  - Ids are opaque texts of 1 to 200 characters. joro-voice gives them back unchanged and shows at most their beginning.
+  - Texts are for a person. They may hold line breaks, except where a field says "one line".
+
+$defs:
+  announcement:
+    type: object
+    required: [protocol, name, command]
+    properties:
+      protocol: {type: integer, const: 1}
+      name: {type: string, pattern: "^[a-z][a-z0-9-]{0,30}$", description: The same as the file's name without .json}
+      command:
+        type: array
+        minItems: 1
+        items: {type: string}
+        description: >
+          The program and its arguments. The first is the full path of an .exe that exists; a .cmd or .bat would need a shell
+          and is refused.
+
+  agent:
+    type: object
+    required: [id, platform, state]
+    properties:
+      id: {type: string, description: Stays the same while the agent is open. For Einherjar the session ref}
+      name: {type: string, description: "One line, for a person: Unreal. Empty or absent when it has none, then `task` names it"}
+      platform: {type: string, description: "claude, later opencode. The word he uses in /talk --switch"}
+      task: {type: string, description: One line}
+      state: {enum: [working, waiting, asking, closing]}
+
+  open_question:
+    type: object
+    required: [id, text, for]
+    properties:
+      id: {type: string, description: Names this question and no other one}
+      text: {type: string, description: "One line, without the agent's name: Bash: git push"}
+      reason: {type: string}
+      for:
+        enum: [show, user]
+        description: >
+          show: somebody else answers it, and he sees it because it was brought to him. user: he answers it here; only for the
+          agent he is with (step 3).
+
+  # ---- from joro-voice to the connector ----------------------------------------------------------------
+  hello:
+    step: 2
+    type: object
+    required: [kind, protocol]
+    properties:
+      kind: {const: hello}
+      protocol: {type: integer, const: 1}
+  stop:
+    step: 2
+    description: >
+      everything: interrupt every agent of this connector at once; they stay open. It is his emergency brake, so it is handled
+      before and beside anything else, also while another message is being worked on. reply: end what one agent does now (step 3).
+    type: object
+    required: [kind, id, scope]
+    properties:
+      kind: {const: stop}
+      id: {type: string, description: Comes back in `stopped`}
+      scope: {enum: [everything, reply]}
+      agent: {type: string, description: With reply}
+  join:
+    step: 3
+    description: He talks to this agent from now on. joro-voice never joins two agents of a connector at once
+    type: object
+    required: [kind, agent]
+    properties: {kind: {const: join}, agent: {type: string}}
+  leave:
+    step: 3
+    description: He is no longer with it
+    type: object
+    required: [kind, agent, note]
+    properties:
+      kind: {const: leave}
+      agent: {type: string}
+      note:
+        type: boolean
+        description: >
+          true: the agent writes a note for the one who started it, and it is sent as `note` (step 4). false: it is not asked for
+          one, because he keeps the talk between them, or nothing was said.
+  say:
+    step: 3
+    type: object
+    required: [kind, agent, id, text, spoken, when]
+    properties:
+      kind: {const: say}
+      agent: {type: string, description: The one he has joined}
+      id: {type: string, description: "Comes back in arrived, returned, busy and waiting"}
+      text: {type: string}
+      spoken:
+        type: boolean
+        description: >
+          true: written down by a speech engine. The connector puts "[spoken] " before the text for the agent. A text that begins
+          with a slash is a command of the platform and goes in as it is, but only when it was typed.
+      when: {enum: [ask, after, interrupt], description: "What to do when the agent is at work: answer busy, wait for the end of its turn, or interrupt it"}
+  answer:
+    step: 3
+    description: His yes or no to an open question of the agent he has joined
+    type: object
+    required: [kind, agent, question, allow]
+    properties:
+      kind: {const: answer}
+      agent: {type: string}
+      question: {type: string}
+      allow: {type: boolean}
+      reason: {type: string, description: With a no}
+  page:
+    step: 3
+    description: He wants to read the conversation of this agent. Sent for the agent he is with
+    type: object
+    required: [kind, agent]
+    properties: {kind: {const: page}, agent: {type: string}}
+
+  # ---- from the connector to joro-voice ----------------------------------------------------------------
+  ready:
+    step: 2
+    type: object
+    required: [kind, protocol, can]
+    properties:
+      kind: {const: ready}
+      protocol: {type: integer, const: 1}
+      can:
+        type: array
+        items: {enum: [stop, questions, talk, note, page]}
+        description: "What it handles. stop: `stop` with everything. talk: join, leave, say, answer and `stop` with reply"
+      replaces:
+        type: array
+        items: {type: string}
+        description: >
+          Ways to these same agents that are built into joro-voice and that it takes over. Einherjar's connector sends ["workers"].
+          They are switched off while this connector runs, and on again when it ends. A name that joro-voice does not know is ignored.
+  here:
+    step: 2
+    description: >
+      All agents that are open now, also when there are none. Sent again as a whole after each change, within a second. An agent
+      that is no longer in it has closed, and its question is gone with it.
+    type: object
+    required: [kind, agents]
+    properties:
+      kind: {const: here}
+      agents: {type: array, items: {$ref: "#/$defs/agent"}}
+  question:
+    step: 2
+    description: >
+      The question of this agent that he has to see now, or null when there is none any more. It replaces the one sent before.
+      Questions that he does not have to see are not sent; the agent's state in `here` is asking all the same. An agent that asks
+      several things shows them one after the other.
+    type: object
+    required: [kind, agent, question]
+    properties:
+      kind: {const: question}
+      agent: {type: string}
+      question: {oneOf: [{type: "null"}, {$ref: "#/$defs/open_question"}]}
+  stopped:
+    step: 2
+    description: >
+      The answer to `stop`, within 5 seconds. Without it, or with ok false, joro-voice also uses the built-in way that the connector
+      replaced, and tells him when that fails too.
+    type: object
+    required: [kind, id, ok]
+    properties:
+      kind: {const: stopped}
+      id: {type: string}
+      ok: {type: boolean, description: "Every agent that worked was interrupted. Also true when none worked"}
+      why: {type: string, description: "One line for him when it is false: what goes on, and where to look"}
+  joined:
+    step: 3
+    type: object
+    required: [kind, agent]
+    properties: {kind: {const: joined}, agent: {type: string}}
+  refused:
+    step: 3
+    description: A message about an agent that was not carried out. For `say` it is `returned` instead
+    type: object
+    required: [kind, to, agent, code, why]
+    properties:
+      kind: {const: refused}
+      to: {enum: [join, answer, page, stop]}
+      agent: {type: string}
+      code:
+        enum: [closed, older, over, failed]
+        description: "closed: not open. older: started by a version that cannot do it. over: this question is not open any more"
+      why: {type: string, description: One line for him}
+  left:
+    step: 3
+    description: The agent he had joined has closed or cannot be reached. He is back at home
+    type: object
+    required: [kind, agent, why]
+    properties: {kind: {const: left}, agent: {type: string}, why: {type: string}}
+  busy:
+    step: 3
+    description: The answer to a `say` with ask while the agent works. The words were not delivered; joro-voice keeps them and asks him
+    type: object
+    required: [kind, agent, id, task]
+    properties: {kind: {const: busy}, agent: {type: string}, id: {type: string}, task: {type: string}}
+  waiting:
+    step: 3
+    description: These words wait for the end of the running turn
+    type: object
+    required: [kind, agent, id]
+    properties: {kind: {const: waiting}, agent: {type: string}, id: {type: string}}
+  arrived:
+    step: 3
+    description: These words are in the conversation. Never sent on a guess
+    type: object
+    required: [kind, agent, id]
+    properties: {kind: {const: arrived}, agent: {type: string}, id: {type: string}}
+  returned:
+    step: 3
+    description: These words did not get in. joro-voice gives them back to him
+    type: object
+    required: [kind, agent, id, why]
+    properties: {kind: {const: returned}, agent: {type: string}, id: {type: string}, why: {type: string}}
+  work:
+    step: 3
+    description: >
+      How the turn of the joined agent goes on. A turn begins with began and ends with answer, aborted, error or refusal; the others
+      come between. The same again is a sign of life, at most once a second. When he joins in the middle of a turn, began comes with
+      the seconds it has lasted.
+    type: object
+    required: [kind, agent, now]
+    properties:
+      kind: {const: work}
+      agent: {type: string}
+      now: {enum: [began, his, asked, thinks, writes, wants, tool, again, answer, aborted, error, refusal]}
+      seconds: {type: number, description: With began}
+      name: {type: string, description: "With wants and tool: the tool"}
+      count: {type: integer, description: "With wants and tool: how many. With again: how many requests failed"}
+  reply:
+    step: 3
+    description: What the joined agent said, whole, also between two tools
+    type: object
+    required: [kind, agent, text]
+    properties: {kind: {const: reply}, agent: {type: string}, text: {type: string}}
+  note:
+    step: 4
+    description: The note that `leave` asked for, within two minutes. null when the agent wrote none
+    type: object
+    required: [kind, agent, text]
+    properties: {kind: {const: note}, agent: {type: string}, text: {type: [string, "null"]}}
+  page_ready:
+    step: 3
+    description: >
+      The conversation of this agent, and of no other, as a file: .md opens in his editor, anything else with the program that Windows
+      uses for it
+    type: object
+    required: [kind, agent, path]
+    properties: {kind: {const: page_ready}, agent: {type: string}, path: {type: string, description: Full path}}
+
+rules:
+  step 2:
+    - The connector reads what its product knows and changes nothing, except for `stop`.
+    - "`here` and `question` are states, not events. After any doubt, sending them again is right."
+  step 3:
+    - "A turn belongs to whoever began it. Its answer goes to that one, and he also sees it when he has joined the agent."
+    - While he has joined an agent, its questions are his. Somebody else's message or answer to it is refused with the reason that the user talks to it.
+    - When he interrupts somebody else's turn, whoever waits for it is told that the user interrupted it.
+    - When he leaves with a question open, it goes to whoever began the turn.
+    - He has joined an agent as long as this process lives and has not been told `leave`. Its end is a `leave` without a note. No timer decides it.
+    - A joined agent is not closed for having had nothing to do.
+    - The first words he says after `join` tell the agent that the user himself speaks now, and the next message of somebody else that he does not any more.
+  step 4:
+    - "The note says what was decided, what changed and what is open, and always which instruction of the one who started the agent he changed."
+
+# ---- each line is valid as it stands; both sides test against them ----------------------------------------
+examples:
+  announcement:
+    - '{"protocol": 1, "name": "einherjar", "command": ["C:\\Users\\someone\\.local\\bin\\einherjar.exe", "connector"]}'
+  to_connector:
+    - '{"kind": "hello", "protocol": 1}'
+    - '{"kind": "stop", "id": "7", "scope": "everything"}'
+    - '{"kind": "join", "agent": "aa750f2d"}'
+    - '{"kind": "say", "agent": "aa750f2d", "id": "8", "text": "Use the other map.", "spoken": true, "when": "ask"}'
+    - '{"kind": "answer", "agent": "aa750f2d", "question": "3f9c21", "allow": false, "reason": "Not today."}'
+    - '{"kind": "page", "agent": "aa750f2d"}'
+    - '{"kind": "stop", "id": "9", "scope": "reply", "agent": "aa750f2d"}'
+    - '{"kind": "leave", "agent": "aa750f2d", "note": true}'
+  from_connector:
+    - '{"kind": "ready", "protocol": 1, "can": ["stop", "questions"], "replaces": ["workers"]}'
+    - '{"kind": "here", "agents": []}'
+    - '{"kind": "here", "agents": [{"id": "aa750f2d", "name": "Unreal", "platform": "claude", "task": "build the arena", "state": "asking"}, {"id": "bb12", "platform": "claude", "task": "login fix", "state": "working"}]}'
+    - '{"kind": "question", "agent": "aa750f2d", "question": {"id": "3f9c21", "text": "Bash: git push", "reason": "", "for": "show"}}'
+    - '{"kind": "question", "agent": "aa750f2d", "question": null}'
+    - '{"kind": "stopped", "id": "7", "ok": true}'
+    - '{"kind": "stopped", "id": "7", "ok": false, "why": "One worker did not answer. Look at the tray icon."}'
+    - '{"kind": "joined", "agent": "aa750f2d"}'
+    - '{"kind": "refused", "to": "join", "agent": "aa750f2d", "code": "older", "why": "Unreal was started by an older version. Close it and start it again."}'
+    - '{"kind": "busy", "agent": "aa750f2d", "id": "8", "task": "build the arena"}'
+    - '{"kind": "waiting", "agent": "aa750f2d", "id": "8"}'
+    - '{"kind": "arrived", "agent": "aa750f2d", "id": "8"}'
+    - '{"kind": "returned", "agent": "aa750f2d", "id": "8", "why": "The agent was interrupted before it got these words."}'
+    - '{"kind": "work", "agent": "aa750f2d", "now": "tool", "name": "Bash", "count": 1}'
+    - '{"kind": "reply", "agent": "aa750f2d", "text": "**Done**. I use the other map."}'
+    - '{"kind": "page_ready", "agent": "aa750f2d", "path": "C:\\Users\\someone\\page.html"}'
+    - '{"kind": "left", "agent": "aa750f2d", "why": "Unreal has closed."}'
+    - '{"kind": "note", "agent": "aa750f2d", "text": "He decided to use the other map. Open: the lights."}'
