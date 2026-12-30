@@ -43,7 +43,8 @@ class InstallerTests(unittest.TestCase):
     def test_install_changes_only_its_own_settings(self):
         self.tool.install()
         value = self.read()
-        guard = json.loads((REPO / "mods/joro-context/guard/precompact.json").read_text(encoding="utf-8"))
+        guard = installer.guard_for(self.tool.mod)
+        self.assertIn(f"sh '{self.tool.mod.as_posix()}/guard/refuse.sh'", guard["hooks"][0]["command"])
         self.assertEqual(value["env"], {
             "CLAUDE_CODE_PLUGIN_DIRS": OTHER_MOD + os.pathsep + str(self.tool.mod), "MY_KEY": "é",
             "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "85", "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "1000000"})

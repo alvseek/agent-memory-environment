@@ -1,0 +1,2 @@
+# Read by sh, also when Windows checks it out.
+*.sh text eol=lf

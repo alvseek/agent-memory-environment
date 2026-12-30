@@ -21,15 +21,21 @@ import unittest
 
 HERE = Path(__file__).resolve().parent
 MOD = HERE.parent / "mods/joro-context"
-sys.path.insert(0, str(HERE / "joro_context_live"))
+sys.path[:0] = [str(HERE / "joro_context_live"), str(HERE.parent / "setup-scripts")]
 from claude_session import Session  # noqa: E402
+from install_joro_context import guard_for  # noqa: E402
 
 WANTED = os.environ.get("JORO_LIVE", "")
 WORDS = "river stone lamp garden window paper silver cloud market bridge winter candle forest engine harbor letter".split()
 AWAKEN = ("Call the tool mcp__munnin__awaken with domain \"tester\" (load it with ToolSearch if needed), then reply with just OK. "
           "Opening code: OPEN-7741.")
-GUARD = {"autoCompactEnabled": True,
-         "hooks": {"PreCompact": [json.loads((MOD / "guard/precompact.json").read_text(encoding="utf-8"))]}}
+
+
+def guarded(mod, **more):
+    """The settings that the installer writes, for a copy of the mod: its guard writes where that copy keeps its files."""
+    return {"autoCompactEnabled": True, "hooks": {"PreCompact": [guard_for(mod)]}, **more}
+
+
 # The client compacts by itself near 20,000 tokens.
 BACKSTOP = {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "100000", "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "20"}
 
@@ -79,6 +85,11 @@ class Lab:
             except (OSError, ValueError):
                 time.sleep(0.05)
         raise AssertionError(f"{name} cannot be read")
+
+    def trims(self):
+        """What the log says about each emergency trim."""
+        path = self.file("trims.log")
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
 
     def logs(self, part=""):
         return [e["text"] for e in self.s.events if e.get("subtype") == "ui_log" and part in e["text"]]
@@ -457,7 +468,7 @@ def write_parts(s):
 
 def backstop(root):
     lab = Lab(root, "backstop", trim_at=60, keep=0.9)
-    with lab.session(env=BACKSTOP, settings=GUARD) as s:
+    with lab.session(env=BACKSTOP, settings=guarded(lab.mod)) as s:
         write_parts(s)
         s.ask(AWAKEN)
         lab.fill("B1")
@@ -474,14 +485,14 @@ def backstop(root):
         s.wait(lambda: all(p.get("episode") for p in lab.read("memory.json")["parts"]), 45, "the background saves")
         time.sleep(1)
         return {"result": result, "in_job": in_job, "raw": raw, "acl": acl, "left": [p.name for p in lab.file("").iterdir()],
-                "memory": lab.read("memory.json"), "boundaries": lab.boundaries(), "here": lab.asked_here(),
+                "trims": lab.trims(), "memory": lab.read("memory.json"), "boundaries": lab.boundaries(), "here": lab.asked_here(),
                 "forks": lab.forks(), "bodies": " ".join(c["arguments"]["body"] for c in lab.saves())}
 
 
-def backstop_saved_later(root, name="backstop_saved_later", env=BACKSTOP, settings=GUARD):
+def backstop_saved_later(root, name="backstop_saved_later", env=BACKSTOP, more=None):
     """The forks of the backstop fail, so the part is saved from its file after a later message."""
     lab = Lab(root, name, trim_at=60, keep=0.9)
-    with lab.session(env=env, settings=settings) as s:
+    with lab.session(env=env, settings=guarded(lab.mod, **(more or {}))) as s:
         write_parts(s)
         s.ask(AWAKEN)
         lab.fill("L1")
@@ -499,7 +510,7 @@ def backstop_saved_later(root, name="backstop_saved_later", env=BACKSTOP, settin
 
 
 # Einherjar starts its workers with ask rules for every file tool, to hear of each use.
-ASK_ABOUT_FILES = {**GUARD, "permissions": {"ask": ["Read", "Edit", "Write", "NotebookEdit", "Glob", "Grep"]}}
+ASK_ABOUT_FILES = {"permissions": {"ask": ["Read", "Edit", "Write", "NotebookEdit", "Glob", "Grep"]}}
 
 
 def saved_later_in_a_worker(root):
@@ -510,33 +521,36 @@ def saved_later_in_a_worker(root):
 def saved_later_under_the_users_rule(root):
     """The same rules in a normal conversation are the user's: the save asks, is refused here, and the file stays."""
     lab = Lab(root, "saved_later_under_the_users_rule", trim_at=60, keep=0.9)
-    with lab.session(env=BACKSTOP, settings=ASK_ABOUT_FILES) as s:
+    with lab.session(env=BACKSTOP, settings=guarded(lab.mod, **ASK_ABOUT_FILES)) as s:
         write_parts(s)
         s.ask(AWAKEN)
         lab.fill("U1")
         (s.folder / "crash-forks").touch()
         s.ask(JOB, 90)
         (s.folder / "crash-forks").unlink()
-        s.ask("Say OK.")
-        s.wait(lambda: any(fork for _, _, fork in asked_by(s)), 45, "the question of the save")
+        for _ in range(4):  # the small window may fill up again, and then another part is saved without its file first
+            s.ask("Say OK.")
+            time.sleep(12)
+            if any(fork for _, _, fork in asked_by(s)):
+                break
         return {"asked": sorted({name for name, _, fork in asked_by(s) if fork})}
 
 
 def backstop_without_disk(root):
     lab = Lab(root, "backstop_without_disk", trim_at=60, keep=0.9)
-    with lab.session(env=BACKSTOP, settings=GUARD) as s:
+    with lab.session(env=BACKSTOP, settings=guarded(lab.mod)) as s:
         write_parts(s)
         s.ask(AWAKEN)
         lab.fill("W1")
         lab.file("part-1.json").mkdir()  # the raw part cannot be written
         result = s.ask(JOB, 180)
         time.sleep(2)
-        return {"result": result, "boundaries": len(lab.boundaries()), "parts": lab.read("memory.json")["parts"]}
+        return {"result": result, "boundaries": len(lab.boundaries()), "parts": lab.read("memory.json")["parts"], "trims": lab.trims()}
 
 
 def ended_before_checkpoint(root):
     lab = Lab(root, "ended", trim_at=60, keep=0.9)
-    with lab.session(env=BACKSTOP, settings=GUARD) as s:
+    with lab.session(env=BACKSTOP, settings=guarded(lab.mod)) as s:
         write_parts(s)
         s.ask(AWAKEN)
         lab.fill("E1")
@@ -558,20 +572,49 @@ def ended_before_checkpoint(root):
 
 
 def guard_alone(root):
-    folder = Path(root) / "guard_alone"
-    with Session(folder, env=BACKSTOP, settings=GUARD) as s:
+    lab = Lab(root, "guard_alone")
+    folder = lab.folder / "run"
+    lab.s = s = Session(folder, env=BACKSTOP, settings=guarded(lab.mod))  # the mod is there, and not loaded
+    with s:
         write_parts(s)
         s.ask(AWAKEN)
         result = s.ask(JOB, 180)
         logs = "".join(p.read_text(encoding="utf-8", errors="replace") for p in folder.glob("debug-*.log"))
         return {"result": result, "boundaries": [e for e in s.events if e.get("subtype") == "compact_boundary"],
-                "refused": logs.count("joro-context did not answer"), "code": s.ask("What was the opening code? Code only.")}
+                "refused": logs.count("Reactive compact blocked by PreCompact hook"), "trims": lab.trims(), "code": s.ask("What was the opening code? Code only.")}
+
+
+def broken_mod(root, name, edit):
+    """A copy of the mod with a fault in it, until its first emergency trim was refused."""
+    lab = Lab(root, name, trim_at=60, keep=0.9)
+    path = lab.mod / "hooks/register.ts"
+    path.write_text(edit(path.read_text(encoding="utf-8")), encoding="utf-8")
+    with lab.session(env=BACKSTOP, settings=guarded(lab.mod)) as s:
+        write_parts(s)
+        s.ask(AWAKEN)
+        s.send(JOB)
+        s.wait(lab.trims, 75, "a line in the log")
+        return {"trim": lab.trims()[0], "boundaries": len(lab.boundaries())}
+
+
+def mod_that_hangs(root):
+    """The client replaces a mod that never comes to an end, and asks the new one what to say."""
+    begins = "async function trimRaw($: Engine, s: Session, e: SessionCompactInput): Promise<SessionCompactResult> {\n"
+
+    def edit(text):
+        assert begins in text
+        return text.replace(begins, begins + "  if (s.id !== '') while (true) {}\n")
+    return broken_mod(root, "mod_that_hangs", edit)
+
+
+def mod_that_does_not_load(root):
+    return broken_mod(root, "mod_that_does_not_load", lambda text: text + "\nthis is no code {")
 
 
 def worker_without_memory(root):
     """A worker that awakened an agent for its rules only: Claude compacts by itself, and nothing is saved."""
     lab = Lab(root, "worker_without_memory")
-    with lab.session(env={**BACKSTOP, "EINHERJAR_WORKER": "spawn"}, settings=GUARD) as s:
+    with lab.session(env={**BACKSTOP, "EINHERJAR_WORKER": "spawn"}, settings=guarded(lab.mod)) as s:
         write_parts(s)
         s.ask(AWAKEN)
         result = s.ask(JOB, 180)
@@ -582,7 +625,7 @@ def worker_without_memory(root):
 
 SCENARIOS = {f.__name__: f for f in (
     awakened_in_parts, read_again, long_list, only_what_a_save_needs, rules_of_the_user, three_trims, backstop, typed_and_resumed, failed_save, ended_before_checkpoint, backstop_without_disk,
-    skipped_save, guard_alone, crashed_fork, without_forks, backstop_saved_later, saved_later_in_a_worker, saved_later_under_the_users_rule, lessons_to_file, spoken_retry, wrapped_up, worker_without_memory)}
+    skipped_save, guard_alone, mod_that_hangs, mod_that_does_not_load, crashed_fork, without_forks, backstop_saved_later, saved_later_in_a_worker, saved_later_under_the_users_rule, lessons_to_file, spoken_retry, wrapped_up, worker_without_memory)}
 
 
 @unittest.skipUnless(WANTED, "set JORO_LIVE=1 to run sessions that cost model tokens")
@@ -743,12 +786,12 @@ class LiveTests(unittest.TestCase):
         r = self.outcome("backstop_saved_later")
         self.assertIn("TASK-DONE", r["result"])
         self.assertEqual(r["failed"], (1, 0, ["part-1.json", "part-1.md"]))
-        self.assertEqual(r["left"], ["memory.json", "state.json"])
+        self.assertEqual(r["left"], ["memory.json", "state.json", "trims.log"])
         self.assertIn(number_of("L1"), r["body"])
 
     def test_a_save_in_a_worker_reads_its_own_file_without_a_question(self):
         r = self.outcome("saved_later_in_a_worker")
-        self.assertEqual(r["left"], ["memory.json", "state.json"])
+        self.assertEqual(r["left"], ["memory.json", "state.json", "trims.log"])
         self.assertIn(number_of("L1"), r["body"])
 
     def test_the_users_own_rule_on_files_still_asks(self):
@@ -781,13 +824,30 @@ class LiveTests(unittest.TestCase):
         accounts = [line for line in r["acl"].splitlines() if ":(" in line]
         self.assertEqual(len(accounts), 1, r["acl"])
         self.assertIn(os.environ["USERNAME"].lower(), accounts[0].lower())
-        self.assertEqual(sorted(r["left"]), ["memory.json", "state.json"])
+        self.assertEqual(sorted(r["left"]), ["memory.json", "state.json", "trims.log"])
+        self.assertEqual([(line["result"], line["by"]) for line in r["trims"]], [("trimmed", "mod")] * len(r["boundaries"]))
+        print("\ntrimmed:", json.dumps(r["trims"][0]))
         self.assertTrue(all(p.get("episode") for p in r["memory"]["parts"]))
 
     def test_backstop_that_cannot_write_trims_nothing(self):
         r = self.outcome("backstop_without_disk")
         self.assertIn("TASK-DONE", r["result"])
         self.assertEqual((r["boundaries"], r["parts"]), (0, []))
+        self.assertGreater(len(r["trims"]), 1)
+        for line in r["trims"]:
+            self.assertEqual((line["result"], line["by"]), ("refused", "mod"))
+            self.assertIn("part-1.json could not be written whole", line["why"])
+            self.assertGreater(line["tokens"], 10_000)
+        print("\nrefused by the mod:", json.dumps(r["trims"][0]))
+
+    def test_a_mod_that_hangs_is_written_down(self):
+        r = self.outcome("mod_that_hangs")
+        self.assertEqual((r["trim"]["result"], r["trim"]["by"], r["boundaries"]), ("refused", "mod", 0))
+        self.assertIn("no answer", r["trim"]["why"])
+
+    def test_a_mod_that_does_not_load_is_written_down_by_the_guard(self):
+        r = self.outcome("mod_that_does_not_load")
+        self.assertEqual((r["trim"]["result"], r["trim"]["by"], r["boundaries"]), ("refused", "guard", 0))
 
     def test_a_session_that_ended_leaves_its_part_to_the_next(self):
         r = self.outcome("ended_before_checkpoint")
@@ -803,6 +863,8 @@ class LiveTests(unittest.TestCase):
         r = self.outcome("guard_alone")
         self.assertEqual(r["boundaries"], [])
         self.assertGreater(r["refused"], 0)
+        self.assertEqual([(line["result"], line["by"]) for line in r["trims"]], [("refused", "guard")] * r["refused"])
+        print("\nrefused by the guard:", json.dumps(r["trims"][0]))
         self.assertIn("TASK-DONE", r["result"])
         self.assertIn("OPEN-7741", r["code"])
 

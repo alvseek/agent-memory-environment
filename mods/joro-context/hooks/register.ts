@@ -4,7 +4,7 @@ import {
 } from './rule'
 import { askRules, episodesIn, isEinherjarsRule, isNeeded, ownFile, place, savedAnswer, settled } from './allow'
 import { argumentsOf, bounded, isMcp, removedSources, type Removed } from './sources'
-import { argumentLine, askForCheckpoint, CHECKPOINT, NOTE, nothingToTrim, pointerText, rawText, replyNumber, shortText, type Arrival, type Part, type Request } from './words'
+import { argumentLine, askForCheckpoint, CHECKPOINT, errorText, NOTE, nothingToTrim, pointerText, rawText, reasonOf, replyNumber, shortText, withLine, type Arrival, type Part, type Request, type TrimLine } from './words'
 
 // joro-context keeps one Claude Code conversation going for days: at a limit it
 // has a fork of the conversation save the oldest part to Munnin, and only then
@@ -19,6 +19,7 @@ import { argumentLine, askForCheckpoint, CHECKPOINT, NOTE, nothingToTrim, pointe
 //   memory.json   what this mod must remember across a resume
 //   part-*.json   a raw part cut in the middle of a job, until it is in Munnin
 //   part-*.md     the same part, shortened for the agent to read
+//   trims.log     what became of each emergency trim; guard/refuse.sh writes there too
 
 type Engine = EngineInterface
 type Config = Limits & { folder: string }
@@ -102,20 +103,22 @@ let session: Session | undefined
 let opening: Promise<Session> | undefined
 let privacy: Promise<void> | undefined
 let writing: Promise<unknown> = Promise.resolve()
+/** When the client asked for the emergency trim that runs now. */
+let askedAt: number | undefined
 
 const now = async ($: Engine) => new Date(await $.clock.now()).toISOString()
-const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
 const debug = ($: Engine, text: string) => $.ui.log(text, { to: 'debug' })
 const normal = (path: string) => path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
 
+const usualFolder = async ($: Engine) => `${(await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME'))}/.joro/context`
+
 async function loadConfig($: Engine): Promise<Config> {
-  const home = (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME'))
   const given = JSON.parse(await $.fs.read(`${$.plugin.root}/config.json`).catch(() => '{}'))
   const percent = (value: unknown, usual: number) => (typeof value === 'number' && value > 0 && value < 100 ? value : usual)
   return {
     trimAt: percent(given.trim_at_percent, LIMITS.trimAt),
     keep: percent(given.keep_percent, LIMITS.keep),
-    folder: typeof given.data_folder === 'string' ? given.data_folder : `${home}/.joro/context`,
+    folder: typeof given.data_folder === 'string' ? given.data_folder : await usualFolder($),
   }
 }
 
@@ -175,6 +178,27 @@ async function remember($: Engine, s: Session) {
 const newMemory = async ($: Engine, agent: string, replies: number): Promise<Memory> => ({
   agent, agents: [agent], replies, cwd: await $.session.cwd(), parts: [], rawCount: 0, sent: {}, arrivals: [], removed: [], readers: [], aliveAt: await now($),
 })
+
+/** Whether the client left the conversation as it was, although the mod had answered the last trim. */
+const wasNotTaken = ({ before }: Memory, rows: readonly SessionMessage[]) =>
+  before !== undefined && rows.some(row => row.handle !== undefined && before.includes(row.handle))
+
+/** Adds a line to this session's log. Never throws, and never holds up a trim for long: a trim matters more than its log. */
+async function note($: Engine, line: Pick<TrimLine, 'result' | 'by' | 'why'>) {
+  const write = async () => {
+    const now = Date.now()
+    const { context } = await $.session.usage()
+    const folder = await settings($).then(({ folder }) => folder, () => usualFolder($))
+    const path = `${folder}/${await $.session.id()}/trims.log`
+    const log = (await $.fs.exists(path)) ? await $.fs.read(path) : ''
+    const { result, by, why } = line
+    await $.fs.write(path, withLine(log, {
+      at: new Date(now).toISOString(), result, by, tokens: context.tokens ?? null,
+      ...(by === 'mod' && askedAt !== undefined && { ms: now - askedAt }), ...(why !== undefined && { why }),
+    }))
+  }
+  await Promise.race([write(), $.clock.sleep(1000)]).catch(error => debug($, `joro-context: trims.log, ${errorText(error)}`))
+}
 
 /** The conversation as it stands, each row with its handle. Other reads also answer rows that a trim removed. */
 async function allRows($: Engine, id: string): Promise<SessionMessage[]> {
@@ -480,8 +504,11 @@ async function trimRaw($: Engine, s: Session, e: SessionCompactInput): Promise<S
   const rows = cutRows(e.messages, choice)
   const number = memory.rawCount + 1
   const base = `${await folderOf($, s.id)}/part-${number}`
-  await writeWhole($, `${base}.json`, rawText(rows, memory.arrivals))
-  await writeWhole($, `${base}.md`, shortText(rows, memory.arrivals))
+  for (const [kind, text] of [['json', rawText(rows, memory.arrivals)], ['md', shortText(rows, memory.arrivals)]] as const) {
+    await writeWhole($, `${base}.${kind}`, text).catch(error => {
+      throw new Error(`part-${number}.${kind} could not be written whole: ${errorText(error)}`)
+    })
+  }
 
   // Messages typed during this job hang on tool results; repeat those that go.
   const start = e.messages.findIndex(row => row.handle !== undefined && row.handle === s.request[0])
@@ -740,12 +767,22 @@ export const register: Register = on => {
 
   on('session.compact', async ($, e, next) => {
     if (!(await isAllowedToSave($))) return next(e)
-    if (e.trigger === 'precompute') return { skip: 'joro-context: not needed' }
+    if (e.trigger === 'precompute') {
+      if (e.agentId === undefined) await note($, { result: 'refused', by: 'mod', why: 'asked for ahead of time, which this mod does not do' })
+      return { skip: 'joro-context: not needed' }
+    }
     const s = e.agentId === undefined ? await current($) : undefined
     if (e.trigger === 'auto') {
+      // An agent in the background is left alone, and its many questions are not noted.
+      if (!s) return { skip: 'joro-context: automatic compaction is off here' }
+      askedAt = Date.now() // no call to the client: the log must not be able to stop a trim
+      if (s.memory && wasNotTaken(s.memory, e.messages)) await note($, { result: 'not taken', by: 'client', why: 'the client left the conversation as it was after the last trim' })
       // Without an awakened agent there is nowhere to save, so nothing is compacted.
-      if (!s?.memory) return { skip: 'joro-context: automatic compaction is off here' }
-      return orAsBefore(s, () => trimRaw($, s, e))
+      const done = s.memory
+        ? await orAsBefore(s, () => trimRaw($, s, e))
+        : { skip: 'joro-context: automatic compaction is off here, because no agent awakened' }
+      await note($, done.skip === undefined ? { result: 'trimmed', by: 'mod' } : { result: 'refused', by: 'mod', why: done.skip.replace('joro-context: ', '') })
+      return done
     }
     if (!s?.memory) return next(e)
     const { approved } = s
@@ -755,8 +792,9 @@ export const register: Register = on => {
     if ('why' in choice) return { skip: nothingToTrim(choice.why, (await settings($)).keep) }
     later($, () => start($, s, choice))
     return { skip: 'Saving to Munnin first. You can go on; this conversation is trimmed as soon as that has succeeded.' }
-  }).catch(($, e, next) => {
+  }).catch(async ($, e, next) => {
     debug($, `joro-context: ${errorText(next.error)}`)
+    if (e.trigger === 'auto' && e.agentId === undefined) await note($, { result: 'refused', by: 'mod', why: reasonOf(next.error) })
     return { skip: 'joro-context could not save this conversation, so it was left as it is' }
   })
 }

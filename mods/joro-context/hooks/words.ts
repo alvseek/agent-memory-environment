@@ -107,6 +107,38 @@ export const askForCheckpoint = ({ reply, session, episode, what }: Request): st
     'Then say in one line that it is saved, or that it failed, and stop.',
   ].join('\n\n')
 
+/** What became of one emergency trim: a line of trims.log. */
+export type TrimLine = {
+  at: string
+  result: 'trimmed' | 'refused' | 'not taken'
+  /** Who said so. The guard writes the same form, in guard/refuse.sh. */
+  by: 'mod' | 'guard' | 'client'
+  tokens: number | null
+  /** How long the mod took. */
+  ms?: number
+  why?: string
+}
+
+const TRIM_LINES = 200
+
+/** The log with one more line, and without its oldest ones when it has grown long. */
+export const withLine = (log: string, line: TrimLine): string =>
+  [...log.split('\n').filter(each => each.trim() !== '').slice(1 - TRIM_LINES), JSON.stringify(line)].join('\n') + '\n'
+
+/** The words of an error. The client hands a failed hook's error on as a plain object. */
+export const errorText = (error: unknown): string => {
+  const { kind, message } = (error ?? {}) as { kind?: unknown; message?: unknown }
+  if (kind === 'timeout') return `the mod ran out of time${typeof message === 'string' ? `: ${message}` : ''}`
+  return typeof message === 'string' ? message : String(error)
+}
+
+/** An error for the log, on one line. A parser quotes the text that it could not read, so of that only the kind is told. */
+export const reasonOf = (error: unknown): string => {
+  const text = errorText(error)
+  const isParser = (error as { name?: unknown } | undefined)?.name === 'SyntaxError' || /\bJSON\b/.test(text)
+  return isParser ? 'a file of the mod could not be read as JSON' : cutShort(text.replace(/\s+/g, ' '), 300)
+}
+
 const day = (iso: string) => iso.slice(0, 16).replace('T', ' ')
 const dates = (part: Part) => `${day(part.from)} to ${day(part.to)} UTC`
 

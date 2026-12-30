@@ -99,6 +99,29 @@ Under `~/.joro/context/<session id>/`, readable by your Windows account alone:
 | `state.json` | Session id, reply number, measured size, and where the last save ended. No conversation text. For other Joro tools. |
 | `memory.json` | What the mod needs after a resume, including messages that arrived during a job and the list of removed sources |
 | `part-N.json`, `part-N.md` | A part cut in the middle of a job, whole and shortened. Removed once it is in Munnin. |
+| `trims.log` | What became of each emergency trim; see below. No conversation text. |
+
+## Why was an emergency trim refused?
+
+Each time Claude asks for one, `trims.log` in the session's folder gets a line. The last 200 or so are kept. To read the newest ones of all sessions:
+
+```powershell
+Get-ChildItem "$HOME\.joro\context\*\trims.log" | Sort-Object LastWriteTime | Select-Object -Last 1 | Get-Content -Tail 20
+```
+
+```text
+{"at":"2026-01-05T09:12:31.204Z","result":"trimmed","by":"mod","tokens":834112,"ms":251}
+{"at":"2026-01-05T11:40:02.518Z","result":"refused","by":"mod","tokens":835090,"ms":64,"why":"no safe cut"}
+{"at":"2026-01-05T11:41:17Z","result":"refused","by":"guard","tokens":841377,"why":"the mod did not answer, although it worked in this session before"}
+```
+
+| `by` | Meaning |
+|---|---|
+| `mod` | The mod answered. `why` is `small enough`, `no safe cut`, that no agent awakened, that Claude asked ahead of time, or an error in its own words, such as a file that could not be written. `ms` is how long it took. |
+| `guard` | The mod gave no answer at all, most likely because it was not loaded. The guard refused, so that Claude's own summary does not replace the conversation. |
+| `client` | `not taken`: the mod had answered the trim before this one, and Claude Code left the conversation as it was. |
+
+`tokens` is the size after Claude's last answer, or `null` when that is not known. No line at all means that Claude did not ask, that the log could not be written, or that Claude Code ended before the mod did. A mod that hangs is replaced by Claude Code after 20 seconds and then gets its line. Agents in the background are not noted, nor are trims that follow a normal save.
 
 ## Known limits
 

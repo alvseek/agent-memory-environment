@@ -25,7 +25,7 @@ import uuid
 
 SOURCE = Path(__file__).resolve().parents[1] / "mods/joro-context"
 FILES = (".claude-plugin/plugin.json", "hooks/hooks.json", "hooks/allow.ts", "hooks/register.ts", "hooks/rule.ts",
-         "hooks/sources.ts", "hooks/words.ts", "guard/precompact.json", "README.md")
+         "hooks/sources.ts", "hooks/words.ts", "guard/precompact.json", "guard/refuse.sh", "README.md")
 LIMITS = {"trim_at_percent": 70, "keep_percent": 50}
 PLUGIN_DIRS = "CLAUDE_CODE_PLUGIN_DIRS"
 # Settings with one value: where, and what it becomes. None removes it.
@@ -99,6 +99,15 @@ def with_guard(settings, guard, wanted):
         write(settings, ("hooks", "PreCompact"), ([guard, *kept] if wanted else kept) or None)
 
 
+def guard_for(mod):
+    """The guard, which finds its script in the mod's folder. Without the script it still refuses."""
+    guard = json.loads((SOURCE / "guard/precompact.json").read_text(encoding="utf-8"))
+    place = Path(mod).as_posix().replace("'", "'\\''")  # it stands in single quotes there
+    for hook in guard["hooks"]:
+        hook["command"] = hook["command"].replace("MOD_FOLDER", place)
+    return guard
+
+
 class Installer:
     def __init__(self, settings, folder):
         self.settings = Path(settings)
@@ -127,7 +136,7 @@ class Installer:
     def install(self):
         before, value = self.load()
         previous = self.installed()
-        guard = json.loads((SOURCE / "guard/precompact.json").read_text(encoding="utf-8"))
+        guard = guard_for(self.mod)
         # The first install knows what was there before; a repeat must not forget it.
         original = previous["original"] if previous else [[list(path), read(value, path)] for path in VALUES]
         files = {}

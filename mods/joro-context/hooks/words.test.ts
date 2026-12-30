@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 import type { Row } from './rule'
-import { askForCheckpoint, LONG, pointerText, rawText, replyNumber, shortText, type Part } from './words'
+import { askForCheckpoint, LONG, pointerText, rawText, replyNumber, shortText, type Part, reasonOf } from './words'
 
 const saved: Part = { from: '2026-12-24T08:00:00.000Z', to: '2026-12-25T09:30:00.000Z', episode: 'e-1' }
 const raw: Part = { from: '2026-12-25T09:30:00.000Z', to: '2026-12-26T10:00:00.000Z', file: 'C:/x/part-1.md' }
@@ -69,4 +69,12 @@ test('the raw file holds everything, the shortened copy cuts only tool text and 
   expect(short).toContain('## Result (error)')
   expect(short).toContain('typed meanwhile')
   expect(short.includes('not here')).toBe(false)
+})
+
+test('an error stands in the log in its own words, short, and never with what a parser quotes', async () => {
+  expect(reasonOf({ kind: 'throw', message: 'EBUSY:\n the file is held', budget: 5 })).toBe('EBUSY: the file is held')
+  expect(reasonOf(new Error('x'.repeat(900))).length).toBe(300)
+  expect(reasonOf({ kind: 'timeout', budget: 5 })).toBe('the mod ran out of time')
+  expect(reasonOf({ kind: 'throw', message: 'JSON Parse error: Unexpected identifier "secret"', budget: 5 })).not.toContain('secret')
+  expect(reasonOf(undefined)).toBe('undefined')
 })

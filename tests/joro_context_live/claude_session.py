@@ -10,6 +10,9 @@ import time
 import uuid
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "joro_voice"))
+import apart  # noqa: E402
+
 CLAUDE = Path(os.environ.get(
     "JORO_CLAUDE_EXE",
     Path.home() / ".vscode/extensions/anthropic.claude-code-2.1.357-win32-x64/resources/native-binary/claude.exe"))
@@ -43,7 +46,8 @@ class Session:
                    *(["--settings", json.dumps(settings)] if settings else [])]
         for mod in mods:
             command += ["--plugin-dir", str(mod)]
-        clean = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ANTHROPIC", "DISABLE_", "EINHERJAR_"))}
+        clean = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ANTHROPIC", "DISABLE_"))}
+        clean = apart.environment(self.folder, clean)  # no worker of this PC can be seen or stopped
         self.events = []
         self.asked = []  # every permission question, as the client put it
         self._writing = threading.Lock()
