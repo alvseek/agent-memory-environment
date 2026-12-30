@@ -81,6 +81,87 @@ class DrawingTests(unittest.TestCase):
                 self.assertEqual(margin, {ground})
                 self.assertNotEqual(set(drawn[lines[-1][0].top * width * 4:(lines[-1][0].top + tall) * width * 4]), set(ground))
 
+    def look(self, view, window, at, scale=1.75):
+        """The open bar's height, where the reply stands, and the status, which stands right above it."""
+        _, height, shapes = window._layout(scale, False, at)
+        texts = [shape for shape in shapes if isinstance(shape, panel.Text)]
+        reply = next(number for number, shape in enumerate(texts) if shape.text == "Done")
+        return height, texts[reply].top, texts[reply - 1] if texts[reply - 1].text != view.said else None
+
+    def bar(self):
+        view = bar.View(read_key="Ctrl + Caps Lock")
+        window = bar.Window(view, lambda: 0.0)
+        self.addCleanup(window.close)
+        view.change(0, control={"state": "running"}, said="Publish it.", reply="**Done**. It is published.\n\nMore.")
+        return view, window
+
+    def test_the_reply_does_not_move_when_the_status_comes_changes_fades_and_has_gone(self):
+        for scale in (1.0, 1.25, 1.5, 1.75, 2.0):
+            with self.subTest(scale=scale):
+                view, window = self.bar()
+                height, top, status = self.look(view, window, 0, scale)          # the spot is there before the first status
+                self.assertIsNone(status)
+                places, colours = {(height, top)}, []
+                view.change(0, waiting=1)
+                places.add(self.look(view, window, 0, scale)[:2])
+                view.change(0, waiting=0)
+                for state in ("began", "his", "asked", "thinks", "again", "writes"):
+                    view.worked(1, {"now": state, "count": 3})
+                    places |= {self.look(view, window, at, scale)[:2] for at in (1, 30)}
+                view.worked(3, {"now": "answer"})
+                for step in range(0, 1000, 5):
+                    height, top, status = self.look(view, window, 3 + step / 100, scale)
+                    places.add((height, top))
+                    colours += [status.colour] if status else []
+                self.assertEqual(len(places), 1, places)
+                self.assertEqual(colours[:100], [bar.COLOURS["green"]] * 100)     # five seconds
+                self.assertEqual((len(colours), len(set(colours))), (120, 20))    # and then another shade each time
+                view.worked(20, {"now": "began"})                                # the next message uses the same spot
+                self.assertEqual({self.look(view, window, 20, scale)[:2]}, places)
+
+    def test_every_status_fits_one_line(self):
+        view, window = self.bar()
+        # The widest names among the tools of Claude Code and of the servers in use.
+        names = "ReadMcpResourceDirTool", "AskUserQuestion", "mcp__claude_ai_Gmail__apply_sensitive_message_label"
+        for scale in (1.0, 1.25, 1.5, 1.75, 2.0):
+            one = self.look(view, window, 0, scale)[:2]
+            for state in ("asked", "thinks", "writes", "tool", "wants", "again", "answer", "aborted", "error", "refusal"):
+                for is_his, long in itertools.product((False, True), names):
+                    view.worked(0, {"now": "began"})
+                    if is_his:
+                        view.worked(0, {"now": "his"})
+                    view.worked(36_000 - 700, {"now": state, "name": long, "count": 12})
+                    for at in (36_000 - 700, 36_000):                            # ten hours, and eleven minutes without a sign
+                        self.assertEqual(self.look(view, window, at, scale)[:2], one, (scale, state, view.work.line(at)))
+            for count in (1, 2, 12):
+                view.change(0, waiting=count)
+                self.assertEqual(self.look(view, window, 0, scale)[:2], one, (scale, view.waiting_line()))
+            view.change(0, waiting=0)
+
+    def test_a_bar_that_opens_again_has_the_empty_spot(self):
+        view, window = self.bar()
+        before = self.look(view, window, 0)[:2]
+        view.worked(0, {"now": "began"})
+        view.worked(1, {"now": "error"})
+        view.work.forget_end()                                                   # it was the dot meanwhile
+        height, top, status = self.look(view, window, 2)
+        self.assertEqual(((height, top), status), (before, None))
+
+    def test_an_end_that_the_bar_closed_over_does_not_come_back(self):
+        now = [0.0]
+        view = bar.View(idle_seconds=12)
+        window = bar.Window(view, lambda: now[0])
+        self.addCleanup(window.close)
+        window._window.show = lambda *_: None                          # stays unseen
+        for state in ("began", "his", "error"):
+            view.worked(0, {"now": state})
+        window.draw()
+        self.assertIn("error", view.work.line(5))
+        now[0] = 13.0
+        window.draw()
+        view.change(14, note="Something else.")
+        self.assertEqual(view.work.line(14), "")
+
 
 if __name__ == "__main__":
     unittest.main()

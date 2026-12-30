@@ -73,6 +73,12 @@ def shortened(parts, most):
     return *cut[:-1], (cut[-1][0] + "…", cut[-1][1])
 
 
+def _between(first, second, part):
+    """The colour that lies this far, from 0 to 1, on the way from one to the other."""
+    both = [[int(each[at:at + 2], 16) for at in (1, 3, 5)] for each in (first, second)]
+    return "#" + "".join(f"{round(a + (b - a) * part):02x}" for a, b in zip(*both, strict=True))
+
+
 class View:
     """What the bar shows. Knows nothing of windows."""
 
@@ -113,6 +119,12 @@ class View:
         """Which dot of the ring is bright: it turns while something is known to go on. None: it stands still."""
         return int(now / _STEP) % _DOTS if self.work.is_well(now) else None
 
+    def pace(self, now):
+        """Seconds until the bar is worth another look: often only while something in it moves."""
+        if self.is_small(now):
+            return 0.25
+        return 0.05 if 0 < self.work.faded(now) < 1 else _STEP if self.ring(now) is not None else 0.25
+
     def _shown(self):
         return bridge.describe(self.control), self.said, self.reply, self.note, self.question, self.listening, self.is_open, self.to_box, self.unsent, self.waiting, self.is_writing, self.has_draft
 
@@ -142,7 +154,11 @@ class View:
         if not self.waiting:
             return ""
         what = "Received" if self.waiting == 1 else f"{self.waiting} messages received"
-        return f"{what}, not yet with Claude. Waits for the running step to end"
+        return f"{what}, not yet with Claude. Waits for the running step to end" if self.waiting == 1 else f"{what}, not yet with Claude"
+
+    def status_line(self, now):
+        """One line for all of it: his words that wait stand in the place of what Claude does meanwhile."""
+        return self.waiting_line() or self.work.line(now)
 
     def said_line(self):
         text = " ".join(f"{self.unsent} {self.said if self.listening or not self.unsent else ''}".split())
@@ -181,7 +197,9 @@ class Window:
         work, scale = self._windows.monitor(self._which)
         now = self._clock()
         is_small = view.is_small(now)
-        state = (work, scale, is_small, view._shown(), None if is_small else (view.work.line(now), view.work.is_well(now)))
+        if is_small:
+            view.work.forget_end()
+        state = (work, scale, is_small, view._shown(), None if is_small else (view.status_line(now), view.work.is_well(now), self._colour_of_status(now)))
         if state == self._drawn:
             if self._ring and view.ring(now) is not None:
                 area, make = self._ring
@@ -218,26 +236,31 @@ class Window:
         for text, fill, size, weight in ((who, COLOURS[colour], 13, True), (view.question, COLOURS["pink"], 15, True), (view.listening_line(), signal, 14, False),
                                          (view.note, COLOURS["yellow"], 13, False), (view.said_line(), _TEXT, 15, False),
                                          (view.draft_line(), COLOURS["yellow"], 13, False),
-                                         (view.waiting_line(), COLOURS["yellow"], 13, False),
-                                         (view.work.line(now), self._colour_of_work(now), 13, "work"),
+                                         (view.status_line(now), self._colour_of_status(now), 13, "status"),
                                          (view.reply_parts(), _FAINT, 14, None), (view.more_line(), _LISTENING, 13, False)):
             if text:
                 parts = text if weight is None else ((text, weight is True),)
                 made, tall = self._window.flow(dot, top, width - dot - unit(12), parts, fill, unit(size))
-                if weight == "work" and view.work.is_running:
+                if weight == "status" and view.work.is_running:
                     shapes += self._ring_at(dot // 2, top + unit(13) * 2 // 3, unit, view.ring(now))
                 shapes += made
                 top += tall + unit(4)
+            elif weight == "status" and view.reply:
+                # Its spot stays, so that the reply below never moves when the status comes or goes.
+                top += self._window.flow(dot, 0, width, (("The status", False),), fill, unit(size))[1] + unit(4)
         height = top + unit(4)
         if view.listening or view.unsent:
             shapes.append(panel.Box(0, 0, unit(4), height, signal))
         return width, height, shapes
 
-    def _colour_of_work(self, now):
+    def _colour_of_status(self, now):
         work = self._view.work
+        if self._view.waiting:
+            return COLOURS["yellow"]
         if work.is_running:
             return _LISTENING if work.is_well(now) else COLOURS["yellow"]
-        return {"answer": COLOURS["green"], "error": COLOURS["red"]}.get(work.state, COLOURS["yellow"])
+        colour = {"answer": COLOURS["green"], "error": COLOURS["red"]}.get(work.state, COLOURS["yellow"])
+        return _between(colour, _BACK, work.faded(now))
 
     def _ring_at(self, across, down, unit, bright):
         """Eight dots in a ring, one bright and the ones behind it fading. All yellow when it stands still."""

@@ -78,18 +78,18 @@ You can speak while the box is open, and Caps Lock alone, held or tapped, works 
 
 ### While you wait for the answer
 
-One line in the bar tells how the reply goes on, with the time since it began. The ring beside it turns only while something is known to go on.
+One line between your message and the reply tells how the reply goes on, with the time since it began. Its spot stays free when there is nothing to tell, so that the reply below it does not move. The ring beside it turns only while something is known to go on.
 
 | The bar says | What is known |
 |---|---|
-| "Received, not yet with Claude" | Your message waits for the running step to end; see below |
+| "Received, not yet with Claude" | Your message waits for the running step to end; see below. It stands here instead of what Claude does meanwhile |
 | "Your message is in the conversation. Waiting for Claude" | It is in, a request is on its way, and nothing came back yet |
 | "Claude thinks", "Claude writes", "Claude runs Bash" | Pieces of the answer arrive, or a tool runs |
 | Yellow: "No sign for 0:20" | Nothing arrived for 15 seconds or more. Long thinking usually sends something every second or two; a dead line and a slow server look the same until the client gives up on the request |
-| Yellow: "No answer from Claude's server ... trying again" | A request failed. The client tries up to ten times and does not tell the mod why |
-| Yellow: "Bash has not begun. It may wait for you" | Claude called a tool that did not start within 3 seconds, most often because it asks for your permission |
-| Green: "The reply is complete" | The turn is over. What Claude says between two tools does not end it |
-| "Stopped", or red "Ended with an error" | No more is coming |
+| Yellow: "No internet, or Claude is overloaded. Trying again (4)" | A request failed. The client tries up to ten times and does not tell the mod why |
+| Yellow: "Bash waits. Look at Claude's panel" | Claude called a tool that did not start within 3 seconds, most often because it asks for your permission |
+| Green: "The reply is complete" | The turn is over. What Claude says between two tools does not end it. The line fades out after five seconds and leaves its spot empty |
+| "Stopped", or red "Ended with an error" | No more is coming. It stays until the bar shrinks to the dot, or your next message |
 
 While a message that you sent from here is being answered, the bar stays open. For one that you typed in Claude's own panel it shows the same, but shrinks as usual.
 

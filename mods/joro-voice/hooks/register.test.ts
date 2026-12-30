@@ -258,7 +258,7 @@ describe('how the reply goes on', () => {
     await step($, {})
     const run = $.tool.run({ tool: 'Bash', tool_use_id: 'u1' } as any)
     await settle()
-    void $.tool.run({ tool: 'Read', tool_use_id: 'u9', agentId: 'a1' } as any)
+    const other = $.tool.run({ tool: 'Read', tool_use_id: 'u9', agentId: 'a1' } as any)
     await settle()
     expect(worked(seen)).toEqual(['began', 'asked', 'writes', 'wants Bash 2', 'tool Bash 1'])
     ends.get('u1')!({ result: {} })
@@ -269,6 +269,8 @@ describe('how the reply goes on', () => {
     await $.turn.complete({ turnId: 't1', answer: '', durationMs: 1, isAborted: true, reason: 'aborted' } as any)
     await settle()
     expect(worked(seen).slice(-2)).toEqual(['wants Edit 1', 'aborted'])
+    ends.get('u9')!({ result: {} })
+    await other
   })
   test('voice that is switched on during a turn knows of it', async ($, on) => {
     const { seen, talk, settle } = world($, on)

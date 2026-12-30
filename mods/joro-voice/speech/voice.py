@@ -462,7 +462,7 @@ class Program:
             self._box.turn(self._window.below())
         if is_news or warning or now >= self._next_draw:
             self._window.draw()
-            self._next_draw = now + (0.25 if self._view.ring(now) is None or self._view.is_small(now) else 0.125)
+            self._next_draw = now + self._view.pace(now)
 
 
 def main():

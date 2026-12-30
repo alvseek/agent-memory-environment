@@ -64,15 +64,15 @@ def run(root, word):
 
 
 IN = "Your message is in the conversation. Waiting for Claude"
-FAILED = "No answer from Claude's server: no internet, or it is overloaded. Failed {}, trying again".format
+FAILED = "No internet, or Claude is overloaded. Trying again ({})".format
 END = "The reply is complete"
 # The first line may stand for a moment before the client says that the message is in.
 EXPECTED = {
     "HELLO": [IN, "Claude writes", END],
     "SLOW": [IN, "Claude thinks", "Claude writes", END],
     "SILENT": [IN, "Claude writes", END],
-    "BUSY": [IN, FAILED("once"), FAILED("2 times"), IN, "Claude writes", END],
-    "CUT": [IN, "Claude writes", FAILED("once"), "Waiting for Claude", "Claude writes", END],
+    "BUSY": [IN, FAILED(1), FAILED(2), IN, "Claude writes", END],
+    "CUT": [IN, "Claude writes", FAILED(1), "Waiting for Claude", "Claude writes", END],
     "BAD": [IN, "Ended with an error"],
     "TOOL": [IN, "Claude writes", "Claude works", "Claude runs Bash", "Waiting for Claude", "Claude writes", END],
     "STOP": [IN, "Stopped"],
@@ -97,7 +97,7 @@ class ProgressTests(unittest.TestCase):
                     between = [each for each in found[:-2] if each not in (IN, "Waiting for Claude")]
                     self.assertEqual(found[-2:], ["Claude writes", END], found)
                     self.assertGreater(len(between), 1, found)
-                    self.assertTrue(all(each.startswith("No answer from Claude's server") for each in between), found)
+                    self.assertTrue(all(each.startswith("No internet, or Claude is overloaded") for each in between), found)
                     continue
                 skippable = {IN, "Claude works", "Waiting for Claude", "Claude writes"}  # may pass too fast to be seen
                 expected = EXPECTED[word]

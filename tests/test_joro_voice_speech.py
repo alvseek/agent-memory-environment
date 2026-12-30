@@ -560,7 +560,22 @@ class ProgressTests(unittest.TestCase):
         self.assertTrue(self.work.is_well(171 + 3600))                # a tool may take long, and it does run
         self.assertEqual(self.work.line(171 + 3600), "Claude runs Bash and 2 more · 1:01:11")
         self.assertEqual(self.told(3800, "answer"), "The reply is complete, after 1:01:40")
-        self.assertEqual((self.work.line(9999), self.work.is_running, self.work.is_well(3800)), ("The reply is complete, after 1:01:40", False, False))
+        self.assertEqual((self.work.is_running, self.work.is_well(3800)), (False, False))
+
+    def test_a_good_end_fades_and_the_others_stay(self):
+        for state in ("answer", "aborted", "error", "refusal"):
+            self.told(0, "began")
+            line = self.told(10, state)
+            seen = [(now, self.work.line(now) == line, round(self.work.faded(now), 2)) for now in (15, 15.5, 15.9, 16, 999)]
+            if state == "answer":
+                self.assertEqual(seen, [(15, True, 0), (15.5, True, 0.5), (15.9, True, 0.9), (16, False, 1), (999, False, 1)])
+            else:
+                self.assertEqual(seen, [(now, True, 0) for now in (15, 15.5, 15.9, 16, 999)])
+            self.work.forget_end()
+            self.assertEqual(self.work.line(11), "")
+        self.told(0, "began")
+        self.work.forget_end()                                        # a reply that goes on is not forgotten
+        self.assertTrue(self.work.is_running)
 
     def test_silence_is_named_with_its_length_and_nothing_moves(self):
         for state in ("asked", "thinks", "writes"):
@@ -577,17 +592,26 @@ class ProgressTests(unittest.TestCase):
         self.told(0, "began")
         self.told(0, "his")
         line = self.told(1, "again", count=1)
-        self.assertIn("no internet, or it is overloaded. Failed once, trying again", line)
-        self.assertIn("Failed 4 times", self.told(5, "again", count=4))
+        self.assertEqual(line, "No internet, or Claude is overloaded. Trying again (1) · 0:01")
+        self.assertIn("Trying again (4)", self.told(5, "again", count=4))
         self.assertFalse(self.work.is_well(5))
         self.assertIn("Your message is in the conversation", self.told(9, "asked"))  # nothing came from Claude yet
         self.assertIn("error", self.told(9, "error"))
+
+    def test_silence_after_his_message_still_says_that_it_is_in(self):
+        self.told(0, "began")
+        self.told(0, "his")
+        self.assertEqual(self.work.line(20), "Your message is in. No sign for 0:20 · 0:20")
+
+    def test_names_of_tools_are_short(self):
+        self.assertEqual([progress.tool_name(name) for name in ("Bash", "mcp__munnin__get_memory", "mcp__claude_ai_Docs__apply_sensitive_label")],
+                         ["Bash", "get_memory", "apply_sensitive_l…"])
 
     def test_a_tool_that_does_not_begin_may_wait_for_him(self):
         self.told(0, "began")
         self.assertEqual(self.told(1, "wants", name="Bash", count=1), "Claude works · 0:01")
         self.told(3, "wants", name="Bash", count=1)
-        self.assertEqual(self.work.line(4), "Bash has not begun. It may wait for you in Claude's panel · 0:04")
+        self.assertEqual(self.work.line(4), "Bash waits. Look at Claude's panel · 0:04")
 
     def test_news_of_a_turn_that_nobody_knows_of_shows_nothing(self):
         for state in ("thinks", "his", "answer", "again"):
@@ -609,6 +633,16 @@ class ProgressTests(unittest.TestCase):
         self.assertIsNotNone(view.ring(5000))
         view.worked(5000, {"now": "error"})
         self.assertEqual((view.is_small(5011), view.is_small(5013), view.ring(5001)), (False, True, None))
+
+    def test_it_is_looked_at_often_only_while_something_moves(self):
+        view = bar.View(idle_seconds=12, reply_seconds=60)
+        for now, state in ((0, "began"), (0, "his"), (1, "thinks")):
+            view.worked(now, {"now": state})
+        self.assertEqual((view.pace(2), view.pace(20)), (0.125, 0.25))  # the ring turns; no sign, and it stands still
+        view.change(30, reply="**Done**.")
+        view.worked(30, {"now": "answer"})
+        self.assertEqual([view.pace(now) for now in (31, 35.5, 36, 89, 91)], [0.25, 0.05, 0.25, 0.25, 0.25])
+        self.assertEqual((view.is_small(89), view.is_small(91)), (False, True))   # the reply keeps its minute
 
 
 class ListeningSettingsTests(unittest.TestCase):
