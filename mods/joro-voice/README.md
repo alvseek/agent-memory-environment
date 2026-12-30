@@ -65,7 +65,7 @@ If the box cannot take them, because the conversation is not visible or Claude s
 
 ### Reading the whole reply
 
-The bar shows the first paragraph of the latest reply. Claude is asked to begin with one or two short sentences that carry the answer, and to write the complete reply after them. When there is more, the bar says so.
+The bar shows the first paragraph of the latest reply, with its bold words in bold. Claude is asked to begin with one or two short sentences that carry the answer, and to write the complete reply after them. When there is more, the bar says so.
 
 Ctrl + Caps Lock opens the conversation in VS Code as one Markdown page: the newest exchange at the bottom, in it first what you said or typed, then the complete reply. What you say or type always begins a new exchange, also in the middle of a reply, and what Claude writes after it stands below it. Spoken words that still wait are there at once, marked "waiting, not yet with Claude"; words you typed in Claude's panel during a reply appear when they go in, because the client tells of them only then. The page follows every reply until voice ends, and goes on when you switch voice on again in the same conversation, also after a restart.
 
@@ -218,7 +218,7 @@ An accent is still harder than none: twelve such speakers reading 69 words each 
 ```powershell
 claude plugin validate mods/joro-voice
 claude plugin test mods/joro-voice
-python -m unittest tests.test_joro_voice_speech tests.test_joro_voice_installer
+python -m unittest tests.test_joro_voice_speech tests.test_joro_voice_bar_drawing tests.test_joro_voice_installer
 $env:JORO_LIVE = "1"; python -m unittest tests.test_joro_voice_live -v     # real sessions, costs tokens
 
 # With the real engine and synthetic speech; none of these opens the microphone or catches a key
@@ -226,6 +226,7 @@ powershell -File tests/joro_voice/make_speech.ps1 -Folder $env:TEMP\joro-speech
 python tests/joro_voice/measure.py $env:TEMP\joro-speech
 $env:JORO_VOICE_WAV = "$env:TEMP\joro-speech"; python -m unittest tests.test_joro_voice_whole -v
 # To try another engine folder or model first: JORO_VOICE_ENGINE, JORO_VOICE_MODEL
+python tests/joro_voice/bar_picture.py bar.png 1.75 "**Done**. It works."   # draws the bar into a file and shows nothing
 python tests/joro_voice/bar_check.py                                       # shows the bar for a second; do not switch windows meanwhile
 ```
 

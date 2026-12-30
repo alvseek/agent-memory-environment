@@ -8,6 +8,8 @@ activates its first window by itself, and that takes the keyboard away from the 
 import ctypes
 from ctypes import wintypes
 from dataclasses import dataclass
+import functools
+import re
 
 _TRAITS = {"no activation": 0x08000000, "layered": 0x00080000, "tool window": 0x00000080, "clicks pass": 0x00000020, "topmost": 0x00000008}
 _NOT_IN_PICTURES = 0x11              # WDA_EXCLUDEFROMCAPTURE
@@ -95,6 +97,48 @@ def _colour(text):
     return red | green << 8 | blue << 16
 
 
+def broken(parts, width, wide):
+    """Text in parts as lines of parts, broken at spaces. `wide(text, is_bold)` says how wide a piece is."""
+    def joined(line, more):
+        """One piece for each weight, because letters are set closer or wider by their neighbours."""
+        line = list(line)
+        for text, is_bold in more:
+            if line and line[-1][1] == is_bold:
+                line[-1] = line[-1][0] + text, is_bold
+            else:
+                line.append((text, is_bold))
+        return line
+
+    def fits(line):
+        return sum(wide(*piece) for piece in line) <= width
+    words = [[]]  # each is a space, or pieces without one: a weight may change inside a word
+    for text, is_bold in parts:
+        for piece in re.findall(r" |[^ ]+", text):
+            if piece == " ":
+                words += [[(piece, is_bold)], []]
+            else:
+                words[-1].append((piece, is_bold))
+    lines, line, space = [], [], []
+    for word in words:
+        if word and word[0][0] == " ":
+            space = word
+            continue
+        longer = joined(line, space + word)
+        if line and not fits(longer):
+            lines.append(line)
+            longer = word
+        if not fits(longer):  # a word wider than a line, such as a long path, goes on in the next one
+            line = []
+            for letter in ((letter, is_bold) for text, is_bold in longer for letter in text):
+                if line and not fits(joined(line, [letter])):
+                    lines.append(line)
+                    line = []
+                line = joined(line, [letter])
+        else:
+            line = longer
+    return [*lines, line] if line else lines
+
+
 class Panel:
     """Belongs to the thread that makes it, which must call `pump` often."""
 
@@ -138,13 +182,28 @@ class Panel:
         before = gdi.SelectObject(device, self._font(shape.size, shape.is_bold))
         height = user.DrawTextW(device, shape.text, -1, ctypes.byref(area), _WRAP | flags)
         gdi.SelectObject(device, before)
-        return height
+        return height, area.right - area.left
 
-    def height_of(self, shape):
-        """How tall a Text becomes."""
+    def flow(self, left, top, width, parts, colour, size):
+        """Shapes for text in parts, each a text and whether it is bold, and how tall they are together."""
         device = gdi.CreateCompatibleDC(None)
+
+        @functools.cache  # a line is measured again with each word that joins it
+        def measure(text, is_bold, within):
+            return self._write(device, Text(0, 0, within, text, colour, size, is_bold), 0x0400)  # DT_CALCRECT
         try:
-            return self._write(device, shape, 0x0400)  # DT_CALCRECT
+            if len(parts) == 1:  # one weight: Windows breaks the lines itself
+                (text, is_bold), = parts
+                return [Text(left, top, width, text, colour, size, is_bold)], measure(text, is_bold, width)[0]
+            shapes, down = [], 0
+            for line in broken(parts, width, lambda text, is_bold: measure(text, is_bold, 1_000_000)[1]):
+                along = tall = 0
+                for text, is_bold in line:
+                    shapes.append(Text(left + along, top + down, width - along, text, colour, size, is_bold))
+                    height, wide = measure(text, is_bold, 1_000_000)
+                    along, tall = along + wide, max(tall, height)
+                down += tall
+            return shapes, down
         finally:
             gdi.DeleteDC(device)
 

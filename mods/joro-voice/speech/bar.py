@@ -3,6 +3,7 @@
 It never takes the focus, clicks pass through it, and it is not in screen pictures.
 """
 
+import itertools
 import re
 
 import bridge
@@ -21,12 +22,51 @@ def place(work, scale, width, height):
     return max(left, right - width - margin), top + margin
 
 
-def plain(text):
-    """Markdown as one line of plain words."""
+def _tidy(letters):
+    """Letters with their weight as parts: no space at the ends, and one between words, also where the weight changes."""
+    kept = []
+    for letter, is_bold in letters:
+        if not letter.isspace():
+            kept.append((letter, is_bold))
+        elif kept and kept[-1][0] != " ":
+            kept.append((" ", is_bold))
+    if kept and kept[-1][0] == " ":
+        kept.pop()
+    return tuple(("".join(letter for letter, _ in part), is_bold) for is_bold, part in itertools.groupby(kept, key=lambda each: each[1]))
+
+
+def _letters(parts):
+    return [(letter, is_bold) for text, is_bold in parts for letter in text]
+
+
+def words_of(parts):
+    return "".join(text for text, _ in parts)
+
+
+def parts_of(text):
+    """Markdown as one line of plain words, in parts: each is a text and whether it is bold."""
     text = re.sub(r"```.*?(```|$)", " (code) ", text, flags=re.S)
     text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)
     text = re.sub(r"(?m)^\s*(?:#+|[-*+]|>)\s+", "", text)
-    return " ".join(re.sub(r"\*\*|`", "", text).split())
+    text = re.sub(r"`[^`]*`", lambda code: code[0].replace("**", ""), text)  # asterisks in code make nothing bold
+    pieces, letters, is_bold = text.split("**"), [], False
+    ends = [at for at, piece in enumerate(pieces[:-1]) if piece and not piece[-1].isspace()]  # a mark here can end a bold part
+    for at, piece in enumerate(pieces):
+        letters += _letters([(piece.replace("`", ""), is_bold)])
+        if is_bold:
+            is_bold = at not in ends
+        else:  # a mark begins one when it stands close to its words and another one ends it
+            is_bold = bool(ends) and ends[-1] > at and not pieces[at + 1][:1].isspace() and pieces[at + 1] != ""
+    return _tidy(letters)
+
+
+def shortened(parts, most):
+    """Cut after the Markdown is read, so a cut inside a bold part leaves no asterisks and stays bold."""
+    letters = _letters(parts)
+    if len(letters) <= most:
+        return parts
+    cut = _tidy(letters[:most - 1])
+    return *cut[:-1], (cut[-1][0] + "…", cut[-1][1])
 
 
 class View:
@@ -87,19 +127,18 @@ class View:
         return text if len(text) <= SAID_MOST else "…" + text[-SAID_MOST + 1:].lstrip()
 
     def _first_paragraph(self):
-        """The first line that is words, and whether there is anything else."""
+        """The first line that is words, in parts, and whether there is anything else."""
         words = re.sub(r"(?ms)^\s*(`{3,}|~{3,}).*?(^\s*\1|\Z)", "", self.reply)
-        first = next((text for text in map(plain, words.splitlines()) if re.search(r"\w", text)), "")
+        first = next((parts for parts in map(parts_of, words.splitlines()) if re.search(r"\w", words_of(parts))), ())
         return first, len(self.reply.strip().splitlines()) > 1
 
-    def reply_line(self):
+    def reply_parts(self):
         """Whole, unless it would fill the screen."""
-        first, _ = self._first_paragraph()
-        return first if len(first) <= REPLY_MOST else first[:REPLY_MOST - 1].rstrip() + "…"
+        return shortened(self._first_paragraph()[0], REPLY_MOST)
 
     def more_line(self):
         first, has_more = self._first_paragraph()
-        return f"There is more. Read it with {self._read_key}" if has_more or len(first) > REPLY_MOST else ""
+        return f"There is more. Read it with {self._read_key}" if has_more or len(words_of(first)) > REPLY_MOST else ""
 
 
 class Window:
@@ -140,13 +179,15 @@ class Window:
         width = unit(WIDTH)
         signal = _LISTENING if view.listening else COLOURS["yellow"]
         top = unit(4)
-        for text, fill, size, is_bold in ((who, COLOURS[colour], 13, True), (view.question, COLOURS["pink"], 15, True), (view.listening_line(), signal, 14, False),
-                                          (view.note, COLOURS["yellow"], 13, False), (view.said_line(), _TEXT, 15, False),
-                                          (view.waiting_line(), COLOURS["yellow"], 13, False),
-                                          (view.reply_line(), _FAINT, 14, False), (view.more_line(), _LISTENING, 13, False)):
+        for text, fill, size, weight in ((who, COLOURS[colour], 13, True), (view.question, COLOURS["pink"], 15, True), (view.listening_line(), signal, 14, False),
+                                         (view.note, COLOURS["yellow"], 13, False), (view.said_line(), _TEXT, 15, False),
+                                         (view.waiting_line(), COLOURS["yellow"], 13, False),
+                                         (view.reply_parts(), _FAINT, 14, None), (view.more_line(), _LISTENING, 13, False)):
             if text:
-                shapes.append(panel.Text(dot, top, width - dot - unit(12), text, fill, unit(size), is_bold))
-                top += self._window.height_of(shapes[-1]) + unit(4)
+                parts = text if weight is None else ((text, weight),)
+                made, tall = self._window.flow(dot, top, width - dot - unit(12), parts, fill, unit(size))
+                shapes += made
+                top += tall + unit(4)
         height = top + unit(4)
         if view.listening or view.unsent:
             shapes.append(panel.Box(0, 0, unit(4), height, signal))

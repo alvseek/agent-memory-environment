@@ -513,7 +513,7 @@ class EndTests(unittest.TestCase):
         journal.Journal(self.file.parent).ended("tap", "send", 1, 1)
 
 
-class SettingsTests(unittest.TestCase):
+class ListeningSettingsTests(unittest.TestCase):
     def load(self, **given):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "config.json"
@@ -1272,7 +1272,7 @@ class BarTests(unittest.TestCase):
     def reply(self, text):
         view = bar.View(read_key="Ctrl + Caps Lock")
         view.change(0, reply=text)
-        return view.reply_line(), view.more_line()
+        return bar.words_of(view.reply_parts()), view.more_line()
 
     def test_a_reply_shows_its_first_paragraph_whole_and_says_when_there_is_more(self):
         first = "The test passed. " + "It ran for a long time and covered every map of the game. " * 6
@@ -1293,6 +1293,35 @@ class BarTests(unittest.TestCase):
     def test_a_first_paragraph_that_would_fill_the_screen_has_a_limit(self):
         shown, more = self.reply("word " * 1000)
         self.assertTrue(len(shown) <= bar.REPLY_MOST and shown.endswith("…") and more)
+
+    def parts(self, text):
+        view = bar.View()
+        view.change(0, reply=text)
+        return view.reply_parts()
+
+    def test_bold_words_of_a_reply_are_bold_wherever_they_stand(self):
+        for text, parts in (("**Done**. It works.", (("Done", True), (". It works.", False))),
+                            ("It is **half right**, and **late**", (("It is ", False), ("half right", True), (", and ", False), ("late", True))),
+                            ("**All of it.**", (("All of it.", True),)),
+                            ("## **Two**  **weights**", (("Two", True), (" ", False), ("weights", True))),
+                            ("- **Run `stop --all`** in [**one**](http://x)", (("Run stop --all", True), (" in ", False), ("one", True)))):
+            with self.subTest(text=text):
+                self.assertEqual(self.parts(text), parts)
+
+    def test_asterisks_that_are_no_pair_make_nothing_bold_and_are_not_shown(self):
+        for text, words in (("**Done. It works.", "Done. It works."), ("2 ** 3 ** 4", "2 3 4"), ("Give it `**options` and `**more`.", "Give it options and more."),
+                            ("Nothing **** here", "Nothing here"), ("******Done", "Done")):
+            with self.subTest(text=text):
+                self.assertEqual(self.parts(text), ((words, False),))
+
+    def test_the_limit_inside_a_bold_part_leaves_no_asterisks(self):
+        for before in range(bar.REPLY_MOST - 12, bar.REPLY_MOST + 3):  # the cut wanders through the whole bold part
+            with self.subTest(before=before):
+                parts = self.parts("x" * before + " **bold words** " + "and more " * 9)
+                shown = bar.words_of(parts)
+                self.assertTrue(len(shown) <= bar.REPLY_MOST and shown.endswith("…") and "*" not in shown, shown[-20:])
+        self.assertEqual(self.parts("**" + "word " * 1000 + "end**"), ((("word " * 1000)[:bar.REPLY_MOST - 1].rstrip() + "…", True),))
+        self.assertEqual(self.parts("x" * (bar.REPLY_MOST - 6) + " **bold words** and more")[-1], ("bold…", True))
 
     def test_waiting_words_keep_the_bar_open_and_nobody_says_they_were_read(self):
         view = bar.View(idle_seconds=10)
@@ -1578,7 +1607,7 @@ class ProgramTests(unittest.TestCase):
 
     def test_replies_show_in_the_bar(self):
         self.program.told({"kind": "reply", "text": "Done.", "from": "Orchestrator"})
-        self.assertEqual(self.view.reply_line(), "Done.")
+        self.assertEqual(self.view.reply_parts(), (("Done.", False),))
         self.program.told({"kind": "warning", "text": "Low disk."})
         self.assertEqual(self.view.note, "Low disk.")
 
