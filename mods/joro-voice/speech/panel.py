@@ -77,7 +77,7 @@ user = _library("user32", {
     "DefWindowProcW": (ctypes.c_ssize_t, _W, _U, wintypes.WPARAM, wintypes.LPARAM),
     "GetWindowLongPtrW": (ctypes.c_ssize_t, _W, _I), "SetLayeredWindowAttributes": (_I, _W, _D, ctypes.c_byte, _D),
     "SetWindowDisplayAffinity": (_I, _W, _D), "SetWindowPos": (_I, _W, _W, _I, _I, _I, _I, _U),
-    "InvalidateRect": (_I, _W, _POINTER, _I), "UpdateWindow": (_I, _W),
+    "InvalidateRect": (_I, _W, ctypes.POINTER(wintypes.RECT), _I), "UpdateWindow": (_I, _W),
     "BeginPaint": (_H, _W, ctypes.POINTER(_Paint)), "EndPaint": (_I, _W, ctypes.POINTER(_Paint)),
     "FillRect": (_I, _H, ctypes.POINTER(wintypes.RECT), _H), "DrawTextW": (_I, _H, wintypes.LPCWSTR, _I, ctypes.POINTER(wintypes.RECT), _U),
     "TranslateMessage": (_I, ctypes.POINTER(wintypes.MSG)), "LoadCursorW": (_H, _H, _POINTER),
@@ -147,7 +147,7 @@ class Panel:
     _all = []                    # that are open; one pump serves all windows of a thread
 
     def __init__(self, ground):
-        self._ground, self._shapes, self._size, self._fonts = ground, [], (1, 1), {}
+        self._ground, self._shapes, self._size, self._fonts, self._flows = ground, [], (1, 1), {}, {}
         self._procedure = _PROCEDURE(self._answer)  # must live as long as the window
         self._module = kernel.GetModuleHandleW(None)
         self._name = f"joro-voice-{id(self)}"
@@ -191,7 +191,17 @@ class Panel:
         return height, area.right - area.left
 
     def flow(self, left, top, width, parts, colour, size):
-        """Shapes for text in parts, each a text and whether it is bold, and how tall they are together."""
+        """Shapes for text in parts, each a text and whether it is bold, and how tall they are together.
+
+        Most of the bar stays the same while one line counts the seconds, so the last answers are kept."""
+        asked = left, top, width, parts, colour, size
+        if asked not in self._flows:
+            if len(self._flows) > 30:
+                self._flows.clear()
+            self._flows[asked] = self._flow(*asked)
+        return self._flows[asked]
+
+    def _flow(self, left, top, width, parts, colour, size):
         device = gdi.CreateCompatibleDC(None)
 
         @functools.cache  # a line is measured again with each word that joins it
@@ -221,9 +231,11 @@ class Panel:
         before = gdi.SelectObject(device, picture)
         try:
             gdi.SetBkMode(device, 1)
+            area = paint.area
             for shape in [Box(0, 0, width, height, self._ground), *self._shapes]:
-                self._draw(device, shape)
-            gdi.BitBlt(screen, 0, 0, width, height, device, 0, 0, 0x00CC0020)  # SRCCOPY
+                if not isinstance(shape, Text) or shape.left < area.right and shape.top < area.bottom and shape.left + shape.width > area.left:
+                    self._draw(device, shape)
+            gdi.BitBlt(screen, area.left, area.top, area.right - area.left, area.bottom - area.top, device, area.left, area.top, 0x00CC0020)  # SRCCOPY
         finally:
             gdi.SelectObject(device, before)
             gdi.DeleteObject(picture)
@@ -256,6 +268,14 @@ class Panel:
         self._shapes, self._size = shapes, (width, height)
         user.SetWindowPos(self.handle, _W(-1), left, top, width, height, 0x0010 | 0x0040 | 0x0200)  # NOACTIVATE, SHOWWINDOW, NOOWNERZORDER
         user.InvalidateRect(self.handle, None, False)
+        user.UpdateWindow(self.handle)
+
+    def change(self, area, shapes):
+        """Other shapes in one small area, that lie in no other. Only that is painted."""
+        left, top, right, bottom = area
+        self._shapes = [each for each in self._shapes if not (isinstance(each, Box) and each.is_round and left <= each.left and each.right <= right
+                                                              and top <= each.top and each.bottom <= bottom)] + shapes
+        user.InvalidateRect(self.handle, ctypes.byref(wintypes.RECT(*area)), False)
         user.UpdateWindow(self.handle)
 
     def takes(self, message):

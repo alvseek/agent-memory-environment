@@ -1,6 +1,6 @@
 import type { EngineInterface, Register } from 'claude-code'
 import { fromRows, his, joined, MOST, onPage, page, withDelivered, type Exchange, type Part } from './reading'
-import { fitted, FROM_PERSON, leftRunning, line, linesOf, NO_COMMAND, NOTE, refusal, spoken, whyBack, whyNot, wishOf, type FromSpeech, type ToSpeech } from './talk'
+import { fitted, FROM_PERSON, leftRunning, line, linesOf, NO_COMMAND, NOTE, refusal, spoken, whyBack, whyNot, wishOf, type FromSpeech, type ToSpeech, type Work } from './talk'
 
 // joro-voice connects one Claude Code conversation to the speech program, which
 // it starts as its own child process. Nothing listens for other programs.
@@ -46,8 +46,15 @@ let isUnasked = false
 let isUnanswered = false
 /** Words that the client has taken and that are not in the conversation yet. */
 const waiting = new Set<Part>()
-/** One for each tool call of the main conversation that runs now: ends it. */
-const running = new Set<() => void>()
+/** One for each tool call of the main conversation that runs now: what ends it, and its name. */
+const running = new Map<() => void, string>()
+/** Tools that Claude called in this step and that have not begun, by the id of the call. */
+const wanted = new Map<string, string>()
+/** What the bar was told last of the running turn, and when. The turn's beginning is known also while voice is off. */
+let told: { work: string; at: number } | undefined
+let began = 0
+/** Requests of this step that failed, and what came since the last one. */
+let failed = { count: 0, since: 0 }
 /** Shells and monitors that went to the background. */
 const background = new Set<string>()
 /** What the speech program said is done in order, so that a stop comes before the words after it. */
@@ -66,7 +73,7 @@ async function tell($: Engine, message: ToSpeech) {
 /** Stops the reply and the tool that runs now; with `everything` also what runs in the background. */
 async function stop($: Engine, scope: 'reply' | 'everything') {
   if (running.size > 0) {
-    for (const end of running) end()
+    for (const end of running.keys()) end()
     running.clear()
     await $.clock.sleep(SETTLE_MS)
   }
@@ -85,6 +92,33 @@ async function stop($: Engine, scope: 'reply' | 'everything') {
   if (failed.some(why => why.includes('no tool named'))) {
     await tell($, { kind: 'warning', text: 'Background work goes on: this session has no tool to stop it.' })
   }
+}
+
+// ---- how the reply goes on ----------------------------------------------------------
+
+const SIGN_MS = 1000
+
+/** The same again only as a sign of life, once a second. */
+function progress($: Engine, now: Work) {
+  if (!voice) return
+  const text = JSON.stringify(now)
+  if (text === told?.work && Date.now() - told.at < SIGN_MS) return
+  told = { work: text, at: Date.now() }
+  void tell($, { kind: 'work', ...now })
+}
+
+/** Tools that run, or else those that have not begun. */
+function tools($: Engine) {
+  const [now, names] = running.size > 0 ? ['tool' as const, [...running.values()]] : ['wants' as const, [...wanted.values()]]
+  if (names.length > 0) progress($, { now, name: names[0]!, count: names.length })
+}
+
+/** Every failed request leaves one opaque piece and a notice; an answer begins with two pieces and has no notice. */
+function came($: Engine, kind: string) {
+  failed.since++
+  if (kind === 'thinking') progress($, { now: 'thinks' })
+  else if (kind === 'text' || kind === 'tool' || kind === 'input') progress($, { now: 'writes' })
+  else if (failed.count > 0 && failed.since === 2) progress($, { now: 'asked' })
 }
 
 // ---- the page to read --------------------------------------------------------------
@@ -219,6 +253,7 @@ async function say($: Engine, text: string, isSpoken: boolean) {
     if (sent.drop !== undefined) throw new Error(sent.drop)
     delete part.state
     isUnanswered = true
+    progress($, { now: 'his' })
   } catch (error) {
     part.state = 'unsent'
     await tell($, { kind: 'undrafted', text, why: whyBack(errorText(error), isSpoken), ...(!isSpoken && { typed: true }) })
@@ -304,6 +339,7 @@ async function switchOn($: Engine, origin: string): Promise<{ text: string; cont
   voice = mine
   await gather($)
   await tell($, { kind: 'hello', session_id: session, typed: true })
+  if (turn !== undefined) progress($, { now: 'began', seconds: (Date.now() - began) / 1000 })
   void goOn($, session).then(() => removeOld($)).catch(error => debug($, errorText(error)))
   $.clock.after(0, () => { void listen($, mine) }) // a timer, because this command must not wait for it
   return {
@@ -352,6 +388,10 @@ export const register: Register = on => {
       turn = e.turnId
       isUnasked = his(e.text) === undefined
       isKeptAgain = false
+      began = Date.now()
+      wanted.clear()
+      told = undefined
+      progress($, { now: 'began', seconds: 0 })
       await gather($)
       const id = await $.session.id()
       if (voice && id !== voice.session) {
@@ -366,11 +406,12 @@ export const register: Register = on => {
     if (e.agentId === undefined) {
       if (turn === e.turnId) turn = undefined
       running.clear()
+      wanted.clear()
+      progress($, { now: e.reason })
       if (e.reason === 'aborted' && isUnanswered) {
         void tell($, { kind: 'status', text: 'Claude was stopped before it answered your last words. It has them, and sees them with your next message.' })
       }
       isUnanswered = false
-      if (voice && e.reason === 'error') void tell($, { kind: 'warning', text: 'The reply ended with an error.' })
     }
     return next(e)
   }).catch(($, e, next) => next(e))
@@ -387,9 +428,40 @@ export const register: Register = on => {
   }).catch(($, e, next) => next(e))
 
   on('turn.step', async function* ($, e, next) {
-    if (e.agentId === undefined) isKeptAgain = false
-    return yield* next(e)
+    if (e.agentId !== undefined) return yield* next(e)
+    isKeptAgain = false
+    wanted.clear()
+    failed = { count: 0, since: 0 }
+    progress($, { now: 'asked' })
+    const pieces = next(e)
+    for (;;) {
+      const piece = await pieces.next()
+      if (piece.done) {
+        tools($)
+        return piece.value
+      }
+      if (piece.value.kind === 'tool' && !running.size) wanted.set(piece.value.id, piece.value.name)
+      if (piece.value.kind !== 'stop' && running.size === 0) came($, piece.value.kind)
+      yield piece.value
+    }
   })
+
+  on('session.append', { door: 'notice' }, async ($, e, next) => {
+    if (e.agentId === undefined && e.message.name === 'api_error') {
+      failed = { count: failed.count + 1, since: 0 }
+      progress($, { now: 'again', count: failed.count })
+    }
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  // A call that was refused has a result and never ran.
+  on('session.append', { door: 'tool-result' }, async ($, e, next) => {
+    if (e.agentId === undefined && wanted.size > 0) {
+      for (const block of e.message.content) if (block.type === 'tool_result') wanted.delete(String(block.tool_use_id))
+      tools($)
+    }
+    return next(e)
+  }).catch(($, e, next) => next(e))
 
   on('session.append', { door: 'compaction' }, async ($, e, next) => {
     if (e.agentId === undefined && e.message.name === 'compact_boundary') isKeptAgain = true
@@ -416,13 +488,16 @@ export const register: Register = on => {
     if (e.agentId !== undefined) return next(e)
     let end = () => {}
     const stopped = new Promise<{ deny: string }>(resolve => { end = () => resolve({ deny: STOPPED }) })
-    running.add(end)
+    running.set(end, e.tool)
+    wanted.delete(e.tool_use_id)
+    tools($)
     try {
       const ran = await Promise.race([next(e), stopped])
       if ('result' in ran) for (const id of leftRunning(ran.result)) background.add(id)
       return ran
     } finally {
       running.delete(end)
+      tools($)
     }
   }).catch(($, e, next) => next(e))
 

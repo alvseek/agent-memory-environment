@@ -199,6 +199,86 @@ const said = (text: string, agentId?: string) => ({
   message: { type: 'assistant', role: 'assistant', content: [{ type: 'text', text }] },
 }) as any
 
+describe('how the reply goes on', () => {
+  const worked = (seen: Said) => seen.sent.filter(each => each.kind === 'work').map(({ kind, seconds, ...rest }) => Object.values(rest).join(' '))
+  const step = async ($: any, e: object) => { for await (const _ of $.turn.step({ turnId: 't1', index: 0, model: 'x', messageCount: 1, ...e })) { /* read to the end */ } }
+  const pieces = (on: any, make: () => AsyncGenerator<any, any>) => on('turn.step', async function* () { return yield* make() })
+  const done = { turnId: 't1', index: 0, answer: '', toolUses: [], stopReason: 'end_turn', usage: null }
+  const failure = { door: 'notice', origin: { kind: 'engine' }, uuid: 'n', message: { type: 'system', name: 'api_error', content: [] } } as any
+  test('from his words to the end, and signs of life not more than once a second', async ($, on) => {
+    const { seen, talk, speech, settle } = world($, on)
+    pieces(on, async function* () {
+      for (let n = 0; n < 20; n++) yield { kind: 'thinking', index: 0, text: '' }
+      for (let n = 0; n < 20; n++) yield { kind: 'text', index: 1, text: 'x' }
+      return done
+    })
+    await talk('on')
+    await settle()
+    await $.turn.start({ text: 'x', turnId: 't1' })
+    await speech({ kind: 'typed', text: 'Hello.', session_id: 's1' })
+    await step($, {})
+    await $.turn.complete({ turnId: 't1', answer: 'x', durationMs: 1, isAborted: false, reason: 'answer' } as any)
+    await settle()
+    expect(worked(seen)).toEqual(['began', 'his', 'asked', 'thinks', 'writes', 'answer'])
+  })
+  test('a request that failed is told, with how often', async ($, on) => {
+    const { seen, talk, settle } = world($, on)
+    let go = () => {}
+    const held = new Promise<void>(resolve => { go = resolve })
+    pieces(on, async function* () {
+      await held
+      yield { kind: 'text', index: 0, text: 'x' }
+      return done
+    })
+    await talk('on')
+    await settle()
+    await $.turn.start({ text: 'x', turnId: 't1' })
+    const running = step($, {})
+    await settle()
+    await $.session.append(failure)
+    await $.session.append(failure)
+    await $.session.append({ ...failure, agentId: 'a1' })
+    go()
+    await running
+    await settle()
+    expect(worked(seen)).toEqual(['began', 'asked', 'again 1', 'again 2', 'writes'])
+  })
+  test('a tool that has not begun is told apart from one that runs, and a worker\'s tools do not count', async ($, on) => {
+    const { seen, talk, settle } = world($, on)
+    pieces(on, async function* () {
+      yield { kind: 'tool', index: 0, id: 'u1', name: 'Bash' }
+      yield { kind: 'tool', index: 1, id: 'u2', name: 'Edit' }
+      return done
+    })
+    const ends = new Map<string, (_: any) => void>()
+    on('tool.run', (_: any, e: any) => new Promise(resolve => { ends.set(e.tool_use_id, resolve) }))
+    await talk('on')
+    await settle()
+    await $.turn.start({ text: 'x', turnId: 't1' })
+    await step($, {})
+    const run = $.tool.run({ tool: 'Bash', tool_use_id: 'u1' } as any)
+    await settle()
+    void $.tool.run({ tool: 'Read', tool_use_id: 'u9', agentId: 'a1' } as any)
+    await settle()
+    expect(worked(seen)).toEqual(['began', 'asked', 'writes', 'wants Bash 2', 'tool Bash 1'])
+    ends.get('u1')!({ result: {} })
+    await run
+    await settle()
+    expect(worked(seen).at(-1)).toBe('wants Edit 1')
+    await $.session.append({ door: 'tool-result', origin: { kind: 'tool' }, uuid: 'r', message: { type: 'user', role: 'user', content: [{ type: 'tool_result', tool_use_id: 'u2', content: 'no' }] } } as any)
+    await $.turn.complete({ turnId: 't1', answer: '', durationMs: 1, isAborted: true, reason: 'aborted' } as any)
+    await settle()
+    expect(worked(seen).slice(-2)).toEqual(['wants Edit 1', 'aborted'])
+  })
+  test('voice that is switched on during a turn knows of it', async ($, on) => {
+    const { seen, talk, settle } = world($, on)
+    await $.turn.start({ text: 'x', turnId: 't1' })
+    await talk('on')
+    await settle()
+    expect(worked(seen)).toEqual(['began'])
+  })
+})
+
 describe('reading', () => {
   const rows = [{ role: 'user', text: 'Before.', toolUses: [] }, { role: 'assistant', text: 'Earlier answer.', toolUses: [] }]
   test('a form of the conversation that nobody expected does not keep voice from starting', async ($, on) => {

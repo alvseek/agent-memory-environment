@@ -5,6 +5,7 @@ The Claude Code mod starts it and talks to it over its input and output, one JSO
   in   {kind: "hello", session_id, typed}           whose voice this is; again when the id changes. `typed`: it takes typed words
        {kind: "show", path}                         open this file for reading
        {kind: "undrafted", text, why, typed?}       the text box or the conversation did not take these words
+       {kind: "work", now, ...}                     what is known about the running reply; see progress.py
        {kind: "waiting", count}                     so many sentences are sent and not in the conversation yet
        {kind: "reply"|"status"|"question"|"warning", text, from?}   shown in the bar
   out  {kind: "ready"}                              the engine is loaded
@@ -87,6 +88,8 @@ class Conversation:
             self._show(reply=text)
         elif kind in ("status", "question", "warning"):
             self._show(note=text)
+        elif kind == "work":
+            self._view.worked(self._clock(), message)
         elif kind == "waiting":
             self._show(waiting=int(message["count"]))
         elif kind == "undrafted":
@@ -382,7 +385,7 @@ class Program:
         refused = taken.get()
         if refused:
             raise refused
-        view = bar.View(self._options.idle_seconds, f"Ctrl + {talk_key.spoken_name(self._options.talk_key)}", self._options.reply_seconds,
+        self._view = view = bar.View(self._options.idle_seconds, f"Ctrl + {talk_key.spoken_name(self._options.talk_key)}", self._options.reply_seconds,
                         f"Alt + {talk_key.spoken_name(self._options.talk_key)}")
         those = workers.Workers()
         self._conversation = Conversation(self.send, there, view, self._options, stop_workers=those.stop_all)
@@ -459,7 +462,7 @@ class Program:
             self._box.turn(self._window.below())
         if is_news or warning or now >= self._next_draw:
             self._window.draw()
-            self._next_draw = now + 0.25
+            self._next_draw = now + (0.25 if self._view.ring(now) is None or self._view.is_small(now) else 0.125)
 
 
 def main():

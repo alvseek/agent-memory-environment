@@ -13,12 +13,28 @@ export type FromSpeech =
   | { kind: 'problem'; text: string }
   | { kind: 'moved' }
 
+/**
+ * What the client shows of the running reply; speech/progress.py makes the words.
+ * `began` and one of the four ends stand around everything a turn does. `his`:
+ * what he sent from the bar is in this turn. `asked`: a request went out and
+ * nothing came back yet. `wants`: Claude called a tool that has not begun, most
+ * often because nobody has allowed it yet. `again`: a request failed and the
+ * client tries once more; it does not say why.
+ */
+export type Work =
+  | { now: 'began'; seconds: number }
+  | { now: 'his' | 'asked' | 'thinks' | 'writes' }
+  | { now: 'wants' | 'tool'; name: string; count: number }
+  | { now: 'again'; count: number }
+  | { now: 'answer' | 'aborted' | 'error' | 'refusal' }
+
 /** A line to the speech program. */
 export type ToSpeech =
   | { kind: 'hello'; session_id: string; typed: true }
   | { kind: 'show'; path: string }
   | { kind: 'undrafted'; text: string; why: string; typed?: true }
   | { kind: 'waiting'; count: number }
+  | { kind: 'work' } & Work
   | { kind: 'reply' | 'status' | 'question' | 'warning'; text: string; from?: string }
 
 export const line = (message: ToSpeech): string => `${JSON.stringify(message)}\n`

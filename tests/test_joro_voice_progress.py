@@ -1,0 +1,106 @@
+"""What the bar says while Claude works, in real Claude sessions against a made-up API on this PC.
+
+It costs nothing and asks nobody: joro_voice/fake_api.py answers, thinks, keeps silent, refuses, breaks off or is gone.
+Needs Claude Code; JORO_CLAUDE_EXE names another one than the VS Code extension's.
+"""
+
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+import sys
+import tempfile
+import time
+import unittest
+
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE), str(HERE / "joro_voice"), str(HERE.parent / "mods/joro-voice/speech")]
+import bar  # noqa: E402
+import fake_api  # noqa: E402
+import test_joro_voice_live as live  # noqa: E402
+
+
+def lines(rows, until):
+    """The bar's line every tenth of a second, each once, without its times; and whether it ever shrank."""
+    view, found, was_small = bar.View(), [], False
+    rows, now = list(rows), rows[0]["at"]
+    while now < until:
+        while rows and rows[0]["at"] <= now:
+            row = rows.pop(0)
+            if row["kind"] == "work":
+                view.worked(row["at"], row)
+        text = view.work.line(now).partition(" · ")[0].partition(", after")[0].partition(" after ")[0].partition(". No sign for")[0]
+        text += " (no sign)" if ". No sign for" in view.work.line(now) else ""
+        if text and (not found or found[-1] != text):
+            found.append(text)
+        was_small |= view.work.is_running and view.work.is_his and view.is_small(now)
+        now += 0.02
+    return found, was_small
+
+
+def run(root, word):
+    """He types a message that makes the API do this; what the mod told while it ran."""
+    api = fake_api.Api()
+    session = live.Session(root, word, env={"ANTHROPIC_BASE_URL": api.url, "ANTHROPIC_API_KEY": "made-up", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"})
+    try:
+        session.voice_on()
+        if word == "OFFLINE":
+            api.offline(True)
+        session.speech(kind="typed", text="Do SILENT, and be stopped." if word == "STOP" else f"Do {word}.")
+        if word == "OFFLINE":
+            time.sleep(3)
+            api.offline(False)
+        if word == "STOP":
+            session.wait(lambda: any(row["now"] == "asked" for row in session.told("work")), 10, "the request")
+            time.sleep(0.5)
+            session.speech(kind="stop", scope="reply")
+        session.wait(lambda: any(row["now"] in ("answer", "aborted", "error") for row in session.told("work")), 25, "the end")
+        time.sleep(0.2)
+        return session.told("work"), [row["text"] for row in session.told("reply")]
+    finally:
+        session.close()
+        api.close()
+
+
+IN = "Your message is in the conversation. Waiting for Claude"
+FAILED = "No answer from Claude's server: no internet, or it is overloaded. Failed {}, trying again".format
+END = "The reply is complete"
+# The first line may stand for a moment before the client says that the message is in.
+EXPECTED = {
+    "HELLO": [IN, "Claude writes", END],
+    "SLOW": [IN, "Claude thinks", "Claude writes", END],
+    "SILENT": [IN, "Claude writes", END],
+    "BUSY": [IN, FAILED("once"), FAILED("2 times"), IN, "Claude writes", END],
+    "CUT": [IN, "Claude writes", FAILED("once"), "Waiting for Claude", "Claude writes", END],
+    "BAD": [IN, "Ended with an error"],
+    "TOOL": [IN, "Claude writes", "Claude works", "Claude runs Bash", "Waiting for Claude", "Claude writes", END],
+    "STOP": [IN, "Stopped"],
+}
+
+
+@unittest.skipUnless(live.CLAUDE.exists(), "Claude Code is not here")
+class ProgressTests(unittest.TestCase):
+    def test_what_he_reads_is_what_happened(self):
+        root = Path(tempfile.mkdtemp(prefix="joro-voice-progress-"))
+        with ThreadPoolExecutor(4) as pool:
+            runs = {word: pool.submit(run, root, word) for word in (*EXPECTED, "OFFLINE")}
+        for word, done in runs.items():
+            with self.subTest(word, files=str(root)):
+                rows, replies = done.result()
+                found, was_small = lines(rows, rows[-1]["at"] + 0.1)
+                if found[0] == "Waiting for Claude":
+                    found.pop(0)
+                self.assertFalse(was_small)
+                if word == "OFFLINE":
+                    self.assertEqual((found[0], found[-2:]), (IN, ["Claude writes", END]))
+                    self.assertTrue(all(each == IN or each.startswith("No answer from Claude's server") for each in found[1:-2]) and len(found) > 3, found)
+                    continue
+                skippable = {IN, "Claude works", "Waiting for Claude", "Claude writes"}  # may pass too fast to be seen
+                expected = EXPECTED[word]
+                self.assertEqual([each for each in found if each not in skippable], [each for each in expected if each not in skippable], found)
+                rest = iter(expected)
+                self.assertTrue(all(each in rest for each in found), found)   # nothing else, and in this order
+                if word == "TOOL":
+                    self.assertEqual(replies, ["I look first.", "**Done**. It is finished."])  # and it went on after the first
+
+
+if __name__ == "__main__":
+    unittest.main()

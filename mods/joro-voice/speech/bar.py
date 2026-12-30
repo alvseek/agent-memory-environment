@@ -4,15 +4,19 @@ It never takes the focus, clicks pass through it, and it is not in screen pictur
 """
 
 import itertools
+import math
 import re
 
 import bridge
+import progress
 
 SAID_MOST, REPLY_MOST = 150, 700
 MARGIN, WIDTH, DOT = 12, 420, 26     # at a scale of 100%
 COLOURS = {"green": "#3fb950", "red": "#f85149", "yellow": "#e3b341", "grey": "#8b949e", "pink": "#ff6db3"}
 _LISTENING = "#58a6ff"
+_DOTS, _STEP = 8, 0.125   # of the ring that turns, and seconds for each step
 _BACK, _TEXT, _FAINT = "#161b22", "#f0f6fc", "#a5afba"
+_RING = "#58a6ff", "#3f77b5", "#2c5078", "#24384f"
 
 
 def place(work, scale, width, height):
@@ -82,6 +86,7 @@ class View:
         self.is_open = False     # the microphone delivers sound
         self.to_box = False      # the words go into the text box
         self.unsent = ""         # words that wait for a tap
+        self.work = progress.Progress()
         self.is_writing = False  # the text box is open
         self.has_draft = False   # it is closed, and there are words in it
         self.waiting = 0         # sentences that are sent and not in the conversation yet
@@ -97,12 +102,24 @@ class View:
         if self.listening and not was_listening:
             self._reply_until = 0.0  # he goes on, so he has read it
 
+    def worked(self, now, message):
+        """News of the reply. Only its end counts as a change: signs of life come every second."""
+        was_running = self.work.is_running
+        self.work.told(now, message)
+        if was_running and not self.work.is_running and self.work.is_his:
+            self._changed = now
+
+    def ring(self, now):
+        """Which dot of the ring is bright: it turns while something is known to go on. None: it stands still."""
+        return int(now / _STEP) % _DOTS if self.work.is_well(now) else None
+
     def _shown(self):
         return bridge.describe(self.control), self.said, self.reply, self.note, self.question, self.listening, self.is_open, self.to_box, self.unsent, self.waiting, self.is_writing, self.has_draft
 
     def is_small(self, now):
         is_asking = bool(self.control) and self.control.get("state") == "checking_with_user"
-        return not self.listening and not self.is_writing and not self.unsent and not self.waiting and not self.question and not is_asking \
+        is_awaited = self.work.is_running and self.work.is_his
+        return not self.listening and not is_awaited and not self.is_writing and not self.unsent and not self.waiting and not self.question and not is_asking \
             and now - self._changed > self._idle and now >= self._reply_until
 
     def listening_line(self):
@@ -154,7 +171,7 @@ class Window:
         windows.use_real_pixels()
         import panel
         self._panel, self._windows, self._view, self._clock, self._which = panel, windows, view, clock, which
-        self._window, self._drawn = panel.Panel(_BACK), None
+        self._window, self._drawn, self._ring = panel.Panel(_BACK), None, None
         self._height = 0
         self.handle = self._window.handle
 
@@ -162,12 +179,16 @@ class Window:
         self._window.pump()
         view = self._view
         work, scale = self._windows.monitor(self._which)
-        is_small = view.is_small(self._clock())
-        state = (work, scale, is_small, view._shown())
+        now = self._clock()
+        is_small = view.is_small(now)
+        state = (work, scale, is_small, view._shown(), None if is_small else (view.work.line(now), view.work.is_well(now)))
         if state == self._drawn:
+            if self._ring and view.ring(now) is not None:
+                area, make = self._ring
+                self._window.change(area, make(view.ring(now)))     # nothing else is laid out or painted again
             return
         self._drawn = state
-        width, height, shapes = self._layout(scale, is_small)
+        width, height, shapes = self._layout(scale, is_small, now)
         self._window.show(*place(work, scale, width, height), width, height, shapes)
         self._height = height
 
@@ -178,8 +199,9 @@ class Window:
         left, top = place(work, scale, width, self._height)
         return left, top + self._height + round(4 * scale), width, work, scale
 
-    def _layout(self, scale, is_small):
+    def _layout(self, scale, is_small, now=0.0):
         view, panel = self._view, self._panel
+        self._ring = None
 
         def unit(size):
             return round(size * scale)
@@ -197,16 +219,41 @@ class Window:
                                          (view.note, COLOURS["yellow"], 13, False), (view.said_line(), _TEXT, 15, False),
                                          (view.draft_line(), COLOURS["yellow"], 13, False),
                                          (view.waiting_line(), COLOURS["yellow"], 13, False),
+                                         (view.work.line(now), self._colour_of_work(now), 13, "work"),
                                          (view.reply_parts(), _FAINT, 14, None), (view.more_line(), _LISTENING, 13, False)):
             if text:
-                parts = text if weight is None else ((text, weight),)
+                parts = text if weight is None else ((text, weight is True),)
                 made, tall = self._window.flow(dot, top, width - dot - unit(12), parts, fill, unit(size))
+                if weight == "work" and view.work.is_running:
+                    shapes += self._ring_at(dot // 2, top + unit(13) * 2 // 3, unit, view.ring(now))
                 shapes += made
                 top += tall + unit(4)
         height = top + unit(4)
         if view.listening or view.unsent:
             shapes.append(panel.Box(0, 0, unit(4), height, signal))
         return width, height, shapes
+
+    def _colour_of_work(self, now):
+        work = self._view.work
+        if work.is_running:
+            return _LISTENING if work.is_well(now) else COLOURS["yellow"]
+        return {"answer": COLOURS["green"], "error": COLOURS["red"]}.get(work.state, COLOURS["yellow"])
+
+    def _ring_at(self, across, down, unit, bright):
+        """Eight dots in a ring, one bright and the ones behind it fading. All yellow when it stands still."""
+        panel, far, near = self._panel, unit(6), max(1, unit(1.5))
+
+        def make(bright):
+            shapes = []
+            for number in range(_DOTS):
+                angle = 2 * math.pi * number / _DOTS
+                x, y = across + round(far * math.sin(angle)), down - round(far * math.cos(angle))
+                colour = COLOURS["yellow"] if bright is None else _RING[min((bright - number) % _DOTS, len(_RING) - 1)]
+                shapes.append(panel.Box(x - near, y - near, x + near, y + near, colour, is_round=True))
+            return shapes
+        edge = far + near + 1
+        self._ring = (across - edge, down - edge, across + edge, down + edge), make
+        return make(bright)
 
     def close(self):
         self._window.close()

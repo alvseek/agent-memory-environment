@@ -23,6 +23,7 @@ import chime  # noqa: E402
 import gesture  # noqa: E402
 import journal  # noqa: E402
 import listen  # noqa: E402
+import progress  # noqa: E402
 import settings  # noqa: E402
 import sound  # noqa: E402
 import talk_key  # noqa: E402
@@ -537,6 +538,77 @@ class EndTests(unittest.TestCase):
         self.assertLess(self.file.stat().st_size, 110_000)
         self.assertEqual((self.lines()[-1]["why"], self.lines()[-1]["since_voice"]), ("tap 1999", None))
         journal.Journal(self.file.parent).ended("tap", "send", 1, 1)
+
+
+class ProgressTests(unittest.TestCase):
+    def setUp(self):
+        self.work = progress.Progress()
+
+    def told(self, now, state, **more):
+        self.work.told(now, {"now": state, **more})
+        return self.work.line(now)
+
+    def test_from_his_words_to_the_end(self):
+        self.assertEqual((self.work.line(0), self.work.is_well(0)), ("", False))
+        self.assertEqual(self.told(100, "began", seconds=0), "Waiting for Claude · 0:00")
+        self.assertEqual(self.told(100, "his"), "Your message is in the conversation. Waiting for Claude · 0:00")
+        self.assertEqual(self.told(102, "asked"), "Your message is in the conversation. Waiting for Claude · 0:02")
+        self.assertEqual(self.told(104, "thinks"), "Claude thinks · 0:04")
+        self.assertEqual(self.told(170, "writes"), "Claude writes · 1:10")
+        self.assertEqual(self.told(171, "tool", name="Bash", count=1), "Claude runs Bash · 1:11")
+        self.assertEqual(self.told(171, "tool", name="Bash", count=3), "Claude runs Bash and 2 more · 1:11")
+        self.assertTrue(self.work.is_well(171 + 3600))                # a tool may take long, and it does run
+        self.assertEqual(self.work.line(171 + 3600), "Claude runs Bash and 2 more · 1:01:11")
+        self.assertEqual(self.told(3800, "answer"), "The reply is complete, after 1:01:40")
+        self.assertEqual((self.work.line(9999), self.work.is_running, self.work.is_well(3800)), ("The reply is complete, after 1:01:40", False, False))
+
+    def test_silence_is_named_with_its_length_and_nothing_moves(self):
+        for state in ("asked", "thinks", "writes"):
+            self.told(0, "began")
+            self.told(10, state)
+            self.assertTrue(self.work.is_well(24.9))
+            self.assertNotIn("No sign", self.work.line(24.9))
+            self.assertFalse(self.work.is_well(25))
+            self.assertIn(". No sign for 0:15 · 0:25", self.work.line(25))
+            self.told(30, state)
+            self.assertTrue(self.work.is_well(30))
+
+    def test_a_failed_request_names_what_it_can_be(self):
+        self.told(0, "began")
+        self.told(0, "his")
+        line = self.told(1, "again", count=1)
+        self.assertIn("no internet, or it is overloaded. Failed once, trying again", line)
+        self.assertIn("Failed 4 times", self.told(5, "again", count=4))
+        self.assertFalse(self.work.is_well(5))
+        self.assertIn("Your message is in the conversation", self.told(9, "asked"))  # nothing came from Claude yet
+        self.assertIn("error", self.told(9, "error"))
+
+    def test_a_tool_that_does_not_begin_may_wait_for_him(self):
+        self.told(0, "began")
+        self.assertEqual(self.told(1, "wants", name="Bash", count=1), "Claude works · 0:01")
+        self.told(3, "wants", name="Bash", count=1)
+        self.assertEqual(self.work.line(4), "Bash has not begun. It may wait for you in Claude's panel · 0:04")
+
+    def test_news_of_a_turn_that_nobody_knows_of_shows_nothing(self):
+        for state in ("thinks", "his", "answer", "again"):
+            self.assertEqual(self.told(0, state), "")
+        self.assertEqual(self.told(50, "began", seconds=30), "Waiting for Claude · 0:30")   # voice was switched on in the middle
+        self.told(60, "answer")
+        self.told(61, "thinks")
+        self.assertFalse(self.work.is_running)
+
+    def test_the_bar_stays_open_while_he_waits_and_only_then(self):
+        view = bar.View(idle_seconds=12, reply_seconds=60)
+        view.worked(0, {"now": "began"})
+        view.worked(1, {"now": "thinks"})
+        self.assertTrue(view.is_small(20))                            # he typed it in Claude's own panel
+        view.worked(21, {"now": "his"})
+        view.change(30, reply="I look first.")                        # said between two tools
+        view.worked(31, {"now": "tool", "name": "Bash", "count": 1})
+        self.assertFalse(view.is_small(5000))
+        self.assertIsNotNone(view.ring(5000))
+        view.worked(5000, {"now": "error"})
+        self.assertEqual((view.is_small(5011), view.is_small(5013), view.ring(5001)), (False, True, None))
 
 
 class ListeningSettingsTests(unittest.TestCase):
@@ -1553,6 +1625,11 @@ class ProgramTests(unittest.TestCase):
         self.program.send_unsent(to_box=True)
         self.assertEqual([message["kind"] for message in self.sent], ["draft", "draft"])
         self.assertEqual(self.view.unsent, "")
+
+    def test_the_mod_tells_how_the_reply_goes_on(self):
+        self.program.told({"kind": "work", "now": "began", "seconds": 5})
+        self.program.told({"kind": "work", "now": "thinks"})
+        self.assertEqual(self.view.work.line(self.now), "Claude thinks · 0:05")
 
     def test_words_that_wait_for_a_running_step_are_shown_until_they_are_in(self):
         self.finish(words.Meaning("Use the map."))

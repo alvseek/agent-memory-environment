@@ -76,6 +76,23 @@ Alt + Caps Lock opens a text box below the bar, over whatever app you are in. Ty
 
 You can speak while the box is open, and Caps Lock alone, held or tapped, works as ever.
 
+### While you wait for the answer
+
+One line in the bar tells how the reply goes on, with the time since it began. The ring beside it turns only while something is known to go on.
+
+| The bar says | What is known |
+|---|---|
+| "Received, not yet with Claude" | Your message waits for the running step to end; see below |
+| "Your message is in the conversation. Waiting for Claude" | It is in, a request is on its way, and nothing came back yet |
+| "Claude thinks", "Claude writes", "Claude runs Bash" | Pieces of the answer arrive, or a tool runs |
+| Yellow: "No sign for 0:20" | Nothing arrived for 15 seconds or more. Long thinking usually sends something every second or two; a dead line and a slow server look the same until the client gives up on the request |
+| Yellow: "No answer from Claude's server ... trying again" | A request failed. The client tries up to ten times and does not tell the mod why |
+| Yellow: "Bash has not begun. It may wait for you" | Claude called a tool that did not start within 3 seconds, most often because it asks for your permission |
+| Green: "The reply is complete" | The turn is over. What Claude says between two tools does not end it |
+| "Stopped", or red "Ended with an error" | No more is coming |
+
+While a message that you sent from here is being answered, the bar stays open. For one that you typed in Claude's own panel it shows the same, but shrinks as usual.
+
 ### Reading the whole reply
 
 The bar shows the first paragraph of the latest reply, with its bold words in bold. Claude is asked to begin with one or two short sentences that carry the answer, and to write the complete reply after them. When there is more, the bar says so.
@@ -196,6 +213,7 @@ An accent is still harder than none: twelve such speakers reading 69 words each 
 - **The text box** is a window of its own, because the bar never takes the keyboard. Windows lets a program come to the front only after input of its own, so it first sends a mouse move of no distance. It gives the keyboard back when you let go of Enter or Esc: a held key repeats, and the app would get the rest. The app has seen Alt go down, and would open its menu if nothing came before Alt goes up; so it gets a key code that belongs to no key.
 - **The bar** is drawn with Windows' own functions. Tk activates its first window by itself, and that took the keyboard from the app in front.
 - **Waiting** is known from the client's answer to the mod's own call: it comes at the moment the words enter the conversation, and it is a refusal when they are dropped. Words without an answer after 0.4 seconds are shown as waiting.
+- **How the reply goes on** is read from the client's own events: a turn begins and ends, a request goes out, pieces of the answer arrive, a tool begins. A failed request leaves a notice without a reason. Signs of life go to the bar once a second at most, and only the ring is painted again between them.
 - **After a trim** the client puts every row that was kept into the conversation again: first a boundary row, then these. A real reply comes only from a model request, and none runs meanwhile. So from the boundary until the next request, replies are old ones and go neither to the bar nor to the page. No texts are compared for that.
 - **Spoken text** is sent as your own words and begins with `[spoken]`, so that the agent asks about an odd sentence instead of guessing.
 
@@ -235,6 +253,7 @@ An accent is still harder than none: twelve such speakers reading 69 words each 
 claude plugin validate mods/joro-voice
 claude plugin test mods/joro-voice
 python -m unittest tests.test_joro_voice_speech tests.test_joro_voice_bar_drawing tests.test_joro_voice_box tests.test_joro_voice_installer
+python -m unittest tests.test_joro_voice_progress                          # real sessions against a made-up API, cost nothing
 $env:JORO_LIVE = "1"; python -m unittest tests.test_joro_voice_live -v     # real sessions, costs tokens
 
 # With the real engine and synthetic speech; none of these opens the microphone or catches a key
@@ -255,6 +274,7 @@ python tests/joro_voice/bar_check.py                                       # sho
 | `speech/listen.py`, `speech/words.py` | When to ask the engine, and where to cut; what the words mean |
 | `speech/sound.py`, `speech/talk_key.py` | Microphone and voice check; the key |
 | `speech/chime.py`, `speech/journal.py` | The sound at an end that was not yours; why each listening ended |
+| `speech/progress.py` | What is known about the running reply, in words |
 | `speech/box.py` | The text box at the bar, and handing the keyboard over and back |
 | `speech/engine.py`, `speech/bridge.py`, `speech/bar.py`, `speech/panel.py`, `speech/editor.py`, `speech/windows.py` | The engine's process, the Bridge, the bar and its window, opening the page, and other calls to Windows |
 
