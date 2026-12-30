@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'claude-code/testing'
-import { cutAt, trimmed, type Row } from './rule'
+import { openingEnd, trimmed, type Row } from './rule'
 import { argumentsOf, bounded, MOST, removedSources, type Removed } from './sources'
 import { sourcesText } from './words'
 
@@ -18,8 +18,8 @@ const read = (path: string, text?: string, more = {}) => use('Read', { file_path
 const opening = (...more: Row[][]) => turn('awaken', use('mcp__munnin__awaken', { domain: 'x' }), ...more)
 
 /** Cuts before the message `at`; answers the list and the rows that are left. */
-const cut = (rows: Row[], at: string, earlier: Removed[] = [], readers: string[] = []) => {
-  const where = cutAt(rows, rows.findIndex(row => row.text === at))!
+const cut = (rows: Row[], at: string, earlier: Removed[] = [], readers: string[] = [], stays: Row[] = []) => {
+  const where = { from: openingEnd(rows)!, to: rows.findIndex(row => row.text === at), kept: stays.map(row => rows.indexOf(row)) }
   return {
     list: removedSources(rows, where, earlier, new Set(readers)),
     left: trimmed(rows, where, say('user', '[joro-context] pointer')),
@@ -70,7 +70,7 @@ describe('what is still there is not named', () => {
   test('inside a later awakening turn that stays between removed rows', async () => {
     const coder = turn('coder', use('mcp__hermod__awaken_coder', { domain: 'x' }), read('C:/p/map.md'))
     const rows = [...opening(), ...turn('a', read('C:/p/map.md'), read('C:/p/other.md')), ...coder, ...turn('b'), ...turn('now')]
-    expect(names(cut(rows, 'now').list)).toEqual(['C:/p/other.md'])
+    expect(names(cut(rows, 'now', [], [], coder).list)).toEqual(['C:/p/other.md'])
   })
 })
 

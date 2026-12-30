@@ -1,20 +1,20 @@
 # joro-context
 
-A Claude Code mod that lets one conversation go on for days. When the conversation gets long, its oldest part is saved to Munnin, and only then removed. The awakening is never removed.
+A Claude Code mod that lets one conversation go on for days. When the conversation gets long, its oldest part goes to a file, is removed from the conversation, and is saved to Munnin in the background. The awakening is never removed.
 
-The saving is done by a fork: a background copy of the conversation, with everything the agent knows. You can go on talking meanwhile.
+The saving is done by a fork: a background copy of the conversation, with everything the agent knows. It is started just before the part is removed, so it still sees all of it. You can go on talking meanwhile.
 
 ## What happens
 
 | When | What it does |
 |---|---|
 | Every message | Tells the agent its reply number. Every tenth also carries the instruction to recall the reasoning rules. |
-| A reply ends at 70% of the window or more | Starts a fork that saves the older part to Munnin with `update-episodic`. Once Munnin has taken it and no reply is running, that part is replaced by a short note that names the episode. About 50% stays. |
-| The save fails, or the fork crashes or skips it | Removes nothing, says so, and tries again after your next message, typed or spoken through joro-voice. |
-| A wrap-up has just finished | Starts no save and removes nothing, because the wrap-up saved it all. It goes by the calls: the wrap-up procedure was loaded and an episode saved after it. Your next message ends this. A part that still waits in a file is saved all the same. |
-| You type `/compact` | Does the same save and trim. Below 50% it trims about half of the conversation. Text after `/compact` is not used. |
-| Claude wants to compact by itself, near 85% | Writes the older part to a file, checks the file, starts a fork that still holds that part, and trims. The job goes on. If that fork fails, another one saves the part from the file when the job ends. |
-| No fork can be started | Asks the agent in the conversation itself, in a turn of its own. |
+| Claude wants to compact, at 60% | There is no other trigger. It comes before one of Claude's requests: at the start of a reply, or in the middle of a job. The mod writes the older part to a file, checks the file, removes the part, which leaves about 30%, and starts a fork that saves it to Munnin with `update-episodic`. The job goes on. A short note stands where the part was. |
+| You type `/compact` | The same, at once. Below 30% it trims about half of the conversation. Text after `/compact` is not used. |
+| The save fails, or the fork crashes or skips it | The file stays. When no reply is running, another fork saves the part from the file. If that fails too, the mod says so and tries again after each of your messages, typed or spoken through joro-voice. |
+| The trim is refused, for example because the file cannot be written | Nothing is removed. Claude asks again before its next request, and when the reply ends, the mod asks once more with a `/compact` of its own. If Claude Code did not take a trim, the same one is offered again, without a second save. |
+| A wrap-up has just finished | The mod does not ask for a refused trim, because the wrap-up saved it all. It goes by the calls: the wrap-up procedure was loaded and an episode saved after it. Your next message ends this. A part that still waits in a file is saved all the same. |
+| No fork can be started | Asks the agent in the conversation itself to save from the file, in a turn of its own, when no reply is running. |
 | A session ends before that save | The file stays. The next conversation of the same agent in the same project saves it. Another agent only gets a notice. |
 
 **Workers of Einherjar's.** Einherjar sets `EINHERJAR_WORKER` to the kind of worker. Only an `ask` worker saves, as the agent it is. In any other the mod does nothing, also when it awakened an agent, and Claude compacts by itself.
@@ -26,7 +26,7 @@ What always stays:
 - Everything up to the end of the turn with Munnin's first successful `awaken`.
 - Every other turn with a successful Munnin `awaken` or Hermod `awaken_coder`, whole, wherever it stands. So a coding half that comes later stays, and so does a second agent. What lies between such turns can still be trimmed.
 - If one of those turns was interrupted, your next message continues it and stays too, until a turn ends normally.
-- The request being worked on, and a tool call together with its result.
+- The request being worked on, your last message, and a tool call together with its result.
 
 A failed awakening call protects nothing. Hermod's `awaken_coder` alone does not start the mod, because the save needs Munnin.
 
@@ -34,7 +34,7 @@ A failed awakening call protects nothing. Hermod's `awaken_coder` alone does not
 
 It stands where the removed part was, and each trim replaces it with a new one. It names:
 
-- **The checkpoints:** which Munnin episode holds which dates.
+- **The checkpoints:** which Munnin episode holds which dates, or which file holds a part until it is saved.
 - **What was removed:** files the agent read, wrote or edited, and MCP calls with their arguments. The agent is told to read a source again before relying on it, and never to repeat a call that changes something. A call is marked `[only reads]` when the client said so, never because of its name.
 
 The mod builds the list from the removed rows. How it decides:
@@ -64,7 +64,7 @@ You approve the saves by installing the mod, so a save does not stop to ask for 
 
 A save may also use `Read`, `Write` and `Edit` on the mod's own files of its own conversation: the ones listed under [Files it keeps](#files-it-keeps), by their direct path. A path with `..`, a link that leads elsewhere, and another conversation's files still ask. Outside a save, the agent may read a raw part that is not in Munnin yet. Everything else asks as usual: other tools in the fork, the same tools in the conversation, and other subagents.
 
-The mod only answers a plain permission question. If you have a rule that denies a tool or wants to be asked, or a hook that decides, yours wins; the save then fails or waits, and nothing is removed. Einherjar starts its workers with a rule of its own that asks about every use of a file tool. For the files above the mod answers that question too, unless your settings, the project's or an administrator's also hold an ask rule on a file tool.
+The mod only answers a plain permission question. If you have a rule that denies a tool or wants to be asked, or a hook that decides, yours wins; the save then fails or waits, and the file stays. Einherjar starts its workers with a rule of its own that asks about every use of a file tool. For the files above the mod answers that question too, unless your settings, the project's or an administrator's also hold an ask rule on a file tool.
 
 ## Install
 
@@ -76,19 +76,21 @@ python setup-scripts/install_joro_context.py uninstall  # puts the earlier setti
 
 The mod is copied to `%LOCALAPPDATA%\Joro\context\mod`. The settings it changes in `~/.claude/settings.json` are listed at the top of [the installer](../../setup-scripts/install_joro_context.py); a backup is kept each time. Open conversations use it after a restart.
 
-**The guard.** Automatic compaction has to be on for the backstop to work. A `PreCompact` hook refuses it whenever this mod did not answer first, so Claude's own summary never replaces the awakening. It lets a worker pass that may not save.
+To set the limits with it: `python setup-scripts/install_joro_context.py --trim-at 60 --keep 30`. An update without them keeps what you have. It also moves over from the version that had two levels: a `trim_at_percent` that you had changed becomes the one level, and goes out of `config.json`.
+
+**The guard.** Automatic compaction has to be on, because it is the trigger. A `PreCompact` hook refuses it whenever this mod did not answer first, so Claude's own summary never replaces the awakening. It lets a worker pass that may not save.
 
 ## Limits
 
-Edit `config.json` in the installed mod folder; new sessions use it.
-
-| Name | Usual | Meaning |
+| What | Usual | Where |
 |---|---|---|
-| `trim_at_percent` | 70 | A reply that ends at this size leads to a save and a trim |
-| `keep_percent` | 50 | What a trim aims to leave |
-| `data_folder` | `~/.joro/context` | Where the files below are kept |
+| The size at which a conversation is trimmed | 60 | `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` in Claude's settings, and nowhere else |
+| `keep_percent`: what a trim aims to leave | 30 | `config.json` in the installed mod folder |
+| `data_folder`: where the files below are kept | `~/.joro/context` | `config.json` |
 
-The backstop's level is `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` in Claude's settings. The installer sets it to 85; keep `trim_at_percent` below it.
+Set the first two with the installer, as above; it refuses a pair that cannot work. An open conversation can take a new trim level at once, because Claude Code reads its settings again; `keep_percent` counts after a restart.
+
+Claude Code counts the trim level from the window minus 20,000 tokens, and `keep_percent` counts from the whole window. With a window of 1M, 60 means a trim at 588,000 tokens and 30 means that about 300,000 stay. Every request reads the whole conversation from the cache, so smaller limits cost less per request, and a trim costs more often. `keep_percent` has to leave room for the system text and the awakening, which never go: with a small window or a long awakening, choose both higher.
 
 ## Files it keeps
 
@@ -98,21 +100,22 @@ Under `~/.joro/context/<session id>/`, readable by your Windows account alone:
 |---|---|
 | `state.json` | Session id, reply number, measured size, and where the last save ended. No conversation text. For other Joro tools. |
 | `memory.json` | What the mod needs after a resume, including messages that arrived during a job and the list of removed sources |
-| `part-N.json`, `part-N.md` | A part cut in the middle of a job, whole and shortened. Removed once it is in Munnin. |
-| `trims.log` | What became of each emergency trim; see below. No conversation text. |
+| `part-N.json`, `part-N.md` | A part that was removed, whole and shortened. Removed once it is in Munnin. |
+| `trims.log` | What became of each trim; see below. No conversation text. |
 
-## Why was an emergency trim refused?
+## Why was a trim refused?
 
-Each time Claude asks for one, `trims.log` in the session's folder gets a line. The last 200 or so are kept. To read the newest ones of all sessions:
+Each time a trim is asked for, `trims.log` in the session's folder gets a line. The last 200 or so are kept. To read the newest ones of all sessions:
 
 ```powershell
 Get-ChildItem "$HOME\.joro\context\*\trims.log" | Sort-Object LastWriteTime | Select-Object -Last 1 | Get-Content -Tail 20
 ```
 
 ```text
-{"at":"2026-01-05T09:12:31.204Z","result":"trimmed","by":"mod","tokens":834112,"ms":251}
-{"at":"2026-01-05T11:40:02.518Z","result":"refused","by":"mod","tokens":835090,"ms":64,"why":"no safe cut"}
-{"at":"2026-01-05T11:41:17Z","result":"refused","by":"guard","tokens":841377,"why":"the mod did not answer, although it worked in this session before"}
+{"at":"2026-01-05T09:12:31.204Z","result":"trimmed","by":"mod","tokens":589112,"ms":251}
+{"at":"2026-01-05T11:40:02.518Z","result":"refused","by":"mod","tokens":590090,"ms":64,"why":"part-2.json could not be written whole: EBUSY"}
+{"at":"2026-01-05T11:40:30.102Z","result":"trimmed","by":"mod","asked":"mod","tokens":590871,"ms":240}
+{"at":"2026-01-05T11:41:17Z","result":"refused","by":"guard","tokens":596377,"why":"the mod did not answer, although it worked in this session before"}
 ```
 
 | `by` | Meaning |
@@ -121,11 +124,11 @@ Get-ChildItem "$HOME\.joro\context\*\trims.log" | Sort-Object LastWriteTime | Se
 | `guard` | The mod gave no answer at all, most likely because it was not loaded. The guard refused, so that Claude's own summary does not replace the conversation. |
 | `client` | `not taken`: the mod had answered the trim before this one, and Claude Code left the conversation as it was. |
 
-`tokens` is the size after Claude's last answer, or `null` when that is not known. No line at all means that Claude did not ask, that the log could not be written, or that Claude Code ended before the mod did. A mod that hangs is replaced by Claude Code after 20 seconds and then gets its line. Agents in the background are not noted, nor are trims that follow a normal save.
+`asked` is there when it was not Claude that asked: `user` for your `/compact`, `mod` for the mod's own after a reply. `tokens` is the size after Claude's last answer, or `null` when that is not known. No line at all means that nobody asked, that the log could not be written, or that Claude Code ended before the mod did. A mod that hangs is replaced by Claude Code after 20 seconds and then gets its line. Agents in the background are not noted.
 
 ## Known limits
 
-- Images, and files that a message attached with `@`, are not in the raw file of a backstop trim.
+- Images, and files that a message attached with `@`, are not in the file of a part. The fork that starts with the trim still sees them, so they are lost only when that save fails and the part is saved from its file.
 - With two agents in one conversation, the mod treats the first as the owner when it looks for unsaved parts of earlier conversations.
 - A turn that awakens and then does a long job is protected whole, job included. Awaken in a message of its own.
 - A failed request counts as an interruption when the client says "API Error" or "You've hit your ... limit". After another kind of failure, a next message that awakens nothing itself is not protected.
@@ -136,6 +139,7 @@ Get-ChildItem "$HOME\.joro\context\*\trims.log" | Sort-Object LastWriteTime | Se
 - In plan mode the client does not let a mod allow a call that writes, so a save cannot succeed there.
 - A forked conversation starts its own count.
 - Every step of a fork reads the whole conversation from the prompt cache. A checkpoint took four or five steps in the tests.
+- The dates of a part that was cut in the middle of a job end at the time of the trim, not of its last step.
 - If a conversation closes while a fork is saving, the save is started again later, and Munnin may then hold it twice.
 - The first message after a trim writes most of what was kept to the prompt cache again.
 
