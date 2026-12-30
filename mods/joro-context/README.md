@@ -126,6 +126,16 @@ Get-ChildItem "$HOME\.joro\context\*\trims.log" | Sort-Object LastWriteTime | Se
 
 `asked` is there when it was not Claude that asked: `user` for your `/compact`, `mod` for the mod's own after a reply. `tokens` is the size after Claude's last answer, or `null` when that is not known. No line at all means that nobody asked, that the log could not be written, or that Claude Code ended before the mod did. A mod that hangs is replaced by Claude Code after 20 seconds and then gets its line. Agents in the background are not noted.
 
+## What does a conversation cost?
+
+```powershell
+python scripts/conversation_cost.py <session id>                      # one conversation, its beginning is enough
+python scripts/conversation_cost.py --from 2026-12-28 --to 2026-12-29 --trimmed
+python scripts/conversation_cost.py <session id> --what-if 80/35 60/30
+```
+
+It reads the transcripts that Claude Code keeps anyway and shows what they would cost if paid per token: for each stretch between two trims, per request, for the forks that saved, and for each trim by itself. `--what-if` calculates other limits from what that conversation measured. It prints numbers, never a text. The prices stand with their date and address in [claude_prices.json](../../scripts/claude_prices.json); a model that is not there is shown without a price.
+
 ## Known limits
 
 - Images, and files that a message attached with `@`, are not in the file of a part. The fork that starts with the trim still sees them, so they are lost only when that save fails and the part is saved from its file.
@@ -148,7 +158,7 @@ Get-ChildItem "$HOME\.joro\context\*\trims.log" | Sort-Object LastWriteTime | Se
 ```powershell
 claude plugin validate mods/joro-context
 claude plugin test mods/joro-context
-python -m unittest tests.test_joro_context_installer
+python -m unittest tests.test_joro_context_guard tests.test_joro_context_installer tests.test_conversation_cost
 $env:JORO_LIVE = "1"; python -m unittest tests.test_joro_context_live -v   # real sessions, costs tokens
 ```
 
