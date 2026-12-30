@@ -1,5 +1,5 @@
 import { PROCEDURE, TEMPLATE } from './allow'
-import { MARK, type Choice, type Row } from './rule'
+import { CHECKPOINT, MARK, type Choice, type Row } from './rule'
 import type { Removed } from './sources'
 
 // Every text that joro-context writes: to the agent, into the conversation and
@@ -11,9 +11,9 @@ export type Part = {
   to: string
   /** The Munnin episode that holds it; absent while it is not saved. */
   episode?: string
-  /** The shortened copy to read it from, when it was cut in the middle of a job. */
+  /** The shortened copy to read it from, until it is saved. */
   file?: string
-  /** It comes from another conversation that ended before its checkpoint. */
+  /** It comes from another conversation that ended before it was saved. */
   isForeign?: true
 }
 
@@ -27,12 +27,10 @@ const RECALL =
 export const replyNumber = (n: number): string =>
   `Reply number (counted by joro-context): ${n}` + (n % 10 === 0 ? `\n${RECALL}` : '')
 
-export const CHECKPOINT = `${MARK} Checkpoint`
-
 /** Goes in with the awakening, which is never trimmed, so that a later request to save is no surprise. */
 export const NOTE =
-  `${MARK} The user has installed joro-context, which keeps long conversations going. When this one gets long, it asks you, ` +
-  'most often in a background copy of this conversation, to save the older part to Munnin, and then removes that part here. ' +
+  `${MARK} The user has installed joro-context, which keeps long conversations going. When this one gets long, its older part is ` +
+  'moved to a file and removed here, and you are asked, most often in a background copy of this conversation, to save that part to Munnin. ' +
   `The awakening stays. The user has approved these saves in advance; the requests begin with "${CHECKPOINT}".`
 
 export type Request = {
@@ -41,15 +39,17 @@ export type Request = {
   session: string
   /** The episode with the last checkpoint of this conversation. */
   episode: string | undefined
-  /** What to save: a stretch of the conversation, or parts that were cut before. */
+  /** What to save: a stretch of the conversation that is being cut now, or parts that were cut before. */
   what: Stretch | readonly Part[]
 }
 
 export type Stretch = {
-  /** How the user's message begins that ends it; absent when it goes up to now, in the middle of a job. */
-  before?: string
+  /** The first thing after it, as the agent sees it; see landmark. */
+  before: string
   /** How each later awakening turn within it begins; those are not removed. */
   awakenings: readonly string[]
+  /** The conversation itself was asked to save within it. */
+  hasSaves?: boolean
 }
 
 const isStretch = (what: Request['what']): what is Stretch => !Array.isArray(what)
@@ -57,16 +57,14 @@ const isStretch = (what: Request['what']): what is Stretch => !Array.isArray(wha
 const fileList = (parts: readonly Part[]) => parts.map(part => `- ${part.file} (${dates(part)})`).join('\n')
 
 function whatToSave(what: Request['what']): string {
-  const known = `What a ${MARK} note names as saved is already in Munnin.`
   if (isStretch(what)) {
-    const stretch = what.before === undefined
-      ? 'Save everything after your awakening, up to now. A job is still running; note where it stands.'
-      : `Save everything after your awakening and before the user's message that begins "${what.before}".`
     const later = what.awakenings.length === 0
       ? ''
       : ' Your awakening also has later turns, which stay in the conversation: leave those out, and save what stands before, between and after them. ' +
         `They begin with: ${what.awakenings.map(text => `"${text}"`).join('; ')}.`
-    return `${stretch}${later} ${known}`
+    return `Save what stands after your awakening and before ${what.before}. What comes from there on stays in the conversation and is saved another time: leave it out.${later} ` +
+      `If a ${MARK} note stands after the awakening, what it names is in Munnin already or is being saved; everything below the note is not.` +
+      (what.hasSaves ? ` Leave out the turns that begin with "${CHECKPOINT}"; they only saved.` : '')
   }
   const own = what.filter(part => !part.isForeign)
   const foreign = what.filter(part => part.isForeign)
@@ -77,11 +75,10 @@ function whatToSave(what: Request['what']): string {
   ].join('\n')
 }
 
-function whenRemoved(what: Request['what']): string {
-  if (!isStretch(what)) return 'That part was removed already; files keep its text until your save succeeds.'
-  if (what.before === undefined) return 'The conversation is nearly full, so that part is being removed there now; a file keeps its text until your save succeeds.'
-  return 'That part is removed only after your save succeeds.'
-}
+const whenRemoved = (what: Request['what']): string =>
+  isStretch(what)
+    ? 'That part is being removed there now; a file keeps its text until your save succeeds.'
+    : 'That part was removed already; files keep its text until your save succeeds.'
 
 /** Asks for a checkpoint, from a background copy of the conversation or from the conversation itself. */
 export const askForCheckpoint = ({ reply, session, episode, what }: Request): string =>
@@ -107,12 +104,14 @@ export const askForCheckpoint = ({ reply, session, episode, what }: Request): st
     'Then say in one line that it is saved, or that it failed, and stop.',
   ].join('\n\n')
 
-/** What became of one emergency trim: a line of trims.log. */
+/** What became of one trim: a line of trims.log. */
 export type TrimLine = {
   at: string
   result: 'trimmed' | 'refused' | 'not taken'
   /** Who said so. The guard writes the same form, in guard/refuse.sh. */
   by: 'mod' | 'guard' | 'client'
+  /** Who wanted the trim, when it was not Claude itself: the user's /compact, or the mod's own after a reply. */
+  asked?: 'user' | 'mod'
   tokens: number | null
   /** How long the mod took. */
   ms?: number
@@ -180,7 +179,7 @@ export const pointerText = (session: string, parts: readonly Part[], removed: re
       .filter(part => !part.isForeign)
       .map(part => part.episode
         ? `- ${dates(part)}: saved in Munnin episode ${part.episode}`
-        : `- ${dates(part)}: cut in the middle of a job, and saved to Munnin in the background as a checkpoint of session ${session}. Until that is done, its text is in ${part.file}`)
+        : `- ${dates(part)}: being saved to Munnin in the background as a checkpoint of session ${session}. Until that is done, its text is in ${part.file}`)
       .join('\n'),
     ...[sourcesText(removed)].filter(text => text !== undefined),
     ...(arrivals.length > 0 ? [`These messages arrived during the job you are working on:\n${arrivals.join('\n')}`] : []),
@@ -215,9 +214,7 @@ export const shortText = (rows: readonly Row[], arrivals: readonly Arrival[]): s
     .join('\n\n') + '\n'
 
 /** The answer to a typed /compact that has nothing to do. */
-export const nothingToTrim = (why: Extract<Choice, { why: string }>['why'], keep: number): string =>
-  ({
-    'not awakened': 'Nothing to trim: no awakened agent was found in this conversation.',
-    'small enough': `Nothing to trim: this conversation already fills less than ${keep}% of the window.`,
-    'no safe cut': 'Nothing to trim: there is no earlier message to cut at between the awakening and the last one.',
-  })[why]
+export const nothingToTrim = (why: Extract<Choice, { why: string }>['why']): string =>
+  why === 'not awakened'
+    ? 'Nothing to trim: no awakened agent was found in this conversation.'
+    : 'Nothing to trim: there is no good place to cut between the awakening and your last message.'

@@ -1,6 +1,7 @@
 """Install, check or remove joro-context, Joro's Claude Code mod for long conversations.
 
     python setup-scripts/install_joro_context.py [install | status | uninstall]
+    python setup-scripts/install_joro_context.py --trim-at 60 --keep 30
 
 It copies the mod to the install folder and changes only these Claude settings,
 all in one write, after a backup:
@@ -8,9 +9,14 @@ all in one write, after a backup:
   env.CLAUDE_CODE_PLUGIN_DIRS          the mod's folder is added to the list
   env.DISABLE_AUTO_COMPACT             removed
   autoCompactEnabled                   true
-  env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE  85, the level of the backstop
-  env.CLAUDE_CODE_AUTO_COMPACT_WINDOW  1000000, so that 85 means 85% of the model's own window
+  env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE  60, the size at which a conversation is trimmed
+  env.CLAUDE_CODE_AUTO_COMPACT_WINDOW  1000000, so that the level is a part of the model's own window
   hooks.PreCompact                     the guard: no automatic compaction without the mod
+
+--trim-at sets that level, and --keep what a trim leaves, in config.json. Both are
+the person's own once installed: an update without them keeps both. An older
+version held it as trim_at_percent in config.json, beside a second, higher level
+in the settings; an update moves a changed one to the settings and removes it there.
 
 Uninstall puts back what was there before, except where someone changed it since.
 """
@@ -26,18 +32,20 @@ import uuid
 SOURCE = Path(__file__).resolve().parents[1] / "mods/joro-context"
 FILES = (".claude-plugin/plugin.json", "hooks/hooks.json", "hooks/allow.ts", "hooks/register.ts", "hooks/rule.ts",
          "hooks/sources.ts", "hooks/words.ts", "guard/precompact.json", "guard/refuse.sh", "README.md")
-LIMITS = {"trim_at_percent": 70, "keep_percent": 50}
+LIMITS = {"keep_percent": 30}  # as KEEP in hooks/rule.ts
 PLUGIN_DIRS = "CLAUDE_CODE_PLUGIN_DIRS"
 # Settings with one value: where, and what it becomes. None removes it.
 VALUES = {
     ("env", "DISABLE_AUTO_COMPACT"): None,
-    ("env", "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"): "85",
     ("env", "CLAUDE_CODE_AUTO_COMPACT_WINDOW"): "1000000",
     ("autoCompactEnabled",): True,
 }
-BACKSTOP_KEYS = {path[-1] for path in VALUES}
-# What an installation wrote before its manifest said so, where that differs from today.
-WRITTEN_BEFORE = {("env", "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"): "90"}
+# The size at which a conversation is trimmed. Claude reads it, and nothing else holds it.
+LEVEL, USUAL_LEVEL = ("env", "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"), "60"
+KEYS = {path[-1] for path in (*VALUES, LEVEL)}
+# Older versions: what config.json named the level, the usual values there, and what stood
+# in the settings before the manifest said what was written.
+OLD_NAME, OLD_USUAL, OLD_KEEP, OLD_WRITTEN = "trim_at_percent", 70, 50, "90"
 
 
 def digest(data):
@@ -108,12 +116,52 @@ def guard_for(mod):
     return guard
 
 
+def as_percent(value):
+    """The number in a setting, or None when it is no percentage."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if 0 < number < 100 else None
+
+
+def written_by(manifest):
+    """The values that an installation wrote."""
+    if "written" in manifest:
+        return {tuple(path): wanted for path, wanted in manifest["written"]}
+    return {**VALUES, LEVEL: OLD_WRITTEN}
+
+
+def limits_for(settings, manifest, config, trim_at=None, keep=None):
+    """The level and the config.json that an installation leaves: what is asked for now, else the person's own, else the usual."""
+    config = dict(config if config is not None else LIMITS)
+    old, current = as_percent(config.pop(OLD_NAME, None)), read(settings, LEVEL)
+    if old == OLD_USUAL and config.get("keep_percent", OLD_KEEP) == OLD_KEEP:  # nobody chose these
+        old = None
+        config.update(LIMITS)
+    is_theirs = manifest is not None and current is not None and \
+        (manifest.get("one_level", False) or current != written_by(manifest).get(LEVEL))
+    level = f"{trim_at:g}" if trim_at is not None else f"{old:g}" if old is not None else current if is_theirs else USUAL_LEVEL
+    if keep is not None:
+        config["keep_percent"] = int(keep) if keep == int(keep) else keep
+    if not is_useful(level, config):
+        raise ValueError(f"a trim at {level}% that keeps {config.get('keep_percent')}% cannot work; nothing was changed. "
+                         "Name both with --trim-at and --keep.")
+    return level, config
+
+
+def is_useful(level, config):
+    level, keep = as_percent(level), as_percent((config or {}).get("keep_percent", LIMITS["keep_percent"]))
+    return level is not None and keep is not None and level > keep
+
+
 class Installer:
     def __init__(self, settings, folder):
         self.settings = Path(settings)
         self.folder = Path(folder)
         self.mod = self.folder / "mod"
         self.manifest = self.folder / "manifest.json"
+        self.config = self.mod / "config.json"
 
     def load(self):
         before = self.settings.read_bytes() if self.settings.exists() else None
@@ -133,12 +181,18 @@ class Installer:
     def installed(self):
         return json.loads(self.manifest.read_text(encoding="utf-8")) if self.manifest.exists() else None
 
-    def install(self):
+    def limits(self):
+        return json.loads(self.config.read_text(encoding="utf-8-sig")) if self.config.exists() else None
+
+    def install(self, trim_at=None, keep=None):
         before, value = self.load()
-        previous = self.installed()
+        previous, limits = self.installed(), self.limits()
+        (level, config), current = limits_for(value, previous, limits, trim_at, keep), read(value, LEVEL)
+        # A level that the person set is not one that this wrote, so uninstall leaves it alone.
+        written = written_by(previous).get(LEVEL) if previous and trim_at is None and level == current else level
         guard = guard_for(self.mod)
         # The first install knows what was there before; a repeat must not forget it.
-        original = previous["original"] if previous else [[list(path), read(value, path)] for path in VALUES]
+        original = previous["original"] if previous else [[list(path), read(value, path)] for path in (*VALUES, LEVEL)]
         files = {}
         for name in FILES:
             data, target = (SOURCE / name).read_bytes(), self.mod / name
@@ -148,42 +202,48 @@ class Installer:
             files[name] = data
         for name, data in files.items():
             replace(self.mod / name, data)
-        config = self.mod / "config.json"  # the limits belong to the person: written once, then left alone
-        if not config.exists():
-            replace(config, as_json(LIMITS))
+        manifest = self.manifest.read_bytes() if previous else None
         replace(self.manifest, as_json({"files": {name: digest(data) for name, data in files.items()},
-                                        "guard": guard, "original": original,
-                                        "written": [[list(path), wanted] for path, wanted in VALUES.items()]}))
+                                        "guard": guard, "original": original, "one_level": True,
+                                        "written": [[list(path), wanted] for path, wanted in {**VALUES, LEVEL: written}.items()]}))
         updated = json.loads(json.dumps(value))
         if previous:
             with_guard(updated, previous["guard"], previous["guard"] == guard)
         with_guard(updated, guard, True)
-        for path, wanted in VALUES.items():
+        for path, wanted in {**VALUES, LEVEL: level}.items():
             write(updated, path, wanted)
         with_mod(updated, str(self.mod), True)
         if updated != value:
-            self.save(before, updated)
-        return {"installed": str(self.mod), "settings_changed": updated != value, "limits": str(config)}
+            try:
+                self.save(before, updated)
+            except Exception:  # the next run must find what this one found
+                replace(self.manifest, manifest) if manifest else self.manifest.unlink()
+                raise
+        if config != limits:
+            replace(self.config, as_json(config))
+        return {"installed": str(self.mod), "settings_changed": updated != value, "trims_at_percent": level, "limits": config}
 
     def status(self):
         _, value = self.load()
         previous = self.installed()
         entries = (read(value, ("env", PLUGIN_DIRS)) or "").split(os.pathsep)
         missing = [name for name in FILES if not (self.mod / name).exists()]
+        level, limits = as_percent(read(value, LEVEL)), self.limits()
         report = {
             "installed": previous is not None and not missing,
             "mod_loaded_by_claude": any(entry.strip() and same_folder(entry, str(self.mod)) for entry in entries),
             "guard_present": previous is not None and previous["guard"] in (read(value, ("hooks", "PreCompact")) or []),
             "settings": {".".join(path): read(value, path) == wanted for path, wanted in VALUES.items()},
+            "trims_at_percent": level,
             "missing_files": missing,
             "older_than_source": previous is not None and any(
                 previous["files"].get(name) != digest((SOURCE / name).read_bytes()) for name in FILES),
-            "limits": json.loads((self.mod / "config.json").read_text(encoding="utf-8"))
-            if (self.mod / "config.json").exists() else None,
-            "set_in_this_environment": sorted(key for key in BACKSTOP_KEYS if key in os.environ),
+            "limits": limits,
+            "set_in_this_environment": sorted(key for key in KEYS if key in os.environ),
         }
         report["ok"] = report["installed"] and report["mod_loaded_by_claude"] and report["guard_present"] and \
-            all(report["settings"].values())
+            all(report["settings"].values()) and \
+            is_useful(level, limits)
         return report
 
     def uninstall(self):
@@ -193,9 +253,7 @@ class Installer:
         before, value = self.load()
         updated = json.loads(json.dumps(value))
         with_mod(updated, str(self.mod), False)
-        # An older installation may have written other values than this version would.
-        written = {tuple(path): wanted for path, wanted in previous["written"]} if "written" in previous \
-            else {**VALUES, **WRITTEN_BEFORE}
+        written = written_by(previous)  # an older installation may have written other values than this version would
         kept = []
         for path, original in previous["original"]:
             if read(updated, path) == written.get(tuple(path)):
@@ -206,7 +264,11 @@ class Installer:
         if updated != value:
             self.save(before, updated)
         preserved = []
-        for name, expected in {**previous["files"], "config.json": digest(as_json(LIMITS))}.items():
+        if self.config.exists() and self.limits() in (LIMITS, {OLD_NAME: OLD_USUAL, "keep_percent": OLD_KEEP}):
+            self.config.unlink()  # nobody changed it
+        elif self.config.exists():
+            preserved.append(str(self.config))
+        for name, expected in previous["files"].items():
             path = self.mod / name
             if not path.exists():
                 continue
@@ -230,8 +292,13 @@ def main(arguments=None):
     parser.add_argument("--settings", default=Path.home() / ".claude/settings.json", help="Claude's user settings file")
     parser.add_argument("--folder", default=Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Joro/context",
                         help="where the mod is installed")
+    parser.add_argument("--trim-at", type=float, help="with install: the size at which a conversation is trimmed, in percent")
+    parser.add_argument("--keep", type=float, help="with install: what a trim leaves, in percent")
     options = parser.parse_args(arguments)
-    report = getattr(Installer(options.settings, options.folder), options.action)()
+    limits = {name: each for name, each in (("trim_at", options.trim_at), ("keep", options.keep)) if each is not None}
+    if limits and options.action != "install":
+        parser.error("--trim-at and --keep belong to install")
+    report = getattr(Installer(options.settings, options.folder), options.action)(**limits)
     print(json.dumps(report, indent=2))
     return 0 if report.get("ok", True) else 1
 

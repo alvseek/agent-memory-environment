@@ -6,6 +6,8 @@ import type { Register } from 'claude-code'
 // While a file named crash-forks is there, every request of a fork is refused;
 // while skip-forks is there, a fork is told to do nothing. The text in a file
 // named fork-extra is put in front of what a fork is asked. The text of a file
+// named unblock is the path of an empty folder, which goes when a turn of the
+// conversation ends. The text of a file
 // named speak is submitted once in the user's name, as joro-voice does.
 let count = 0
 const lines: string[] = []
@@ -58,6 +60,11 @@ export const register: Register = on => {
   })
 
   on('turn.complete', async ($, e, next) => {
+    if (!e.agentId && (await $.fs.exists('../unblock'))) {
+      const path = await $.fs.read('../unblock')
+      await $.fs.remove('../unblock')
+      await $.process.run(['cmd', '/c', 'rmdir', path.replace(/\//g, '\\')])
+    }
     if (e.agentId) await note($, { kind: 'end', agent: e.agentId, reason: e.reason, answer: e.answer, usage: e.usage })
     return next(e)
   })

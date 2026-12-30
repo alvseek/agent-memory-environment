@@ -1,7 +1,7 @@
 {
   "name": "joro-context",
   "version": "0.1.0",
-  "description": "Saves the oldest part of a long conversation to Munnin and then trims it, so one conversation can go on for days without losing the awakening.",
+  "description": "Trims the oldest part of a long conversation and saves it to Munnin, so one conversation can go on for days without losing the awakening.",
   "author": { "name": "Alvi (alvseek)" },
   "license": "MIT"
 }

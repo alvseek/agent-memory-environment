@@ -22,7 +22,7 @@ test('the pointer names every checkpoint, what was removed, and a file only whil
 })
 
 test('the request says who asks, what to save, where it goes on, and what to list', async () => {
-  const fork = askForCheckpoint({ session: 's-9', episode: 'e-1', what: { before: 'Now the installer', awakenings: [] } })
+  const fork = askForCheckpoint({ session: 's-9', episode: 'e-1', what: { before: 'the user\'s message that begins "Now the installer"', awakenings: [] } })
   expect(fork).toContain('You are a background copy of this conversation')
   expect(fork).toContain('begins "Now the installer"')
   expect(fork).toContain('in episode e-1')
@@ -40,13 +40,11 @@ test('the request says who asks, what to save, where it goes on, and what to lis
   expect(here).toContain('They begin with: "awaken the coder"; "awaken two".')
   expect(fork.includes('later turns')).toBe(false)
 
-  expect(fork).toContain('removed only after your save succeeds')
-  const all = askForCheckpoint({ session: 's-9', episode: undefined, what: { awakenings: [] } })
-  expect(all).toContain('up to now')
-  expect(all).toContain('being removed there now')
+  expect(fork).toContain('being removed there now')
+  expect(fork).toContain('is saved another time: leave it out')
   const files = askForCheckpoint({ session: 's-9', episode: undefined, what: [raw] })
   expect(files).toContain('- C:/x/part-1.md')
-  expect(files).toContain('removed already')
+  expect(files).toContain('was removed already')
   expect(files.includes('earlier conversation')).toBe(false)
   expect(askForCheckpoint({ session: 's-9', episode: undefined, what: [{ ...raw, isForeign: true }] })).toContain('earlier conversation of yours')
 })

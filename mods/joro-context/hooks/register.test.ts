@@ -1,11 +1,11 @@
 import { describe, expect, mock, test } from 'claude-code/testing'
 
 // The whole mod, for what needs all of its parts: the permission checks of a
-// save, and the log of the emergency trims. For the checks a long job is cut by the backstop, the
-// job ends, and the part is saved while that save and others use files. A test
-// cannot start a fork, so the conversation itself saves, in a turn of its own;
-// the live tests cover the fork. The hooks here stand for the client, and
-// nothing touches a disk.
+// save, the log of the trims, and a long conversation that is trimmed again and
+// again. For the checks a long job is trimmed, the job ends, and the part is
+// saved while that save and others use files. A test cannot start a fork, so the
+// conversation itself saves, in a turn of its own; the live tests cover the fork.
+// The hooks here stand for the client, and nothing touches a disk.
 
 const DATA = 'C:/Users/x/.joro/context'
 const PART = `${DATA}/S1/part-1.md`
@@ -22,8 +22,12 @@ type Client = {
   onWrite?: (path: string) => unknown
   /** What stands on the disk already. */
   files?: Record<string, string>
-  tokens?: number
-  rows?: unknown[]
+  tokens?: number | (() => number | undefined)
+  rows?: unknown[] | (() => unknown[])
+  /** Answers the mod's own slash command. */
+  onCommand?: () => Promise<string | undefined>
+  /** Answers a tool call. */
+  onCall?: (e: any) => any
   /** What the client says of the size of every file. */
   size?: number
 }
@@ -51,16 +55,19 @@ function stand(on: any, told: Client) {
   on('session.cwd', () => value('C:/work'))
   on('session.info', () => value({ platform: 'windows' }))
   on('session.redact', (_: any, e: any) => value(e.text))
-  on('session.messages', () => value(told.rows ?? ROWS))
-  on('session.usage', () => value({ startedAt: 0, context: { tokens: told.tokens ?? 900_000, window: 1_000_000 } }))
+  on('session.messages', () => value(typeof told.rows === 'function' ? told.rows() : told.rows ?? ROWS))
+  on('session.usage', () => value({ startedAt: 0, context: { tokens: typeof told.tokens === 'function' ? told.tokens() : told.tokens ?? 900_000, window: 1_000_000 } }))
   const clock = mock.clock(on)
-  const last = { asked: '' }
-  on('prompt.submit', (_: any, e: any) => { last.asked = e.text; return { text: e.text } })
+  const last = { asked: '', submitted: 0, forks: [] as string[], logs: [] as string[] }
+  on('prompt.submit', (_: any, e: any) => { last.asked = e.text; last.submitted += 1; return { text: e.text } })
   on('turn.start', (_: any, e: any) => ({ turnId: e.turnId }))
   on('turn.complete', () => ({ text: '' }))
   on('process.run', () => value({ exitCode: 0, stdout: '', stderr: '' }))
-  on('ui.log', () => value(undefined))
-  on('agent.spawn', () => ({ deny: 'no forks in a test' }))
+  on('ui.log', (_: any, e: any) => { last.logs.push(e.text); return value(undefined) })
+  on('command.run', async () => ({ text: await told.onCommand?.() }))
+  on('fs.remove', (_: any, e: any) => { files.delete(slashes(e.path)); return value(undefined) })
+  on('tool.call', (_: any, e: any) => told.onCall?.(e) ?? { deny: 'no such tool' })
+  on('agent.spawn', (_: any, e: any) => { last.forks.push(e.prompt); return { deny: 'no forks in a test' } })
   on('settings.read', (_: any, e: any) => value({ permissions: { ask: told.ask?.[e.source] ?? [] } }))
   on('fs.exists', (_: any, e: any) => value(files.has(slashes(e.path))))
   on('fs.write', async (_: any, e: any) => { await told.onWrite?.(slashes(e.path)); files.set(slashes(e.path), e.data ?? e.text ?? e.content); return value(undefined) })
@@ -75,7 +82,7 @@ function stand(on: any, told: Client) {
   return { files, clock, last }
 }
 
-/** Lets the backstop cut and answers a function that asks for the verdict on a call; unless told otherwise, a save runs then. */
+/** Lets Claude ask for a trim and answers a function that asks for the verdict on a call; unless told otherwise, a save runs then. */
 async function client($: any, on: any, told: Client = {}, isSaving = true) {
   const { clock, last } = stand(on, told)
   const cut = await $.session.compact({ trigger: 'auto', messages: ROWS })
@@ -185,7 +192,7 @@ describe('trims.log', () => {
   test('the part cannot be written: ten times in a row, and then it works', async ($, on) => {
     let isBroken = true
     const { files } = stand(on, { onWrite: path => { if (isBroken && path.endsWith('part-1.json')) throw new Error('EBUSY: the file is held') } })
-    for (let step = 0; step < 10; step++) expect((await trim($)).skip).toContain('could not save')
+    for (let step = 0; step < 10; step++) expect((await trim($)).skip).toContain('could not move the older part')
     isBroken = false
     expect((await trim($)).skip).toBeUndefined()
     const found = lines(files)
@@ -202,7 +209,7 @@ describe('trims.log', () => {
 
   test('an error in the mod itself, and nothing of the file that caused it', async ($, on) => {
     const { files } = stand(on, { files: { [`${DATA}/S1/memory.json`]: 'my secret plan' } })
-    expect((await trim($)).skip).toContain('could not save')
+    expect((await trim($)).skip).toContain('could not move the older part')
     expect(lines(files).map(line => [line.result, line.by])).toEqual([['refused', 'mod']])
     expect(lines(files)[0].why).toContain('JSON')
     expect(files.get(LOG)).not.toContain('secret')
@@ -235,11 +242,12 @@ describe('trims.log', () => {
     expect(lines(files).map(line => [line.result, line.by, line.why])).toEqual([['refused', 'mod', 'asked for ahead of time, which this mod does not do']])
   })
 
-  test('an agent in the background and a typed /compact are not noted', async ($, on) => {
+  test('an agent in the background is not noted, and a typed /compact is, as the user\'s', async ($, on) => {
     const { files } = stand(on, {})
     await trim($, ROWS, { agentId: 'fork-1' })
-    await $.session.compact({ trigger: 'manual', messages: ROWS } as any)
     expect(files.has(LOG)).toBe(false)
+    await $.session.compact({ trigger: 'manual', messages: ROWS } as any)
+    expect(lines(files).map(line => [line.result, line.by, line.asked])).toEqual([['trimmed', 'mod', 'user']])
   })
 
   test('it stays short, and keeps what the guard wrote', async ($, on) => {
@@ -248,5 +256,234 @@ describe('trims.log', () => {
     await trim($)
     expect(lines(files).length).toBe(200)
     expect(lines(files).at(-2)).toEqual({ at: 'x', result: 'refused', by: 'guard', n: 499 })
+  })
+})
+
+/** A client with a conversation that grows, asks for a trim before a step at 80% and does what the mod answers. */
+function talk($: any, on: any, told: Client = {}) {
+  let count = 0
+  /** Everything that was ever said, to look for what got lost. */
+  const said: string[] = []
+  const at = { rows: ROWS.slice(0, 4) as any[], isTaking: true, commands: 0, turn: 0, episodes: 0, canSave: true }
+  const size = () => 100_000 + Math.round(at.rows.reduce((sum, row) => sum + JSON.stringify([row.text, row.toolResults ?? '']).length, 0) * 10)
+  const saved = () => {
+    const text = `{"uuid":"00000000-0000-4000-8000-${String(++at.episodes).padStart(12, '0')}"}`
+    return { result: text, text }
+  }
+  const compact = async (trigger: string) => {
+    const done = await $.session.compact({ trigger, messages: at.rows } as any)
+    // The client gives every row that it keeps a new id.
+    if (done.messages && at.isTaking) at.rows = done.messages.map((row: any) => ({ ...row, handle: `n${count++}` }))
+    return done
+  }
+  const client = stand(on, {
+    rows: () => at.rows, tokens: size,
+    onCommand: async () => { at.commands += 1; return (await compact('manual')).skip },
+    onCall: e => (at.canSave && e.tool === 'mcp__munnin__create_episode' ? saved() : { result: 'down', text: 'down', isError: true }),
+    ...told,
+  })
+  const add = (role: string, text: string) => { said.push(text); at.rows.push(say(role, text, `n${count++}`)) }
+  return {
+    ...client, at, said, compact, size,
+    lines: () => (client.files.get(`${DATA}/S1/trims.log`) ?? '').split('\n').filter(Boolean).map(line => JSON.parse(line)),
+    parts: () => [...client.files].filter(([path]) => /part-\d+\.md$/.test(path)).map(([, text]) => text),
+    async begin(text: string) {
+      at.turn += 1
+      await $.prompt.submit({ text, origin: { kind: 'composer' } } as any)
+      await $.turn.start({ turnId: `u${at.turn}`, text })
+      add('user', text)
+    },
+    /** One step of a job: Claude's request, before which the client may ask for a trim. */
+    async step() {
+      if (size() >= 800_000) await compact('auto')
+      const name = `step-${count}`
+      said.push(name)
+      at.rows.push(...call('Read', `t${count++}`, `${name} ${'x'.repeat(4000)}`, { file_path: `C:/${name}` }).map(row => ({ ...row, handle: `n${count++}` })))
+    },
+    async end(text = 'done', reason = 'answer') {
+      add('assistant', text)
+      await $.turn.complete({ turnId: `u${at.turn}`, reason, answer: text })
+      await client.clock.advance(2000)
+    },
+    /** Plays the turn in which the conversation itself was asked to save. */
+    async save() {
+      const text = client.last.asked
+      await $.turn.start({ turnId: 'save', text })
+      await $.tool.call({ tool: 'mcp__munnin__create_episode', tool_use_id: 's', agent_id: 'architect', body: 'x' })
+      await $.turn.complete({ turnId: 'save', reason: 'answer', answer: 'saved' })
+      await client.clock.advance(2000)
+    },
+  }
+}
+const isAsked = (text: string) => text.includes('[joro-context] Checkpoint')
+
+describe('one trigger, one way', () => {
+  test('a long job that passes the level three times: nothing is lost and no part is saved twice', async ($, on) => {
+    const c = talk($, on)
+    const trims: string[][] = []
+    await c.begin('the big job')
+    for (let n = 0; trims.length < 3; n++) {
+      if (n > 200) throw new Error('the level was never reached')
+      await c.step()
+      if (c.parts().length > trims.length) trims.push(c.parts())
+    }
+    await c.end()
+    const parts = c.parts()
+    expect(parts.length).toBe(3)
+    const left = JSON.stringify(c.at.rows)
+    for (const name of c.said) {
+      const places = parts.filter(text => text.includes(`${name} `) || text.includes(`"C:/${name}"`)).length + (left.includes(`${name} `) || left.includes(`"C:/${name}"`) ? 1 : 0)
+      if (name.startsWith('step-')) expect([name, places]).toEqual([name, 1])
+    }
+    expect(c.at.rows.filter(row => row.text === 'the big job').length).toBe(1)
+    expect(c.at.rows.slice(0, 4).map(row => row.text)).toEqual(ROWS.slice(0, 4).map((row: any) => row.text))
+    // Each fork was asked for its own part, up to where the conversation goes on; then one save for all three files.
+    expect(c.last.forks.length).toBe(4)
+    for (const text of c.last.forks.slice(0, 3)) expect(text).toMatch(/before your call of Read with \{"file_path":"C:\/step-\d+"\}/)
+    expect(new Set(c.last.forks.map(text => /before your call[^.]*/.exec(text)?.[0])).size).toBe(4)
+    for (const number of [1, 2, 3]) expect(c.last.asked).toContain(`part-${number}.md`)
+    await c.save()
+    expect([c.at.episodes, c.parts().length, c.last.submitted]).toEqual([1, 0, 2])
+  })
+
+  test('nothing starts because a reply ended, however large the conversation is', async ($, on) => {
+    const c = talk($, on)
+    await c.begin('grow')
+    while (c.size() < 790_000) await c.step()
+    await c.step()
+    await c.end()
+    expect(c.size() > 800_000).toBe(true)
+    expect([c.last.forks.length, c.at.commands, c.lines().length, c.last.submitted]).toEqual([0, 0, 0, 1])
+    await c.begin('next')
+    await c.step()
+    expect(c.lines().map(line => line.result)).toEqual(['trimmed'])
+  })
+
+  for (const [name, asks] of [['refused', 'an error'], ['not taken', 'the client']] as const) {
+    test(`${name} several times by ${asks}, and then it works at the end of the reply`, async ($, on) => {
+      let isBroken = false
+      const c = talk($, on, { onWrite: path => { if (isBroken && path.endsWith('part-1.json')) throw new Error('EBUSY') } })
+      await c.begin('the big job')
+      while (c.size() < 800_000) await c.step()
+      if (name === 'refused') isBroken = true
+      else c.at.isTaking = false
+      for (let n = 0; n < 5; n++) await c.step()
+      expect(c.lines().filter(line => line.result === name).length).toBe(name === 'refused' ? 5 : 4)
+      isBroken = false
+      c.at.isTaking = true
+      await c.end('Prompt is too long', 'error')
+      expect(c.at.commands).toBe(1)
+      expect([c.lines().at(-1).result, c.lines().at(-1).asked]).toEqual(['trimmed', 'mod'])
+      expect(c.size() < 800_000).toBe(true)
+      expect([c.parts().length, c.last.forks.filter(text => text.includes('being removed there now')).length]).toEqual([1, 1])
+      expect(c.at.rows.filter(row => row.text === 'the big job').length).toBe(1)
+      if (isAsked(c.last.asked)) await c.save()
+      await c.begin('go on')
+      await c.end()
+      expect(c.at.commands).toBe(1)
+      if (isAsked(c.last.asked)) await c.save()
+      expect([c.at.episodes, c.parts().length]).toEqual([1, 0])
+    })
+  }
+
+  test('refused to the end: one more try after each reply, and the user is told', async ($, on) => {
+    const c = talk($, on, { onWrite: path => { if (path.endsWith('part-1.json')) throw new Error('EBUSY') } })
+    await c.begin('the big job')
+    while (c.size() < 800_000) await c.step()
+    await c.step()
+    await c.end()
+    expect(c.at.commands).toBe(1)
+    expect(c.last.logs.filter(text => text.includes('could not be trimmed')).length).toBe(1)
+    expect(c.last.forks.length).toBe(0)
+    await c.begin('next')
+    await c.end()
+    expect(c.at.commands).toBe(2)
+  })
+
+  test('after a wrap-up a refused trim waits for the next message', async ($, on) => {
+    let isBroken = true
+    const c = talk($, on, { onWrite: path => { if (isBroken && path.endsWith('part-1.json')) throw new Error('EBUSY') } })
+    await c.begin('wrap up')
+    while (c.size() < 800_000) await c.step()
+    await c.step()
+    c.at.rows.push(...call('mcp__hermod__read_procedure', 'w', 'x', { name: 'project-wrap-up' }), ...call('mcp__munnin__create_episode', 'x', 'x'))
+    isBroken = false
+    await c.end()
+    expect([c.at.commands, c.parts().length]).toEqual([0, 0])
+    await c.begin('one more thing')
+    await c.step()
+    expect(c.parts().length).toBe(1)
+  })
+
+  test('a save that fails is made up for from the file after the next message, once', async ($, on) => {
+    const c = talk($, on)
+    c.at.canSave = false
+    await c.begin('the big job')
+    while (c.size() < 800_000) await c.step()
+    await c.step()
+    await c.end()
+    expect(isAsked(c.last.asked)).toBe(true)
+    await c.save()
+    expect([c.at.episodes, c.parts().length, c.last.submitted]).toEqual([0, 1, 2])
+    expect(c.last.logs.filter(text => text.includes('could not be saved')).length).toBe(1)
+    c.at.canSave = true
+    await c.begin('next')
+    await c.end()
+    expect(isAsked(c.last.asked)).toBe(true)
+    await c.save()
+    await c.begin('and on')
+    await c.end()
+    expect([c.at.episodes, c.parts().length, c.last.asked]).toEqual([1, 0, 'and on'])
+  })
+
+  test('a save in the conversation itself is not saved again, also when it is trimmed', async ($, on) => {
+    const c = talk($, on)
+    await c.begin('the big job')
+    while (c.parts().length === 0) await c.step()
+    await c.end()
+    const file = c.parts()[0]!
+    // The conversation reads the part back, which fills it to the level once more.
+    await $.turn.start({ turnId: 'save', text: c.last.asked })
+    c.at.rows.push(say('user', c.last.asked, 'ask'), ...call('Read', 'back', file.repeat(3), { file_path: PART }))
+    await c.compact('auto')
+    await c.step()
+    while (c.size() < 800_000) await c.step()
+    await c.compact('auto')
+    expect(c.lines().filter(line => line.result === 'trimmed').length).toBe(3)
+    const later = c.parts().slice(1).join('\n')
+    expect(later.includes('You called Read\n{"file_path":"C:/Users')).toBe(false)
+    for (const name of c.said.filter(each => each.startsWith('step-') && file.includes(`${each} `))) expect(later.includes(`${name} `)).toBe(false)
+  })
+
+  test('a typed /compact goes the same way, also below the size to keep', async ($, on) => {
+    const c = talk($, on)
+    for (const text of ['one', 'two', 'three', 'four']) {
+      await c.begin(`${text} ${'y'.repeat(4000)}`)
+      await c.end()
+    }
+    const before = c.at.rows.length
+    expect((await c.compact('manual')).skip).toBeUndefined()
+    expect([c.at.rows.length < before, c.parts().length]).toEqual([true, 1])
+    await c.clock.advance(2000)
+    await c.save()
+    expect([c.at.episodes, c.parts().length]).toEqual([1, 0])
+  })
+
+  test('a size that the client has not measured is guessed', async ($, on) => {
+    const c = talk($, on, { tokens: () => undefined })
+    await c.begin('the big job')
+    for (let n = 0; n < 30; n++) await c.step()
+    await c.end()
+    c.at.rows = c.at.rows.map(row => (row.toolResults ? { ...row, toolResults: row.toolResults.map((each: any) => ({ ...each, text: each.text.repeat(20) })) } : row))
+    const before = c.at.rows.length
+    expect((await c.compact('auto')).skip).toBeUndefined()
+    expect(c.at.rows.length < before * 0.6).toBe(true)
+    expect(c.lines().at(-1).tokens).toBe(null)
+  })
+
+  test('a typed /compact right after the awakening says that there is nothing to trim', async ($, on) => {
+    const c = talk($, on)
+    expect((await c.compact('manual')).skip).toContain('Nothing to trim')
+    expect(c.at.commands).toBe(0)
   })
 })

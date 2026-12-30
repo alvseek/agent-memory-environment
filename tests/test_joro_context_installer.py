@@ -47,7 +47,7 @@ class InstallerTests(unittest.TestCase):
         self.assertIn(f"sh '{self.tool.mod.as_posix()}/guard/refuse.sh'", guard["hooks"][0]["command"])
         self.assertEqual(value["env"], {
             "CLAUDE_CODE_PLUGIN_DIRS": OTHER_MOD + os.pathsep + str(self.tool.mod), "MY_KEY": "é",
-            "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "85", "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "1000000"})
+            "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "60", "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "1000000"})
         self.assertIs(value["autoCompactEnabled"], True)
         self.assertEqual(value["hooks"], {"PreCompact": [guard, *SETTINGS["hooks"]["PreCompact"]], "Stop": SETTINGS["hooks"]["Stop"]})
         self.assertEqual(value["model"], "opus")
@@ -64,42 +64,113 @@ class InstallerTests(unittest.TestCase):
         self.tool.install()
         once = self.settings.read_bytes()
         config = self.tool.mod / "config.json"
-        config.write_text('{"trim_at_percent": 60}', encoding="utf-8")
+        config.write_text('{"keep_percent": 35}', encoding="utf-8")
         self.assertFalse(self.tool.install()["settings_changed"])
         self.assertEqual(self.settings.read_bytes(), once)
-        self.assertEqual(json.loads(config.read_text(encoding="utf-8")), {"trim_at_percent": 60})
+        self.assertEqual(json.loads(config.read_text(encoding="utf-8")), {"keep_percent": 35})
         report = self.tool.uninstall()
         self.assertEqual(self.read(), SETTINGS)
         self.assertEqual(report["changed_files_kept"], [str(config)])
         self.assertEqual([p for p in self.tool.mod.rglob("*")], [config])
 
-    def installed_by_an_older_version(self):
-        """An installation from when the backstop stood at 90 and the manifest did not say what was written."""
+    def older(self, level="85", limits=None, says_what_it_wrote=True):
+        """An installation of the version with two levels: one in config.json, and a higher one in the settings."""
         value = json.loads(json.dumps(SETTINGS))
-        value["env"]["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"] = "70"  # the user's own, before any installation
+        value["env"]["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"] = "95"  # the user's own, before any installation
         self.write(value)
         self.tool.install()
         older = self.read()
-        older["env"]["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"] = "90"
+        older["env"]["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"] = level
         self.write(older)
+        self.tool.config.write_text(json.dumps(limits or {"trim_at_percent": 70, "keep_percent": 50}), encoding="utf-8")
         manifest = json.loads(self.tool.manifest.read_text(encoding="utf-8"))
-        del manifest["written"]
+        del manifest["one_level"]
+        if says_what_it_wrote:
+            manifest["written"] = [[path, "85" if path[-1] == installer.LEVEL[-1] else wanted] for path, wanted in manifest["written"]]
+        else:
+            del manifest["written"]
         self.tool.manifest.write_text(json.dumps(manifest), encoding="utf-8")
         return value
 
-    def test_an_update_moves_the_backstop_and_uninstall_restores_the_users_own(self):
-        before = self.installed_by_an_older_version()
-        self.assertFalse(self.tool.status()["ok"])
-        self.assertTrue(self.tool.install()["settings_changed"])
-        self.assertEqual(self.read()["env"]["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"], "85")
-        self.assertTrue(self.tool.status()["ok"])
+    def level(self):
+        return self.read()["env"]["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"]
+
+    def test_an_update_leaves_one_level_and_keeps_what_the_person_changed(self):
+        # What stood in the settings and in config.json, and the one level after the update.
+        for settings, limits, wanted, kept in (
+                ("85", {"trim_at_percent": 80, "keep_percent": 35}, "80", {"keep_percent": 35}),
+                ("85", {"trim_at_percent": 65, "keep_percent": 50, "data_folder": "D:/x"}, "65", {"keep_percent": 50, "data_folder": "D:/x"}),
+                ("85", {"trim_at_percent": 70, "keep_percent": 40}, "70", {"keep_percent": 40}),
+                ("85", {"trim_at_percent": 70, "keep_percent": 50}, "60", {"keep_percent": 30}),
+                ("75", {"trim_at_percent": 70, "keep_percent": 50}, "75", {"keep_percent": 30}),
+                ("85", {"keep_percent": 40}, "60", {"keep_percent": 40})):
+            with self.subTest(settings=settings, limits=limits):
+                before = self.older(settings, limits)
+                self.assertTrue(self.tool.install()["settings_changed"] or settings == wanted)
+                self.assertEqual(self.level(), wanted)
+                self.assertEqual(self.tool.limits(), kept)
+                self.assertTrue(self.tool.status()["ok"])
+                once = self.settings.read_bytes()
+                self.tool.install()
+                self.assertEqual(self.settings.read_bytes(), once)
+                self.tool.uninstall()
+                self.assertEqual(self.level(), wanted if settings == "75" else before["env"]["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"])
+                self.tool.config.unlink(missing_ok=True)
+
+    def test_an_update_from_before_the_manifest_said_what_was_written(self):
+        before = self.older("90", says_what_it_wrote=False)
+        self.tool.install()
+        self.assertEqual(self.level(), "60")
         self.assertEqual(self.tool.uninstall()["settings_changed_by_someone_else_and_kept"], [])
         self.assertEqual(self.read(), before)
 
     def test_uninstall_without_an_update_restores_the_users_own_too(self):
-        before = self.installed_by_an_older_version()
-        self.assertEqual(self.tool.uninstall()["settings_changed_by_someone_else_and_kept"], [])
+        for level, says in (("90", False), ("85", True)):
+            before = self.older(level, says_what_it_wrote=says)
+            report = self.tool.uninstall()
+            self.assertEqual((report["settings_changed_by_someone_else_and_kept"], report["changed_files_kept"]), ([], []))
+            self.assertEqual(self.read(), before)
+
+    def test_an_update_that_could_not_write_the_settings_can_be_repeated(self):
+        for limits, wanted in (({"trim_at_percent": 75, "keep_percent": 35}, "75"), (None, "60")):
+            self.older("85", limits)
+            save, self.tool.save = self.tool.save, lambda *_: (_ for _ in ()).throw(RuntimeError("changed while this ran"))
+            with self.assertRaises(RuntimeError):
+                self.tool.install()
+            self.tool.save = save
+            self.assertEqual(self.level(), "85")
+            self.tool.install()
+            self.assertEqual(self.level(), wanted)
+            self.tool.uninstall()
+            self.tool.config.unlink(missing_ok=True)
+
+    def test_a_level_that_is_no_use_is_reported(self):
+        self.tool.install()
+        for level in ("30", "0", "much"):  # 30 is what a trim leaves
+            value = self.read()
+            value["env"]["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"] = level
+            self.write(value)
+            self.assertFalse(self.tool.status()["ok"], level)
+            with self.assertRaises(ValueError):
+                self.tool.install()
+            self.assertEqual(self.read(), value)
+
+    def test_both_limits_can_be_set_and_stay(self):
+        before = self.older("85", {"trim_at_percent": 80, "keep_percent": 35, "data_folder": "D:/x"})
+        self.tool.install(trim_at=60.0, keep=30.0)
+        for _ in range(2):  # also after an update that names none
+            self.assertEqual((self.level(), self.tool.limits()), ("60", {"keep_percent": 30, "data_folder": "D:/x"}))
+            self.assertTrue(self.tool.status()["ok"])
+            self.tool.install()
+        with self.assertRaises(ValueError):
+            self.tool.install(trim_at=25.0)
+        self.assertEqual(self.level(), "60")
+        self.tool.uninstall()
         self.assertEqual(self.read(), before)
+
+    def test_the_mod_and_the_installer_agree_on_the_usual_size_to_keep(self):
+        text = (installer.SOURCE / "hooks/rule.ts").read_text(encoding="utf-8")
+        self.assertIn(f"export const KEEP = {installer.LIMITS['keep_percent']}\n", text)
 
     def test_restores_settings_that_were_absent_or_empty(self):
         for value in ({}, {"model": "opus"}):
@@ -116,14 +187,15 @@ class InstallerTests(unittest.TestCase):
     def test_a_value_changed_since_is_kept(self):
         self.tool.install()
         value = self.read()
-        value["env"]["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"] = "80"
+        value["env"]["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"] = "75"
         value["env"]["CLAUDE_CODE_PLUGIN_DIRS"] += os.pathsep + r"C:\later"
         self.write(value)
-        self.assertFalse(self.tool.status()["ok"])
+        self.assertEqual((self.tool.status()["ok"], self.tool.status()["trims_at_percent"]), (True, 75))
+        self.assertFalse(self.tool.install()["settings_changed"])
         report = self.tool.uninstall()
         self.assertEqual(report["settings_changed_by_someone_else_and_kept"], ["env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"])
         env = self.read()["env"]
-        self.assertEqual(env["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"], "80")
+        self.assertEqual(env["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"], "75")
         self.assertEqual(env["CLAUDE_CODE_PLUGIN_DIRS"], OTHER_MOD + os.pathsep + r"C:\later")
         self.assertEqual(env["DISABLE_AUTO_COMPACT"], "1")
 
@@ -163,7 +235,10 @@ class InstallerTests(unittest.TestCase):
         where = ["--settings", str(self.settings), "--folder", str(self.root / "install")]
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(installer.main(["status", *where]), 1)
-            self.assertEqual(installer.main(where), 0)
+            self.assertEqual(installer.main([*where, "--trim-at", "61.5", "--keep", "25"]), 0)
+            self.assertEqual((self.level(), self.tool.limits()), ("61.5", {"keep_percent": 25}))
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                installer.main(["status", *where, "--keep", "25"])
             self.assertEqual(installer.main(["status", *where]), 0)
             self.assertEqual(installer.main(["uninstall", *where]), 0)
         self.assertEqual(self.read(), SETTINGS)

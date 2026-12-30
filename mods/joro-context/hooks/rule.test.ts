@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'claude-code/testing'
-import { awakeningsWithin, chooseCut, cutAt, cutRows, isFromUser, isWrappedUp, maySave, openingEnd, shouldSave, trimmed, turnStarts, type Cut, type Facts, type Row } from './rule'
+import { awakeningsWithin, chooseCut, cutAgain, cutRows, isFromUser, isWrappedUp, landmark, maySave, openingEnd, withoutSaves, trimmed, turnStarts, type Cut, type Facts, type Row } from './rule'
 
 let id = 0
 const say = (role: 'user' | 'assistant', text: string): Row => ({ role, text, toolUses: [], handle: `h${id++}` })
@@ -13,6 +13,14 @@ const talk = (name: string, size = 1000) => [say('user', name + ' '.repeat(size)
 const interrupted = (): Row => say('user', '[Request interrupted by user]')
 const coder = (key = 'c', isError = false) =>
   [say('user', 'awaken the coder ' + key), call('mcp__hermod__awaken_coder', key), result(key, 1000, isError), call('Read', key + 'f'), result(key + 'f'), say('assistant', 'ready to code')]
+/** Tries every target size, and answers the cut that ends at a row. */
+const cutAt = (rows: Row[], to: number): Cut | undefined => {
+  for (let keep = 1; keep < 100; keep++) {
+    const choice = chooseCut(rows, facts({ tokens: 1000, keep }))
+    if (!('why' in choice) && choice.to === to) return choice
+  }
+  return undefined
+}
 /** Trims at the start of the message that begins with `at`, and answers what is left. */
 const trimAt = (rows: Row[], at: string): Row[] => {
   const cut = cutAt(rows, rows.findIndex(row => row.text.startsWith(at)))
@@ -20,7 +28,7 @@ const trimAt = (rows: Row[], at: string): Row[] => {
   return trimmed(rows, cut, say('user', '[joro-context] pointer'))
 }
 const facts = (over: Partial<Facts> = {}): Facts =>
-  ({ limits: { trimAt: 70, keep: 50 }, tokens: 700, window: 1000, fixed: 0, midJob: false, request: [], ...over })
+  ({ keep: 50, tokens: 700, window: 1000, fixed: 0, request: [], ...over })
 const asCut = (choice: ReturnType<typeof chooseCut>): Cut => {
   if ('why' in choice) throw new Error(choice.why)
   return choice
@@ -68,11 +76,21 @@ describe('where to cut', () => {
     const rows = [...opening(), ...talk('a'), ...talk('The joro-context plugin sent a message:'), ...talk('<task-notification>'), ...talk('b')]
     expect(rows[asCut(chooseCut(rows, facts())).to]!.text.startsWith('b')).toBe(true)
   })
-  test('never inside a finished job while no job runs', async () => {
-    const job = [say('user', 'job'), call('Read', '1'), result('1', 5000), call('Read', '2'), result('2', 5000), say('assistant', 'done')]
-    expect(chooseCut([...opening(), ...job], facts())).toEqual({ why: 'no safe cut' })
-    const rows = [...opening(), ...job, ...talk('b')]
-    expect(rows[asCut(chooseCut(rows, facts())).to]!.text.startsWith('b')).toBe(true)
+  test('inside a finished job too, and what the user asked for in it stays', async () => {
+    const steps = [1, 2, 3, 4].flatMap(n => [call('Read', `${n}`), result(`${n}`, 5000)])
+    const rows = [...opening(), say('user', 'the job'), ...steps, say('assistant', 'done')]
+    const cut = asCut(chooseCut(rows, facts()))
+    expect(rows[cut.to]!.role).toBe('assistant')
+    const left = trimmed(rows, cut, say('user', '[joro-context] pointer'))
+    expect(left[5]!.text).toBe('the job')
+    expect(left.at(-1)!.text).toBe('done')
+  })
+  test('never between a message and its answer', async () => {
+    const rows = [...opening(), ...['a', 'b', 'c', 'd', 'e'].flatMap(name => talk(name))]
+    for (let keep = 1; keep < 70; keep++) {
+      const choice = chooseCut(rows, facts({ keep }))
+      if (!('why' in choice)) expect(rows[choice.to]!.role).toBe('user')
+    }
   })
   test('nothing to do below the target', async () => {
     expect(chooseCut([...opening(), ...talk('a'), ...talk('b')], facts({ tokens: 400 }))).toEqual({ why: 'small enough' })
@@ -95,7 +113,7 @@ describe('in the middle of a job', () => {
   test('cuts between two steps and keeps the current request', async () => {
     const request = say('user', 'the big job')
     const rows = [...opening(), ...talk('old'), request, ...steps(8)]
-    const cut = asCut(chooseCut(rows, facts({ midJob: true, request: [request.handle!], tokens: 850 })))
+    const cut = asCut(chooseCut(rows, facts({ request: [request.handle!], tokens: 850 })))
     const pointer = say('user', '[joro-context] pointer')
     const after = trimmed(rows, cut, pointer)
     expect(rows[cut.to]!.role).toBe('assistant')
@@ -109,7 +127,7 @@ describe('in the middle of a job', () => {
     const together = (n: number) => [call('Read', `x${n}`), call('Read', `y${n}`), result(`x${n}`), result(`y${n}`)]
     const rows = [...opening(), request, ...[1, 2, 3, 4, 5].flatMap(together)]
     for (let tokens = 510; tokens <= 1000; tokens += 10) {
-      const choice = chooseCut(rows, facts({ midJob: true, request: [request.handle!], tokens }))
+      const choice = chooseCut(rows, facts({ request: [request.handle!], tokens }))
       if ('why' in choice) continue
       const left = trimmed(rows, choice, say('user', 'p'))
       const calls = left.flatMap(row => row.toolUses.map(use => use.tool_use_id))
@@ -119,7 +137,7 @@ describe('in the middle of a job', () => {
   })
   test('one unfinished step cannot be cut', async () => {
     const request = say('user', 'job')
-    expect(chooseCut([...opening(), request, call('Read', 'z'), result('z', 9000)], facts({ midJob: true, request: [request.handle!] })))
+    expect(chooseCut([...opening(), request, call('Read', 'z'), result('z', 9000)], facts({ request: [request.handle!] })))
       .toEqual({ why: 'no safe cut' })
   })
 })
@@ -179,8 +197,8 @@ describe('an awakening in several turns', () => {
   })
   test('a second agent, and a late half that was itself interrupted', async () => {
     const second = [say('user', 'awaken two'), call('mcp__munnin__awaken', 'n'), result('n'), interrupted(), say('user', 'continue'), say('assistant', 'here')]
-    const rows = [...opening(), ...talk('a'), ...second, ...talk('b'), ...talk('c')]
-    expect(trimAt(rows, 'c').slice(5, 11)).toEqual(second)
+    const rows = [...opening(), ...talk('a'), ...second, ...talk('b'), ...talk('last')]
+    expect(trimAt(rows, 'last').slice(5, 11)).toEqual(second)
   })
   test('its size stays, so the cut moves on to reach the target', async () => {
     const plain = [...opening(), ...['a', 'b', 'c', 'd', 'e', 'f'].flatMap(name => talk(name))]
@@ -191,7 +209,7 @@ describe('an awakening in several turns', () => {
   test('the command that began it stays with it', async () => {
     const command = say('user', '<command-name>/awaken-coder</command-name>')
     const half = coder()
-    expect(trimAt([...opening(), ...talk('a'), command, ...half, ...talk('b')], 'b').slice(5, 12)).toEqual([command, ...half])
+    expect(trimAt([...opening(), ...talk('a'), command, ...half, ...talk('b'), ...talk('last')], 'last').slice(5, 12)).toEqual([command, ...half])
   })
 
   test('a failed call protects nothing, and the coder half alone starts nothing', async () => {
@@ -205,12 +223,12 @@ describe('an awakening in several turns', () => {
     expect(cutAt(rows, 10)).toBeUndefined()
     expect(chooseCut(rows, facts())).toEqual({ why: 'no safe cut' })
   })
-  test('the backstop keeps it as well, beside the current request', async () => {
+  test('a cut inside a job keeps it as well, beside the current request', async () => {
     const half = coder()
     const request = say('user', 'the big job')
     const steps = Array.from({ length: 8 }, (_, n) => [call('Read', `s${n}`), result(`s${n}`)]).flat()
     const rows = [...opening(), ...talk('a'), ...half, ...talk('b'), request, ...steps]
-    const cut = asCut(chooseCut(rows, facts({ midJob: true, request: [request.handle!], tokens: 900 })))
+    const cut = asCut(chooseCut(rows, facts({ request: [request.handle!], tokens: 900 })))
     const left = trimmed(rows, cut, say('user', '[joro-context] pointer'))
     expect(left.slice(5, 12)).toEqual([...half, request])
     expect(cutRows(rows, cut).some(row => half.includes(row) || row === request)).toBe(false)
@@ -245,13 +263,38 @@ test('three trims in a row leave the awakening as it was and one pointer', async
   }
 })
 
-test('when a finished reply leads to a checkpoint', async () => {
-  const base = { limits: { trimAt: 70, keep: 50 }, tokens: 700, window: 1000, reason: 'answer', hasRawPart: false, hasAsked: false }
-  expect(shouldSave(base)).toBe(true)
-  expect(shouldSave({ ...base, tokens: 699 })).toBe(false)
-  expect(shouldSave({ ...base, tokens: 100, hasRawPart: true })).toBe(true)
-  expect(shouldSave({ ...base, hasAsked: true })).toBe(false)
-  expect(shouldSave({ ...base, reason: 'aborted' })).toBe(false)
+test('the same rows go again when the client did not take the trim', async () => {
+  const request = say('user', 'first request')
+  const steps = Array.from({ length: 6 }, (_, n) => [call('Read', `s${n}`), result(`s${n}`)]).flat()
+  const rows = [...opening(), ...talk('old'), ...coder(), request, ...steps]
+  const cut = asCut(chooseCut(rows, facts({ request: [request.handle!], tokens: 850 })))
+  const gone = cutRows(rows, cut)
+  // The conversation has grown since, and another request is being worked on.
+  const later = [...rows, say('assistant', 'done'), ...talk('second request')]
+  const again = cutAgain(later, gone.map(row => row.handle!))!
+  expect(cutRows(later, again)).toEqual(gone)
+  const pointer = say('user', '[joro-context] pointer')
+  const left = trimmed(later, again, pointer)
+  expect(left.length).toBe(later.length - gone.length + 1)
+  expect(left).toContain(request)
+  expect(cutAgain(left, gone.map(row => row.handle!))).toBeUndefined()
+})
+
+test('what a turn that only saved had read is not saved again', async () => {
+  const save = [say('user', 'The joro-context plugin sent a message:\n[joro-context] Checkpoint. Save'), call('Read', 'p'), result('p'), say('assistant', 'saved')]
+  const rows = [...opening(), ...talk('a'), ...save, ...talk('b')]
+  expect(withoutSaves(rows, rows.slice(4)).map(row => row.text.trim())).toEqual(['a', 'ok', 'b', 'ok'])
+  expect(withoutSaves(rows, save)).toEqual([])
+})
+
+test('a row is named so that an agent can find it', async () => {
+  const read = (key: string): Row => ({ ...call('Read', key), toolUses: [{ tool_use_id: key, tool: 'Read', input: { file_path: 'C:/a.ts' }, text: 'x' }] })
+  const rows = [say('user', 'go  on\nplease'), read('1'), result('1'), read('2'), result('2'), say('assistant', 'done'), say('user', 'go on please')]
+  expect(landmark(rows, 0)).toBe('the user\'s message that begins "go on please"')
+  expect(landmark(rows, 1)).toBe('your call of Read with {"file_path":"C:/a.ts"}')
+  expect(landmark(rows, 3)).toBe('your call of Read with {"file_path":"C:/a.ts"} (number 2 of those that begin so)')
+  expect(landmark(rows, 5)).toBe('your message that begins "done"')
+  expect(landmark(rows, 6)).toContain('(number 2 of')
 })
 
 test('which workers may save', async () => {

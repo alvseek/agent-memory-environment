@@ -9,15 +9,11 @@ import type { SessionMessage } from 'claude-code'
 
 export type Row = Pick<SessionMessage, 'role' | 'text' | 'toolUses' | 'toolResults' | 'handle'>
 
-export type Limits = {
-  /** Percentage of the window at which a finished reply leads to a checkpoint. */
-  trimAt: number
-  /** Percentage of the window that a trim aims to leave. */
-  keep: number
-}
-
-export const LIMITS: Limits = { trimAt: 70, keep: 50 }
+/** Percentage of the window that a trim leaves, unless config.json says otherwise. When to trim is Claude's own setting; see the README. */
+export const KEEP = 30
 export const MARK = '[joro-context]'
+/** How a request to save begins. */
+export const CHECKPOINT = `${MARK} Checkpoint`
 const MUNNIN = 'mcp__munnin__awaken'
 // An agent can awaken in several calls: Munnin gives it its memories, Hermod the coding half.
 const AWAKENINGS = [MUNNIN, 'mcp__hermod__awaken_coder']
@@ -135,12 +131,26 @@ export const awakeningsWithin = (rows: readonly Row[], from: number, to: number)
     .map(turn => beginning(rows[turn.start]!))
 
 /** The first words of a message, on one line. */
-export const beginning = (row: Row): string => row.text.trim().replace(/\s+/g, ' ').slice(0, 120)
+const beginning = (row: Row): string => row.text.trim().replace(/\s+/g, ' ').slice(0, 120)
+
+/** Names a row so that an agent that sees the conversation finds it. */
+export function landmark(rows: readonly Row[], index: number): string {
+  const name = (row: Row) => {
+    if (row.text.trim()) return `${row.role === 'user' ? "the user's message" : 'your message'} that begins "${beginning(row)}"`
+    return `your call of ${row.toolUses.map(use => `${use.tool} with ${JSON.stringify(use.input ?? {}).slice(0, 160)}`).join(' and ')}`
+  }
+  const own = name(rows[index]!)
+  const earlier = rows.slice(0, index).filter(row => name(row) === own).length
+  return earlier === 0 ? own : `${own} (number ${earlier + 1} of those that begin so)`
+}
 
 const length = (row: Row) =>
   row.text.length +
   row.toolUses.reduce((sum, use) => sum + JSON.stringify(use.input ?? {}).length, 0) +
   (row.toolResults ?? []).reduce((sum, result) => sum + result.text.length, 0)
+
+/** A guess at the size of these rows in tokens, for when the client has not measured it: about three characters each. */
+export const guessed = (rows: readonly Row[]): number => Math.round(rows.reduce((sum, row) => sum + length(row), 0) / 3)
 
 /** Cuts that would separate a tool call from its result. */
 function splitting(rows: readonly Row[]): Set<number> {
@@ -174,14 +184,13 @@ export function isWrappedUp(rows: readonly Row[]): boolean {
 }
 
 export type Facts = {
-  limits: Limits
-  /** Measured by the client for the last request. */
+  /** Percentage of the window that a trim aims to leave. */
+  keep: number
+  /** Measured by the client for the last request, or guessed. */
   tokens: number
   window: number
   /** The part of `tokens` that is not conversation: system prompt, tools, memory files. */
   fixed: number
-  /** True when a job is running, which also allows a cut between two of its steps. */
-  midJob: boolean
   /** Handles of the rows that hold the request being worked on now. */
   request: readonly string[]
   /** The user typed /compact. Below the size to keep, that still trims half of the conversation. */
@@ -197,21 +206,26 @@ export type Cut = {
   kept: number[]
 }
 
-/** Rows that stay wherever a cut falls. */
+/** Rows that stay wherever a cut falls: the awakenings, the request being worked on, and the user's last message. */
 function staying(rows: readonly Row[], request: readonly string[]): Set<number> {
   const stay = protectedRows(rows)
   rows.forEach((row, index) => {
     if (row.handle !== undefined && request.includes(row.handle)) stay.add(index)
   })
+  const last = turnStarts(rows).findLast(index => isByUser(rows[index]!))
+  if (last !== undefined) stay.add(last)
   return stay
 }
 
-/** The cut that ends before a given row; undefined when nothing would go. */
-export function cutAt(rows: readonly Row[], to: number): Cut | undefined {
+/** The cut that takes out the same rows as an earlier one; undefined when none of them is there any more. */
+export function cutAgain(rows: readonly Row[], gone: readonly string[]): Cut | undefined {
+  const goes = new Set(gone)
+  const isGone = (row: Row) => row.handle !== undefined && goes.has(row.handle)
   const from = openingEnd(rows)
+  const to = rows.findLastIndex(isGone) + 1
   if (from === undefined || to <= from) return undefined
-  const cut = { from, to, kept: [...staying(rows, [])].filter(index => index >= from && index < to).sort((a, b) => a - b) }
-  return cutRows(rows, cut).length > 0 ? cut : undefined
+  const kept = rows.flatMap((row, index) => (index >= from && index < to && !isGone(row) && !isPointer(row) ? [index] : []))
+  return { from, to, kept }
 }
 
 export type Choice = Cut | { why: 'not awakened' | 'small enough' | 'no safe cut' }
@@ -220,7 +234,7 @@ export type Choice = Cut | { why: 'not awakened' | 'small enough' | 'no safe cut
 export function chooseCut(rows: readonly Row[], facts: Facts): Choice {
   const from = openingEnd(rows)
   if (from === undefined) return { why: 'not awakened' }
-  let excess = facts.tokens - (facts.window * facts.limits.keep) / 100
+  let excess = facts.tokens - (facts.window * facts.keep) / 100
   if (excess <= 0) {
     if (!facts.isTyped) return { why: 'small enough' }
     excess = Math.max(facts.tokens - facts.fixed, 0) / 2
@@ -228,17 +242,17 @@ export function chooseCut(rows: readonly Row[], facts: Facts): Choice {
 
   const first = isPointer(rows[from]) ? from + 1 : from
   const bad = splitting(rows)
-  const allowed = new Set(turnStarts(rows).filter(index => isByUser(rows[index]!)))
-  if (facts.midJob) {
-    rows.forEach((row, index) => {
-      if (row.role === 'assistant' && rows[index - 1]?.role === 'user') allowed.add(index)
-    })
-  }
+  // Where a turn of the user's begins, and between two steps of a job; never between a message and its answer.
+  const starts = new Set(turnStarts(rows))
+  const allowed = new Set([...starts].filter(index => isByUser(rows[index]!)))
+  rows.forEach((row, index) => {
+    if (row.role === 'assistant' && rows[index - 1]?.role === 'user' && !starts.has(index - 1)) allowed.add(index)
+  })
 
   // The client measures the whole; each row's share of it follows its length.
   const total = rows.reduce((sum, row) => sum + length(row), 0)
   const perCharacter = Math.max(facts.tokens - facts.fixed, 0) / Math.max(total, 1)
-  const stay = staying(rows, facts.midJob ? facts.request : [])
+  const stay = staying(rows, facts.request)
   const kept: number[] = []
   let removed = 0
   let best: { cut: Cut; distance: number } | undefined
@@ -258,21 +272,15 @@ export function chooseCut(rows: readonly Row[], facts: Facts): Choice {
 export const cutRows = <R extends Row>(rows: readonly R[], cut: Cut): R[] =>
   rows.slice(cut.from, cut.to).filter((row, index) => !cut.kept.includes(cut.from + index) && !isPointer(row))
 
-export const trimmed = <R extends Row>(rows: readonly R[], cut: Cut, pointer: R): R[] =>
-  [...rows.slice(0, cut.from), pointer, ...cut.kept.map(index => rows[index]!), ...rows.slice(cut.to)]
-
-export type Moment = {
-  limits: Limits
-  tokens: number
-  window: number
-  /** `turn.complete`'s reason. */
-  reason: string
-  /** A part was cut in the middle of a job and is not in Munnin yet. */
-  hasRawPart: boolean
-  /** A checkpoint was already asked for and the user has not written since. */
-  hasAsked: boolean
+/**
+ * These rows without the turns in which the conversation itself was asked to
+ * save. Such a turn reads a part back from its file, and that part is saved then.
+ */
+export function withoutSaves<R extends Row>(rows: readonly Row[], some: readonly R[]): R[] {
+  const starts = turnStarts(rows)
+  const saving = new Set(starts.flatMap((start, n) => (rows[start]!.text.includes(CHECKPOINT) ? rows.slice(start, starts[n + 1] ?? rows.length) : [])))
+  return some.filter(row => !saving.has(row))
 }
 
-/** Whether a finished reply should be followed by a checkpoint. */
-export const shouldSave = (m: Moment): boolean =>
-  m.reason === 'answer' && !m.hasAsked && (m.hasRawPart || m.tokens >= (m.window * m.limits.trimAt) / 100)
+export const trimmed = <R extends Row>(rows: readonly R[], cut: Cut, pointer: R): R[] =>
+  [...rows.slice(0, cut.from), pointer, ...cut.kept.map(index => rows[index]!), ...rows.slice(cut.to)]
