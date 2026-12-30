@@ -1,6 +1,6 @@
 import type { EngineInterface, Register } from 'claude-code'
 import { fromRows, his, joined, MOST, onPage, page, withDelivered, type Exchange, type Part } from './reading'
-import { agentIn, AWAKENING, fitted, FROM_PERSON, leftRunning, line, linesOf, nameOf, NO_COMMAND, NOTE, refusal, spoken, switchTo, whyBack, whyNot, wishOf, type FromSpeech, type ToSpeech, type Work } from './talk'
+import { agentIn, AWAKENING, fitted, FROM_PERSON, leftRunning, line, linesOf, nameOf, NO_COMMAND, NOTE, noteText, refusal, spoken, switchTo, whyBack, whyNot, wishOf, type FromSpeech, type Note, type ToSpeech, type Work } from './talk'
 
 // joro-voice connects one Claude Code conversation to the speech program, which
 // it starts as its own child process. Nothing listens for other programs.
@@ -268,6 +268,36 @@ async function say($: Engine, text: string, isSpoken: boolean) {
   await refresh($)
 }
 
+/** Not in his name: another agent wrote it. It wakes the conversation, or joins the running turn. */
+async function hand($: Engine, message: Note) {
+  const text = noteText(message)
+  try {
+    const sent = await $.prompt.submit({ text, ...(turn !== undefined && { wait: false }) })
+    if (sent.drop !== undefined) throw new Error(sent.drop)
+  } catch (error) {
+    $.ui.log(`This note did not get into the conversation (${errorText(error)}):\n${text}`)
+  }
+}
+
+/** Tools that wait for his yes, each with who called it. The client gives no id with the question. */
+let asked: string[] = []
+
+const askedBy = (agent: unknown, tool: string) => `${agent ?? ''} ${tool}`
+
+function asks($: Engine, now: string[]) {
+  if (voice && now.length > 0 !== asked.length > 0) void tell($, { kind: 'asks', is_open: now.length > 0 })
+  asked = now
+}
+
+/** This agent has gone on or ended, so nothing of it waits. Those that work in the background are others. */
+const noMore = ($: Engine, agent: unknown) => asks($, asked.filter(each => !each.startsWith(`${agent ?? ''} `)))
+
+/** One question of this call is settled. */
+function settled($: Engine, agent: unknown, tool: string) {
+  const at = asked.indexOf(askedBy(agent, tool))
+  if (at >= 0) asks($, asked.toSpliced(at, 1))
+}
+
 async function act($: Engine, message: FromSpeech) {
   switch (message.kind) {
     case 'ready':
@@ -286,6 +316,8 @@ async function act($: Engine, message: FromSpeech) {
       return open($).catch(error => tell($, { kind: 'warning', text: `The page could not be written: ${errorText(error)}` }))
     case 'stop':
       return stop($, message.scope)
+    case 'note':
+      return hand($, message)
     case 'unsent':
       $.ui.log(`You ${message.typed ? 'typed' : 'said'} this, and it was not sent: ${message.text}`)
       return
@@ -345,6 +377,7 @@ async function switchOn($: Engine, origin: string): Promise<{ text: string; cont
   await gather($)
   await hello($, session)
   if (turn !== undefined) progress($, { now: 'began', seconds: (Date.now() - began) / 1000 })
+  if (asked.length > 0) await tell($, { kind: 'asks', is_open: true })
   void goOn($, session).then(() => removeOld($)).catch(error => debug($, errorText(error)))
   $.clock.after(0, () => { void listen($, mine) }) // a timer, because this command must not wait for it
   return {
@@ -412,7 +445,15 @@ export const register: Register = on => {
     return next(e)
   }).catch(($, e, next) => next(e))
 
+  // Comes when a person is asked, in whatever mode, and only looks on. A hook beneath may have answered in his place.
+  on('classic.PermissionRequest', async ($, e, next) => {
+    const answer = await next(e)
+    if (!answer.decision) asks($, [...asked, askedBy(e.agent_id, e.tool_name)])
+    return answer
+  }).catch(($, e, next) => next(e))
+
   on('turn.complete', async ($, e, next) => {
+    noMore($, e.agentId)
     if (e.agentId === undefined) {
       if (turn === e.turnId) turn = undefined
       running.clear()
@@ -466,8 +507,14 @@ export const register: Register = on => {
 
   // A call that was refused has a result and never ran.
   on('session.append', { door: 'tool-result' }, async ($, e, next) => {
+    if (e.agentId !== undefined) noMore($, e.agentId)
     if (e.agentId === undefined && wanted.size > 0) {
-      for (const block of e.message.content) if (block.type === 'tool_result') wanted.delete(String(block.tool_use_id))
+      for (const block of e.message.content) {
+        if (block.type !== 'tool_result') continue
+        const tool = wanted.get(String(block.tool_use_id))
+        if (tool) settled($, undefined, tool)
+        wanted.delete(String(block.tool_use_id))
+      }
       tools($)
     }
     return next(e)
@@ -495,6 +542,7 @@ export const register: Register = on => {
   // A plain abort leaves a running command alive, and its end wakes the agent later.
   // So each call races against the stop, and an answer given here ends the run.
   on('tool.run', async ($, e, next) => {
+    settled($, e.agentId, e.tool)
     if (e.agentId !== undefined) return next(e)
     let end = () => {}
     const stopped = new Promise<{ deny: string }>(resolve => { end = () => resolve({ deny: STOPPED }) })

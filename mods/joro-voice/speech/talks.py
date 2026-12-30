@@ -16,6 +16,7 @@ AT_HOME = (agents.HOME, "")
 JOINED_IN = 5.0          # seconds
 UNANSWERED = 2.0         # until words that a connector says nothing about are shown as not there yet
 MOST_CHOICES = 9
+NOTE_IN = 150.0          # until a note that does not come is given up; not while the agent is at work
 PAGES = {".md", ".html"}
 _TASK_MOST = 16
 
@@ -33,10 +34,14 @@ class Words:
 
 @dataclass
 class Talk:
+    agent: agents.Agent | None = None
     work: progress.Progress = field(default_factory=progress.Progress)
     reply: str = ""
     said: str = ""
     waiting: int = 0             # counted by the mod; for others see Talks
+    has_talked: bool = False     # he said or decided something there, so home has to know
+    is_private: bool = False
+    has_replied: bool = False    # in the turn that runs
 
 
 @dataclass(frozen=True)
@@ -45,6 +50,7 @@ class Begun:
 
     to: tuple
     question: str | None = None  # of the agent he is with
+    has_seen: bool = False       # all of it, so that a yes counts
     choices: tuple = ()
     held: object = None
 
@@ -69,21 +75,22 @@ def held_line(who, state, task):
 class Talks:
     """Belongs to the main thread, but for `away`.
 
-    `tell(connector, message)` reaches a connector. `give_back(words, why)` gets words that did not get in, and
+    `tell(connector, message)` reaches a connector, and `tell_home(message)` the conversation at home. `give_back(words, why)` gets words that did not get in, and
     `open_page(path)` a page to show.
     """
 
-    def __init__(self, view, clock, tell, give_back, open_page):
-        self._view, self._clock, self._tell, self._give_back, self._open = view, clock, tell, give_back, open_page
+    def __init__(self, view, clock, tell, tell_home, give_back, open_page):
+        self._view, self._clock, self._tell, self._tell_home, self._give_back, self._open = view, clock, tell, tell_home, give_back, open_page
         self._agents = agents.Agents()
         self._talks = {AT_HOME: Talk()}
         self._key = AT_HOME
-        self._can_talk = set()                   # connectors
+        self._can = {}                           # connector: what it can do
         self._joining = None                     # the agent, and until when it has to answer
         self._choices, self._held = (), None
         self._out = {}                           # id: whom these words are for, the words, since when, whether they wait there
         self._numbers = itertools.count(1)
-        self._has_news = False
+        self._notes = {}                         # id: the agent that writes one, and until when
+        self._has_news = self._asks_at_home = False
         view.work = self._talks[AT_HOME].work
 
     # ---- what the bar shows ------------------------------------------------------------------
@@ -99,10 +106,26 @@ class Talks:
         there = [out for out in self._out.values() if out[0] == self._key and (out[3] or now - out[2] > UNANSWERED)]
         self._view.work = talk.work
         self._view.change(now, agent=agent.name or (agent.title if is_away else ""), is_away=is_away, who=talk.work.who,
-                          question=self._agents.question(self._key), choices=tuple(self._line_of(*each) for each in enumerate(self._choices, 1)),
+                          is_private=talk.is_private, **self._question(), choices=tuple(self._line_of(*each) for each in enumerate(self._choices, 1)),
                           held=self._held.line if self._held else "", waiting=len(there) if is_away else talk.waiting,
-                          news=f"{self._agents.home.name or 'Your conversation'} has a new reply" if self._has_news else "",
+                          news=f"{self._home_name()} {'asks you something' if self._asks_at_home else 'has a new reply'}"
+                          if is_away and (self._asks_at_home or self._has_news) else "",
                           **{"reply": talk.reply, **more})
+
+    def _home_name(self):
+        return self._agents.home.name or "Your conversation"
+
+    def _question(self):
+        """The question as the bar shows it, and what stands there when the screen is too small for it."""
+        asked = self._agents.question(self._key)
+        if not asked:
+            return {"question": "", "instead": ""}
+        too_long = f"{asked.who} asks something that is too long for the bar."
+        if not asked.is_his:
+            return {"question": f"{asked.who} asks: {asked.text}", "instead": f"{too_long} Read it in the chat before you agree"}
+        only_no = f"Read it with {self._view.read_key}. Here only no counts. For a yes, go back to {self._agents.home.name or 'your conversation'}"
+        end = "yes or no?" if asked.is_whole else f"this is not all of it. {only_no}"
+        return {"question": f"{asked.who} asks: {asked.text} · {end}", "instead": f"{too_long} {only_no}"}
 
     @staticmethod
     def _line_of(number, agent):
@@ -121,11 +144,22 @@ class Talks:
         talk = self._talks[AT_HOME]
         for name, value in values.items():
             setattr(talk, name, value)
-        self._has_news = self._has_news or self._key != AT_HOME and "reply" in values
+        talk.has_replied = talk.has_replied or "reply" in values
         self._show()
 
     def home_worked(self, message):
+        """News is a turn that has ended with a reply, and not each sentence between two tools."""
+        talk, now = self._talks[AT_HOME], message.get("now")
         self._worked(AT_HOME, message)
+        if now == "began":
+            talk.has_replied = False
+        elif now == "answer" and talk.has_replied and self._key != AT_HOME:
+            self._has_news = True
+            self._show()
+
+    def home_asks(self, is_open):
+        self._asks_at_home = is_open
+        self._show()
 
     def _worked(self, key, message):
         if key == self._key:
@@ -136,14 +170,14 @@ class Talks:
     # ---- connectors --------------------------------------------------------------------------
     def able(self, connector, can):
         """What a connector that is ready can do."""
-        (self._can_talk.add if "talk" in can else self._can_talk.discard)(connector)
+        self._can[connector] = can
 
     def hide(self, connectors):
         self._agents.hide(connectors)
         self._show()
 
     def gone(self, connector):
-        self._can_talk.discard(connector)
+        self._can.pop(connector, None)
         self._agents.gone(connector)
         self._after_agents()
 
@@ -156,6 +190,8 @@ class Talks:
         key = (connector, agent)
         if kind in ("busy", "waiting", "arrived", "returned"):
             self._heard_of_words(kind, message)
+        elif kind == "note":
+            self._heard_note(key, message)
         elif kind == "refused":
             if message.get("to") == "join" and self._joining and self._joining[0] == key:
                 self._joining = None
@@ -188,6 +224,8 @@ class Talks:
             self.note("That agent has just closed.")
         if self._key != AT_HOME and not self._agents.get(self._key):
             self._go_home(f"{self._talks[self._key].work.who} has closed.")
+        for number in [number for number, (writer, _) in self._notes.items() if not self._agents.get(writer.key)]:
+            self._report(self._notes.pop(number)[0], "none")
         self._show()
 
     # ---- switching ---------------------------------------------------------------------------
@@ -198,8 +236,7 @@ class Talks:
             if self._key == AT_HOME:
                 self.note("You are at home already.")
             else:
-                self._tell_leave()
-                self._go_home("")
+                self._go_home("", is_there=True)
             return
         there = [agent for agent in self._agents.all()[1:] if agent.platform == platform.casefold()]
         found = [agent for agent in there if not who or agent.is_called(who)]
@@ -218,27 +255,53 @@ class Talks:
         self._choices = ()
         if agent.key == self._key:
             self.note(f"You are with {agent.title} already.")
-        elif agent.connector not in self._can_talk:
+        elif "talk" not in self._can.get(agent.connector, ()):
             self.note(f"{agent.title} is open, but it cannot be reached from here.")
         else:
             if self._key != AT_HOME:
-                self._tell_leave()
-                self._go_home("")
+                self._go_home("", is_there=True)
             self._joining = agent.key, self._clock() + JOINED_IN
             self._tell(agent.connector, {"kind": "join", "agent": agent.id})
             self._show()
 
     def _arrive(self, key):
         self._joining, self._key = None, key
-        self._talks[key] = Talk(progress.Progress(progress.short(self._agents.get(key).title, progress.WHO_MOST), is_home=False))
+        agent = self._agents.get(key)
+        self._talks[key] = Talk(agent, progress.Progress(progress.short(agent.title, progress.WHO_MOST), is_home=False))
         self._show(said="", note="")
 
-    def _tell_leave(self):
-        self._tell(self._key[0], {"kind": "leave", "agent": self._key[1], "note": False})
+    def _part(self, is_there):
+        """The end of a talk. Home hears of it, unless nothing was said. `is_there`: the agent can still be asked for a note."""
+        (connector, agent), talk = self._key, self._talks[self._key]
+        # Words that wait there come back. Of others nobody knows yet whether the agent has them.
+        has_talked = talk.has_talked or any(out[0] == self._key and not out[3] for out in self._out.values())
+        is_asked = is_there and has_talked and not talk.is_private and "note" in self._can.get(connector, ())
+        number = {"id": str(next(self._numbers))} if is_asked else {}
+        if is_there:
+            self._tell(connector, {"kind": "leave", "agent": agent, "note": is_asked, **number})
+        if is_asked:
+            self._notes[number["id"]] = talk.agent, self._clock() + NOTE_IN
+        elif has_talked:
+            self._report(talk.agent, "private" if talk.is_private else "none")
 
-    def _go_home(self, why):
+    def _report(self, agent, outcome, text="", changed=None):
+        self._tell_home({"kind": "note", "from": agent.title, "agent": agent.id, "platform": agent.platform, "outcome": outcome, "text": text, "changed": changed})
+
+    def _heard_note(self, key, message):
+        writer = self._notes.get(message.get("id"))
+        if not writer or writer[0].key != key:
+            return               # given up already
+        del self._notes[message["id"]]
+        text, changed = message.get("text"), message.get("changed")
+        if isinstance(text, str) and text.strip():
+            self._report(writer[0], "note", text.strip(), [str(each) for each in changed] if isinstance(changed, list) else None)
+        else:
+            self._report(writer[0], "none")
+
+    def _go_home(self, why, is_there=False):
         """What was on its way there and is not known to have arrived comes back to him, unless the connector still says so itself."""
         left, held = self._key, self._held
+        self._part(is_there)
         self._key, self._held, self._has_news = AT_HOME, None, False
         self._talks.pop(left, None)
         self._show(said=self._talks[AT_HOME].said, note=why)
@@ -251,7 +314,8 @@ class Talks:
     # ---- his words ---------------------------------------------------------------------------
     def begin(self):
         """He begins to speak or type."""
-        return Begun(self._key, self._agents.asks_him(self._key), self._choices, self._held)
+        asked = self._agents.question(self._key)
+        return Begun(self._key, self._agents.asks_him(self._key), bool(asked) and asked.is_whole and self._view.has_seen(), self._choices, self._held)
 
     def said(self, text):
         self._talks[self._key].said = text
@@ -262,7 +326,12 @@ class Talks:
         self._show()
 
     def decides(self, text, begun):
-        """Whether this was the answer to something that the bar asked. A longer sentence never is."""
+        """Whether this was the answer to something that the bar asked, or a wish about the talk. A longer sentence never is."""
+        is_private = words.keeps_private(text)
+        if is_private is not None and begun.to == self._key and self._key != AT_HOME:
+            self._talks[self._key].is_private = is_private
+            self.note(f"{self._home_name()} hears only that you talked." if is_private else f"{self._home_name()} gets a note again.")
+            return True
         if begun.choices and begun.choices == self._choices:
             number = words.number(text)
             if number is not None and number <= len(self._choices):
@@ -284,7 +353,11 @@ class Talks:
         if now is None or now != begun.question:
             self.note("That question is no longer open, so nothing was done." if begun.question else "This question came while you answered. Say it again.")
             return True
+        if verdict and not begun.has_seen:
+            self.note("A yes does not count here, because you have not seen all of it. No does.")
+            return True
         self.said(text)
+        self._talks[self._key].has_talked = True
         self._tell(self._key[0], {"kind": "answer", "agent": self._key[1], "question": now, "allow": verdict})
         return True
 
@@ -315,6 +388,8 @@ class Talks:
         if out is None:
             return
         key, his, since, _ = out
+        if kind == "arrived" and key in self._talks:
+            self._talks[key].has_talked = True
         if kind == "waiting":
             self._out[message["id"]] = key, his, since, True
         elif kind == "returned" or kind == "busy" and key != self._key:
@@ -332,8 +407,21 @@ class Talks:
         self._tell(self._key[0], {"kind": "page", "agent": self._key[1]})
         return True
 
+    def stops(self):
+        """He ends what the agent does. Whoever began that has to know."""
+        talk = self._talks.get(self._key)
+        if talk:                 # this comes from the thread that listens
+            talk.has_talked = True
+
     def tick(self):
         now = self._clock()
+        for number, (writer, until) in list(self._notes.items()):
+            agent = self._agents.get(writer.key)
+            if agent and agent.state == "working":
+                self._notes[number] = writer, now + NOTE_IN      # it can write only when it is free
+            elif now > until:
+                del self._notes[number]
+                self._report(writer, "none")
         if self._joining and now > self._joining[1]:
             (connector, agent), self._joining = self._joining[0], None
             self._tell(connector, {"kind": "leave", "agent": agent, "note": False})
@@ -342,7 +430,13 @@ class Talks:
             self._show()
 
     def end(self):
-        """Voice ends: his words that are not known to have arrived."""
+        """Voice ends: his words that are not known to have arrived. Home hears of the talk, and that no note comes any more."""
+        if self._key != AT_HOME:
+            self._part(is_there=False)
+            self._talks[self._key].has_talked = False
+        for writer, _ in self._notes.values():
+            self._report(writer, "none")
+        self._notes = {}
         found = [*([self._held.words] if self._held else []), *(out[1] for out in self._out.values())]
         self._held, self._out = None, {}
         return found

@@ -8,6 +8,8 @@ The newest message of the person says what happens, one word of it is enough:
     CUT        breaks off in the middle of the first answer, then answers
     BAD        refuses for good
     TOOL       says a sentence, runs a command for three seconds, and answers after it
+    ASK        the same with a command that somebody has to allow
+    CHOICE     asks the person to choose, with the client's own tool for it
     else       answers at once
 
 `offline(True)` closes the port, as if there were no internet.
@@ -19,6 +21,9 @@ import threading
 import time
 
 SECONDS = 6
+CALLS = {"TOOL": {"command": "sleep 3", "description": "wait"}, "ASK": {"command": "echo x > asked.txt", "description": "write"},
+         "CHOICE": {"questions": [{"question": "Which map?", "header": "Map", "multiSelect": False,
+                                   "options": [{"label": "One", "description": "The first"}, {"label": "Two", "description": "The second"}]}]}}
 
 
 def _last_words(messages):
@@ -39,6 +44,7 @@ def _last_words(messages):
 class Api:
     def __init__(self):
         self.asked = []      # what each request was told to do, and when
+        self.texts = []      # and the words of it
         self._tries = {}
         self._server = None
         self.offline(False)
@@ -77,9 +83,10 @@ class Api:
                                  "stop_reason": "end_turn", "stop_sequence": None, "input_tokens": 1, "usage": {"input_tokens": 1, "output_tokens": 1}})
             return
         text, has_result = _last_words(body["messages"])
-        order = next((word for word in ("SLOW", "SILENT", "BUSY", "CUT", "BAD", "TOOL") if word in text), "")
+        order = next((word for word in ("SLOW", "SILENT", "BUSY", "CUT", "BAD", "TOOL", "ASK", "CHOICE") if word in text), "")
         self._tries[text] = tries = self._tries.get(text, 0) + 1
         self.asked.append((time.time(), order, tries))
+        self.texts.append(text)
         if order == "BAD":
             return self._json(to, 400, {"type": "error", "error": {"type": "invalid_request_error", "message": "a made-up refusal"}})
         if order == "BUSY" and tries < 3:
@@ -108,10 +115,10 @@ class Api:
                   [*({"type": "thinking_delta", "thinking": "hm "} for _ in range(SECONDS * 2)), {"type": "signature_delta", "signature": "x"}], 0.5)
             index = 1
         reason = "end_turn"
-        if order == "TOOL" and not has_result:
+        if order in ("TOOL", "ASK", "CHOICE") and not has_result:
             block(index, {"type": "text", "text": ""}, [{"type": "text_delta", "text": "I look first."}])
-            block(index + 1, {"type": "tool_use", "id": f"toolu_{time.time_ns()}", "name": "Bash", "input": {}},
-                  [{"type": "input_json_delta", "partial_json": json.dumps({"command": "sleep 3", "description": "wait"})}])
+            block(index + 1, {"type": "tool_use", "id": f"toolu_{time.time_ns()}", "name": "AskUserQuestion" if order == "CHOICE" else "Bash", "input": {}},
+                  [{"type": "input_json_delta", "partial_json": json.dumps(CALLS[order])}])
             reason = "tool_use"
         elif order == "CUT" and tries == 1:
             send("content_block_start", index=0, content_block={"type": "text", "text": ""})

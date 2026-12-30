@@ -38,10 +38,10 @@ def lines(rows, until):
     return found, was_small
 
 
-def run(root, word):
+def run(root, word, person=None):
     """He types a message that makes the API do this; what the mod told while it ran."""
     api = fake_api.Api()
-    session = live.Session(root, word, env={"ANTHROPIC_BASE_URL": api.url, "ANTHROPIC_API_KEY": "made-up", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"})
+    session = live.Session(root, f"{word}-{person}", tools="Bash,AskUserQuestion", person=person, env={"ANTHROPIC_BASE_URL": api.url, "ANTHROPIC_API_KEY": "made-up", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"})
     try:
         session.voice_on()
         if word == "OFFLINE":
@@ -59,7 +59,7 @@ def run(root, word):
         name = (session.folder / "voice-name.txt").read_text(encoding="utf-8")
         own = apart.environment(session.folder)
         assert name.splitlines() == [own[apart.VOICE], own[connectors.VARIABLE]], f"the speech program got {name!r}"
-        return session.told("work"), [row["text"] for row in session.told("reply")]
+        return session.told("work"), [row["text"] for row in session.told("reply")], session.told("asks")
     finally:
         session.close()
         api.close()
@@ -87,9 +87,17 @@ class ProgressTests(unittest.TestCase):
         root = Path(tempfile.mkdtemp(prefix="joro-voice-progress-"))
         with ThreadPoolExecutor(4) as pool:
             runs = {word: pool.submit(run, root, word) for word in (*EXPECTED, "OFFLINE")}
+            asked = {(word, person): pool.submit(run, root, word, person) for word in ("ASK", "CHOICE") for person in ("allow", "deny")}
+        for case, done in asked.items():
+            with self.subTest(case, files=str(root)):
+                rows, _, asks = done.result()
+                self.assertEqual([row["is_open"] for row in asks], [True, False])
+                self.assertGreater(asks[1]["at"] - asks[0]["at"], 1)      # as long as the person took
+                self.assertLess(asks[1]["at"], rows[-1]["at"])            # and before the reply goes on to its end
         for word, done in runs.items():
             with self.subTest(word, files=str(root)):
-                rows, replies = done.result()
+                rows, replies, asks = done.result()
+                self.assertEqual(asks, [])
                 found, was_small = lines(rows, rows[-1]["at"] + 0.1)
                 if found[0] == "Waiting for Claude":
                     found.pop(0)
@@ -108,6 +116,26 @@ class ProgressTests(unittest.TestCase):
                 self.assertTrue(all(each in rest for each in found), found)   # nothing else, and in this order
                 if word == "TOOL":
                     self.assertEqual(replies, ["I look first.", "**Done**. It is finished."])  # and it went on after the first
+
+
+@unittest.skipUnless(live.CLAUDE.exists(), "Claude Code is not here")
+class NoteTests(unittest.TestCase):
+    def test_a_note_wakes_the_conversation_and_is_not_his_message(self):
+        api = fake_api.Api()
+        session = live.Session(tempfile.mkdtemp(prefix="joro-voice-note-"), "note",
+                               env={"ANTHROPIC_BASE_URL": api.url, "ANTHROPIC_API_KEY": "made-up", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"})
+        try:
+            session.voice_on()
+            session.speech(kind="note", **{"from": "Unreal"}, agent="aa75", platform="claude", outcome="note", text="He wants the other map.", changed=["Map: the other one"])
+            session.wait(lambda: session.told("reply"), 15, "a reply to the note")
+            text = next(text for text in api.texts if "[note from Unreal]" in text)
+            self.assertIn("> He wants the other map.", text)
+            self.assertIn("> Map: the other one", text)
+            self.assertRegex(text, r"The \S+ plugin sent a message:\s+\[note from Unreal\]")      # the client says so itself
+            self.assertNotIn("his", [row["now"] for row in session.told("work")])
+        finally:
+            session.close()
+            api.close()
 
 
 if __name__ == "__main__":

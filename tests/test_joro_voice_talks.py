@@ -73,20 +73,33 @@ class TalksTests(unittest.TestCase):
         self.reach.told.clear()
 
     def speak(self, text, meanwhile=lambda: None):
+        self.look()
         self.program.pressed()
         meanwhile()
         self.program.ended("send")
         self.program.finished(words.interpret(text))
         self.program.wait()
 
-    def ask(self, number="q1", text="Bash: git push"):
-        self.hear("question", question={"id": number, "text": text, "for": "user"})
+    def look(self):
+        """What the window does when it has drawn the bar: here there is room for everything."""
+        self.view.seen = self.view.question
+
+    def type(self, text):
+        self.look()
+        self.program.typed(text)
+
+    def ask(self, number="q1", text="Bash: git push", **more):
+        self.hear("question", question={"id": number, "text": text, "whole": True, "for": "user", **more})
 
     def said(self):
         return [(message["text"], message["spoken"], message["when"]) for message in self.reach.told if message["kind"] == "say"]
 
     def last(self):
         return self.reach.told[-1]["id"]
+
+    def notes(self):
+        """What home was told of his talks: from whom, the outcome, the text and the changed instructions."""
+        return [(message["from"], message["outcome"], message["text"], message["changed"]) for message in self.home if message["kind"] == "note"]
 
     def to_home(self):
         return [message["text"] for message in self.home if message["kind"] in ("heard", "typed")]
@@ -292,7 +305,7 @@ class TalksTests(unittest.TestCase):
     def test_any_word_of_yes_or_no_answers_when_it_is_all_he_said(self):
         self.join()
         for number, (text, allow) in enumerate((("Yes.", True), ("go", True), ("Okay, proceed!", True), ("allow it", True), ("No.", False), ("Don't.", False), ("deny", False))):
-            for give in (self.speak, self.program.typed):
+            for give in (self.speak, self.type):
                 with self.subTest(text, way=give.__name__):
                     self.ask(f"q{number}")
                     self.assertEqual(self.view.question, "Unreal asks: Bash: git push · yes or no?")
@@ -371,7 +384,207 @@ class TalksTests(unittest.TestCase):
         self.speak("Yes.")
         self.assertEqual((self.to_home(), self.reach.told), (["Yes."], []))
 
+    def test_a_yes_counts_only_when_he_has_seen_all_of_it(self):
+        self.join()
+        for name, more, look in (("not drawn yet", {}, False), ("something is missing", {"whole": False}, True), ("nobody says that it is all", {"whole": None}, True)):
+            with self.subTest(name):
+                question = {"id": name, "text": "Edit: a.py", "whole": True, "for": "user", **more}
+                self.hear("question", question={key: value for key, value in question.items() if value is not None})
+                self.view.seen = self.view.question if look else ""
+                self.reach.told.clear()
+                self.program.typed("yes")
+                self.assertEqual((self.reach.told, "not seen all of it" in self.view.note), ([], True))
+                self.assertEqual("not all of it" in self.view.question, look)
+                self.program.typed("no")                      # a no is always safe
+                self.assertEqual([message["allow"] for message in self.reach.told], [False])
+
+    def test_nothing_in_a_question_is_hidden(self):
+        self.join()
+        self.ask(text="Bash: echo a" + " " * 30 + "&& rm b\n\trm c \u202e\x07")
+        self.assertEqual(self.view.question.replace("\u00a0", " "), "Unreal asks: Bash: echo a" + " " * 30 + "&& rm b\n    rm c <202E><0007> · yes or no?")
+        self.ask("q2", "x" * 5000)
+        self.assertIn("x" * 5000, self.view.question)
+        self.assertIn("too long for the bar. Read it with Ctrl + Caps Lock. Here only no counts. For a yes, go back to Admiral", self.view.instead)
+
+    # ---- home hears of it --------------------------------------------------------------------
+    def with_notes(self):
+        self.program.able("some", {"talk", "stop", "questions", "page", "note"})
+        self.join()
+
+    def talk(self, text="Use the other map."):
+        self.speak(text)
+        self.hear("arrived", id=self.last())
+
+    def leave(self, to="home"):
+        """The id of the note that is asked for, or None."""
+        self.reach.told.clear()
+        self.program.typed(f"/talk --switch {to}")
+        self.assertEqual(self.reach.told[0]["kind"], "leave")
+        return self.reach.told[0].get("id") if self.reach.told[0]["note"] else None
+
+    def test_the_conversation_with_a_note_in_the_contract(self):
+        self.here({**UNREAL, "id": "aa75"})
+        self.program.able("some", {"talk", "note"})
+        does = iter((lambda: self.program.typed("/talk --switch claude aa75"), lambda: self.speak("Use the other map."), lambda: self.program.typed("/talk --switch home")))
+        for line in contract.CONTRACT["conversation_with_note"]:
+            message = json.loads(line[2:])
+            if line[0] == ">":
+                self.program.heard_from("some", message)
+                continue
+            next(does)()
+            self.assertEqual(self.reach.told, [message])
+            self.reach.told.clear()
+        self.assertEqual(self.notes(), [("Unreal", "note", "He wants the other map.", ["Map: the other one instead of the first"])])
+
+    def test_a_note_comes_home_with_the_changed_instructions(self):
+        for changed in ([], ["Map: the other one"], None):
+            with self.subTest(changed):
+                self.with_notes()
+                self.talk()
+                self.hear("note", id=self.leave(), text="He decided.", changed=changed)
+                self.assertEqual(self.notes()[-1], ("Unreal", "note", "He decided.", changed))
+        self.assertEqual({name: self.home[-1][name] for name in ("agent", "platform")}, {"agent": UNREAL["id"], "platform": "claude"})
+        self.assertEqual(self.to_home(), [])                  # and never in his name
+
+    def test_without_a_word_home_hears_nothing(self):
+        self.with_notes()
+        self.hear("reply", text="Half built.", earlier=True)
+        self.assertIsNone(self.leave())
+        self.join()
+        self.program.typed("Too late.")
+        self.hear("waiting", id=self.last())                  # it comes back to him, so it was not said
+        self.assertIsNone(self.leave())
+        self.assertEqual(self.notes(), [])
+
+    def test_a_decision_or_a_stop_is_a_talk_too(self):
+        self.with_notes()
+        self.ask()
+        self.speak("No.")
+        self.assertIsNotNone(self.leave())
+        self.join()
+        self.program.stopped("reply")
+        self.program.wait()
+        self.assertIsNotNone(self.leave())
+
+    def test_when_no_note_comes_home_hears_that_they_talked(self):
+        self.with_notes()
+        self.talk()
+        self.hear("note", id=self.leave(), text=None, changed=None)
+        self.assertEqual(self.notes(), [("Unreal", "none", "", None)])
+        for close in (lambda: self.here(INVINTIRY), lambda: self.program.lost("some")):
+            self.home.clear()
+            self.here(UNREAL, INVINTIRY)
+            self.with_notes()
+            self.talk()
+            number = self.leave()
+            close()
+            self.program.heard_from("some", {"kind": "note", "agent": UNREAL["id"], "id": number, "text": "Late.", "changed": []})
+            self.assertEqual(self.notes(), [("Unreal", "none", "", None)])
+        self.home.clear()
+        self.here(UNREAL, INVINTIRY)
+        self.program.able("some", {"talk"})                   # this connector writes no notes
+        self.join()
+        self.talk()
+        self.assertIsNone(self.leave())
+        self.assertEqual(self.notes(), [("Unreal", "none", "", None)])
+
+    def test_a_note_is_awaited_while_the_agent_works_and_two_minutes_and_a_half_after(self):
+        self.with_notes()
+        self.talk()
+        self.leave()
+        for self.now in range(0, 2000, 10):                   # it works on
+            self.program.tick()
+        self.assertEqual(self.notes(), [])
+        self.here({**UNREAL, "state": "waiting"})
+        self.now += 149
+        self.program.tick()
+        self.assertEqual(self.notes(), [])
+        self.now += 10
+        self.program.tick()
+        self.program.tick()
+        self.assertEqual(self.notes(), [("Unreal", "none", "", None)])
+
+    def test_two_talks_have_two_notes(self):
+        self.with_notes()
+        self.talk()
+        first = self.leave()
+        self.join()
+        self.talk()
+        second = self.leave()
+        self.assertNotEqual(first, second)
+        self.hear("note", id=second, text="Two.", changed=[])
+        self.program.heard_from("some", {"kind": "note", "agent": INVINTIRY["id"], "id": first, "text": "Of another.", "changed": []})
+        self.hear("note", id=first, text="One.", changed=[])
+        self.hear("note", id=first, text="Again.", changed=[])
+        self.assertEqual([note[2] for note in self.notes()], ["Two.", "One."])
+
+    def test_what_he_keeps_to_himself_is_asked_from_nobody(self):
+        for give in (self.speak, self.program.typed):
+            self.home.clear()
+            self.with_notes()
+            self.talk()
+            give("Keep it between you.")
+            self.assertEqual((self.view.is_private, self.view.note), (True, "Admiral hears only that you talked."))
+            self.assertEqual([message["kind"] for message in self.reach.told], ["say"])     # the agent does not hear it
+            self.assertIsNone(self.leave())
+            self.assertEqual((self.notes(), self.view.is_private), ([("Unreal", "private", "", None)], False))
+        self.with_notes()                                     # the next talk is not private
+        self.assertFalse(self.view.is_private)
+        self.talk()
+        self.speak("Keep it between you.")
+        self.speak("It is not private any more.")
+        self.assertFalse(self.view.is_private)
+        self.assertIsNotNone(self.leave("claude aa91"))
+
+    def test_at_home_these_words_are_talk(self):
+        self.speak("Keep it between us.")
+        self.assertEqual((self.to_home(), self.view.is_private), (["Keep it between us."], False))
+
+    def test_an_agent_that_closes_or_the_end_of_voice_leaves_word_at_home(self):
+        self.with_notes()
+        self.talk()
+        self.hear("left", why="Unreal has closed.")
+        self.assertEqual(self.notes(), [("Unreal", "none", "", None)])
+        self.home.clear()
+        self.join()
+        self.talk()
+        self.leave()                                          # its note is still to come
+        self.join()
+        self.talk()
+        self.speak("Keep it between you.")
+        self.program.leave()
+        self.assertEqual([note[1] for note in self.notes()], ["private", "none"])
+        self.program.leave()
+        self.assertEqual(len(self.notes()), 2)
+
     # ---- what the bar shows ------------------------------------------------------------------
+    def test_only_a_finished_reply_at_home_is_news(self):
+        self.join()
+
+        def home(**message):
+            self.program.told(message)
+            return self.view.news
+        self.assertEqual([home(kind="work", now="began"), home(kind="reply", text="I look first."), home(kind="work", now="tool", name="Bash", count=1),
+                          home(kind="reply", text="Done.")], [""] * 4)
+        self.assertEqual(home(kind="work", now="answer"), "Admiral has a new reply")
+        self.leave()
+        self.join()
+        self.assertEqual([home(kind="work", now="began"), home(kind="work", now="answer"),                       # a turn without a word
+                          home(kind="work", now="began"), home(kind="reply", text="I look."), home(kind="work", now="aborted")], [""] * 5)
+
+    def test_a_question_at_home_stands_before_its_news(self):
+        self.program.told({"kind": "asks", "is_open": True})
+        self.assertEqual(self.view.news, "")                  # at home he sees it in Claude's panel, and the status says so
+        self.join()
+        self.assertEqual(self.view.news, "Admiral asks you something")
+        for message in ({"now": "began"}, {"now": "answer"}):
+            self.program.told({"kind": "reply", "text": "x"})
+            self.program.told({"kind": "work", **message})
+        self.program.told({"kind": "reply", "text": "x"})
+        self.assertEqual(self.view.news, "Admiral asks you something")
+        self.program.told({"kind": "asks", "is_open": False})
+        self.assertNotIn("asks", self.view.news)
+
     def test_each_talk_keeps_its_reply_and_its_status(self):
         self.program.told({"kind": "reply", "text": "From home."})
         self.program.told({"kind": "work", "now": "began", "seconds": 0})
@@ -384,7 +597,7 @@ class TalksTests(unittest.TestCase):
         self.assertEqual(self.view.news, "")
         self.program.told({"kind": "work", "now": "thinks"})
         self.program.told({"kind": "reply", "text": "Home again."})
-        self.assertEqual((self.view.reply, self.view.news), ("The arena is half built.", "Admiral has a new reply"))
+        self.assertEqual((self.view.reply, self.view.news), ("The arena is half built.", ""))
         self.hear("work", now="answer")
         self.assertEqual((self.view.status_line(1), self.view.work.faded(5.5)), ("The reply is complete, after 1:00", 0.5))
         self.now = 2

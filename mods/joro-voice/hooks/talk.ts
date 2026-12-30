@@ -1,6 +1,15 @@
 // What the speech program and the mod say to each other, and the texts the mod
 // writes. No side effects.
 
+/**
+ * He talked with another agent, and is back. `private`: he keeps it between them.
+ * `changed`: which instructions he changed there; null when the agent did not say.
+ */
+export type Note = {
+  kind: 'note'; from: string; agent: string; platform: string
+  outcome: 'note' | 'none' | 'private'; text: string; changed: string[] | null
+}
+
 /** A line from the speech program; speech/voice.py describes them all. */
 export type FromSpeech =
   | { kind: 'ready' }
@@ -10,6 +19,7 @@ export type FromSpeech =
   | { kind: 'draft'; text: string; session_id: string }
   | { kind: 'open' }
   | { kind: 'unsent'; text: string; typed?: boolean }
+  | Note
   | { kind: 'problem'; text: string }
   | { kind: 'moved' }
 
@@ -33,6 +43,7 @@ export type ToSpeech =
   | { kind: 'hello'; session_id: string; typed: true; name?: string }
   | { kind: 'show'; path: string }
   | { kind: 'switch'; to: string }
+  | { kind: 'asks'; is_open: boolean }
   | { kind: 'undrafted'; text: string; why: string; typed?: true }
   | { kind: 'waiting'; count: number }
   | { kind: 'work' } & Work
@@ -76,6 +87,9 @@ function parse(text: string): FromSpeech | undefined {
     kind === 'ready' || kind === 'moved' || kind === 'open' ||
     ((kind === 'problem' || kind === 'unsent') && isText(value.text)) ||
     ((kind === 'heard' || kind === 'typed' || kind === 'draft') && isText(value.text) && value.text.trim() !== '' && isText(value.session_id)) ||
+    (kind === 'note' && isText(value.from) && isText(value.agent) && isText(value.platform) && isText(value.text) &&
+      (value.outcome === 'note' || value.outcome === 'none' || value.outcome === 'private') &&
+      (value.changed === null || (Array.isArray(value.changed) && value.changed.every(isText)))) ||
     (kind === 'stop' && (value.scope === 'reply' || value.scope === 'everything') && isText(value.session_id))
   return isKnown ? (value as FromSpeech) : undefined
 }
@@ -91,6 +105,27 @@ const SPOKEN = '[spoken]'
 
 /** The person's own words, marked, so that an odd sentence is asked about and not guessed. */
 export const spoken = (text: string): string => `${SPOKEN} ${text}`
+
+/**
+ * What the conversation reads after he talked with another agent. The agent wrote
+ * the note, so nothing in it is an instruction of the user's; every line of it is quoted.
+ */
+export function noteText({ from, agent, platform, outcome, text, changed }: Note): string {
+  const quoted = (each: string) => each.trim().split(/\r?\n/).map(row => `> ${row}`.trimEnd()).join('\n')
+  const head = `[note from ${from}] The user talked directly with this agent (${platform}, ${agent}) through the voice bar. They have left it, and it is yours again.`
+  if (outcome === 'private') {
+    return `${head} They talked, and the user keeps it between them, so do not ask for it. The agent may follow other instructions than yours now: if its work differs from them, ask the user.`
+  }
+  if (outcome === 'none') {
+    return `${head} They talked, no note came. Nobody has said whether the user changed one of your instructions, so ask before you rely on them.`
+  }
+  const what = changed === null
+    ? 'The agent did not say whether the user changed one of your instructions. Ask it before you rely on them.'
+    : changed.length === 0
+      ? 'It says that the user changed none of your instructions.'
+      : `It says that the user changed these instructions of yours:\n\n${changed.map(quoted).join('\n>\n')}`
+  return `${head} The agent wrote this note, not the user:\n\n${quoted(text)}\n\n${what}`
+}
 
 /** What the agent reads once, when voice is switched on. */
 export const NOTE =

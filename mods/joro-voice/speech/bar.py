@@ -11,6 +11,8 @@ import bridge
 import progress
 
 SAID_MOST, REPLY_MOST = 150, 700
+WHOLE_MOST = 20_000                  # signs; more fit on no screen
+BOX_ROOM = 290                       # below the bar for the text box, at its tallest
 MARGIN, WIDTH, DOT = 12, 420, 26     # at a scale of 100%
 COLOURS = {"green": "#3fb950", "red": "#f85149", "yellow": "#e3b341", "grey": "#8b949e", "pink": "#ff6db3"}
 _LISTENING = "#58a6ff"
@@ -94,7 +96,10 @@ class View:
         self.choices = ()        # agents of which he has to choose one
         self.held = ""           # his words wait for his choice, because the agent is at work
         self.news = ""           # what happened at home meanwhile
+        self.is_private = False  # what they say there stays between them
         self.question = ""       # another agent waits for his answer
+        self.instead = ""        # what stands there when the question is too tall for the screen
+        self.seen = ""           # the question that the window has drawn whole; it alone writes this
         self.listening = None    # "pressed", "hold" or "tap": see gesture.py
         self.is_open = False     # the microphone delivers sound
         self.to_box = False      # the words go into the text box
@@ -122,6 +127,14 @@ class View:
         if was_running and not self.work.is_running and self.work.is_his:
             self._changed = now
 
+    @property
+    def read_key(self):
+        return self._read_key
+
+    def has_seen(self):
+        """Whether all that is asked now has stood in the bar."""
+        return bool(self.question) and self.seen == self.question
+
     def ring(self, now):
         """Which dot of the ring is bright: it turns while something is known to go on. None: it stands still."""
         return int(now / _STEP) % _DOTS if self.work.is_well(now) else None
@@ -133,7 +146,7 @@ class View:
         return 0.05 if 0 < self.work.faded(now) < 1 else _STEP if self.ring(now) is not None else 0.25
 
     def _shown(self):
-        return bridge.describe(self.control), self.agent, self.is_away, self.choices, self.held, self.news, self.said, self.reply, self.note, self.question, self.listening, self.is_open, self.to_box, self.unsent, self.waiting, self.is_writing, self.has_draft
+        return bridge.describe(self.control), self.agent, self.is_away, self.is_private, self.instead, self.choices, self.held, self.news, self.said, self.reply, self.note, self.question, self.listening, self.is_open, self.to_box, self.unsent, self.waiting, self.is_writing, self.has_draft
 
     def is_small(self, now):
         is_asking = bool(self.control) and self.control.get("state") == "checking_with_user"
@@ -197,7 +210,7 @@ class Window:
         import panel
         self._panel, self._windows, self._view, self._clock, self._which = panel, windows, view, clock, which
         self._window, self._drawn, self._ring = panel.Panel(_BACK), None, None
-        self._height = 0
+        self._height, self._made = 0, None
         self.handle = self._window.handle
 
     def draw(self):
@@ -215,7 +228,7 @@ class Window:
                 self._window.change(area, make(view.ring(now)))     # nothing else is laid out or painted again
             return
         self._drawn = state
-        width, height, shapes = self._layout(scale, is_small, now)
+        width, height, shapes = self._layout(scale, is_small, now, work[3] - work[1] - 2 * round(MARGIN * scale))
         self._window.show(*place(work, scale, width, height), width, height, shapes)
         self._height = height
 
@@ -226,7 +239,30 @@ class Window:
         left, top = place(work, scale, width, self._height)
         return left, top + self._height + round(4 * scale), width, work, scale
 
-    def _layout(self, scale, is_small, now=0.0):
+    def _layout(self, scale, is_small, now=0.0, room=None):
+        """`room`: how tall it may be. A question goes before all else: rather the reply and his own words are left out.
+        When it has no room even then, the bar says so, and what it asks counts as not seen."""
+        view = self._view
+        if view.is_writing and room:
+            room -= round(BOX_ROOM * scale)
+        for question in (view.question, view.instead or "Something is asked that is too long for the bar."):
+            for left_out in ((), ("reply",), ("reply", "said")):
+                if len(question) <= WHOLE_MOST:
+                    made = self._laid(scale, is_small, now, question, left_out)
+                    if is_small or not question or not room or made[1] <= room:
+                        view.seen = "" if is_small else question if question == view.question else ""
+                        return made
+        view.seen = ""
+        return made
+
+    def _question(self, text, width, size):
+        """Kept, because the bar is drawn anew every second and a long question takes a while."""
+        key = text, width, size
+        if not self._made or self._made[0] != key:
+            self._made = key, *self._window.whole(0, 0, width, text, COLOURS["pink"], size, True)
+        return self._made[1:]
+
+    def _laid(self, scale, is_small, now, question, left_out):
         view, panel = self._view, self._panel
         self._ring = None
 
@@ -243,27 +279,33 @@ class Window:
         signal = _LISTENING if view.listening else COLOURS["yellow"]
         top = unit(4)
         # Who has the PC stands with the dot, that means the same. Whom he is with is another matter, at the other end.
-        name = self._window.wide(view.agent, unit(13), True) if view.agent else 0
+        whom = f"{view.agent} · private" if view.is_private else view.agent
+        name = self._window.wide(whom, unit(13), True) if whom else 0
         if name:
-            shapes += self._window.flow(width - unit(12) - name, top, name, ((view.agent, True),), _AWAY if view.is_away else _TEXT, unit(13))[0]
+            shapes += self._window.flow(width - unit(12) - name, top, name, ((whom, True),), _AWAY if view.is_away else _TEXT, unit(13))[0]
         made, tall = self._window.flow(dot, top, width - dot - unit(12) - (name + unit(12) if name else 0), ((who, True),), COLOURS[colour], unit(13))
         shapes += made
         top += tall + unit(4)
         for text, fill, size, weight in (*(((each, _AWAY if number else _TEXT, 13, False) for number, each in enumerate(("Which one? Say or type its number", *view.choices)))
-                                           if view.choices else ()), (view.question, COLOURS["pink"], 15, True), (view.listening_line(), signal, 14, False),
-                                         (view.note, COLOURS["yellow"], 13, False), (view.said_line(), _TEXT, 15, False),
+                                           if view.choices else ()), (question, COLOURS["pink"], 15, "question"), (view.listening_line(), signal, 14, False),
+                                         (view.note, COLOURS["yellow"], 13, False), ("" if "said" in left_out else view.said_line(), _TEXT, 15, False),
                                          (view.draft_line(), COLOURS["yellow"], 13, False),
                                          (view.status_line(now), self._colour_of_status(now), 13, "status"),
-                                         (view.reply_parts(), _FAINT, 14, None), (view.more_line(), _LISTENING, 13, False),
+                                         (() if "reply" in left_out else view.reply_parts(), _FAINT, 14, None),
+                                         ("" if "reply" in left_out else view.more_line(), _LISTENING, 13, False),
                                          (view.news, _TEXT, 13, False)):
-            if text:
+            if text and weight == "question":
+                made, tall = self._question(text, width - dot - unit(12), unit(size))
+                shapes += [panel.Text(shape.left + dot, shape.top + top, shape.width, shape.text, fill, shape.size, True) for shape in made]
+                top += tall + unit(4)
+            elif text:
                 parts = text if weight is None else ((text, weight is True),)
                 made, tall = self._window.flow(dot, top, width - dot - unit(12), parts, fill, unit(size))
                 if weight == "status" and view.work.is_running:
                     shapes += self._ring_at(dot // 2, top + unit(13) * 2 // 3, unit, view.ring(now))
                 shapes += made
                 top += tall + unit(4)
-            elif weight == "status" and view.reply:
+            elif weight == "status" and view.reply and "reply" not in left_out:
                 # Its spot stays, so that the reply below never moves when the status comes or goes.
                 top += self._window.flow(dot, 0, width, (("The status", False),), fill, unit(size))[1] + unit(4)
         height = top + unit(4)

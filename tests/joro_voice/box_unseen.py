@@ -193,6 +193,7 @@ class BoxTests(unittest.TestCase):
         most = self.place()
         line = self.place(self.box._edit)
         self.assertEqual((line[3] - line[1]) % box.MOST_LINES, 0)
+        self.assertLessEqual(most[3] - most[1], bar.BOX_ROOM * self.window.below()[4])     # what the bar keeps free for it
         self.assertGreater(self.box._tell(0xCE), 0)
         self.assertLess(most[3], self.window.below()[3][3])
         self.key(ENTER)
@@ -357,7 +358,7 @@ class ProgramTests(unittest.TestCase):
     def test_a_talk_with_another_agent(self):
         """From the key to the connector and back, with the real program: switch, speak to a busy agent, answer, read, stop, come home."""
         self.end()
-        made_up = MadeUp(self.folder, first=({**READY, "can": ["stop", "questions", "talk", "page"]}, {"kind": "here", "agents": [UNREAL]}), on_stop={"ok": True})
+        made_up = MadeUp(self.folder, first=({**READY, "can": ["stop", "questions", "talk", "page", "note"]}, {"kind": "here", "agents": [UNREAL]}), on_stop={"ok": True})
 
         def heard(kind, count=1):
             self.until(lambda: len([each for each in made_up.heard() if each["kind"] == kind]) >= count)
@@ -376,18 +377,21 @@ class ProgramTests(unittest.TestCase):
         self.write("interrupt")
         self.assertEqual((heard("say", 2)["text"], heard("say", 2)["when"]), ("Use the other map.", "interrupt"))
         made_up.say({"kind": "arrived", "agent": UNREAL["id"], "id": heard("say", 2)["id"]},
-                    {**ASKS, "question": {"id": "q1", "text": "Bash: git push", "for": "user"}})
+                    {**ASKS, "question": {"id": "q1", "text": "Bash: git push", "whole": True, "for": "user"}})
         self.until(lambda: self.questions()[-1:] == ["Unreal asks: Bash: git push · yes or no?"])
         self.write("okay, go ahead")
         self.assertEqual((heard("answer")["question"], heard("answer")["allow"]), ("q1", True))
         self.write("stop")
         self.assertEqual((heard("stop")["scope"], heard("stop")["agent"]), ("reply", UNREAL["id"]))
         self.write("/talk --switch admiral")
-        self.assertEqual(heard("leave")["note"], False)
+        self.assertEqual(heard("leave")["note"], True)
+        made_up.say({"kind": "note", "agent": UNREAL["id"], "id": heard("leave")["id"], "text": "He wants the other map.", "changed": ["Map: the other one"]})
+        self.until(lambda: "note" in [each["kind"] for each in self.said])
         self.write("Home again.")
         for message in made_up.heard():
             contract.check(message)
-        self.assertEqual(self.finish(), [{"kind": "typed", "text": "Home again.", "session_id": "s1"}])
+        note = {"kind": "note", "from": "Unreal", "agent": UNREAL["id"], "platform": "claude", "outcome": "note", "text": "He wants the other map.", "changed": ["Map: the other one"]}
+        self.assertEqual(self.finish(), [note, {"kind": "typed", "text": "Home again.", "session_id": "s1"}])
 
     def test_with_an_older_mod_nothing_is_lost(self):
         self.tell("hello", session_id="s1")

@@ -1288,22 +1288,32 @@ class WorkersTests(unittest.TestCase):
         for message in there.look():
             contract.check(message)
             known.heard(workers.NAME, message)
-        return known.question()
+        asked = known.question()
+        return asked and f"{asked.who} asks: {asked.text}"
 
     def test_only_a_question_that_was_brought_to_the_user(self):
         there = workers.Workers(self.folder)
-        self.assertEqual(self.question(there), "")
+        self.assertIsNone(self.question(there))
         self.write("a", with_user=False)
         self.write("b", state="working", question=None)
         (self.folder / "open" / "c.json").write_text('{"state": "ask', encoding="utf-8")
-        self.assertEqual(self.question(there), "")
+        self.assertIsNone(self.question(there))
         self.assertEqual([agent["state"] for agent in there.look()[0]["agents"]], ["asking", "working"])
         self.write("d")
-        self.assertEqual(self.question(there), "login fix asks: Bash: git push")
+        self.assertEqual(self.question(there), "login fix asks: Bash: \u00a0git push")
         self.write("d", task="", question={"text": "x" * 500})
         self.assertTrue(self.question(there).startswith("invintiry asks: "))
-        self.assertEqual(len(self.question(there)), agents.MOST)
-        self.assertEqual(self.question(workers.Workers(self.folder / "missing")), "")
+        self.assertTrue(self.question(there).endswith("x" * 500))
+        self.assertIsNone(self.question(workers.Workers(self.folder / "missing")))
+
+    def test_a_worker_is_known_by_its_session_and_named_by_its_agent(self):
+        """The same id that a connector and `einherjar` use; files of older versions have less."""
+        self.write("7f3a", session_ref="aa750f2d-4bd1", agent="software-architect", platform="opencode")
+        self.write("8b11", agent=None)
+        first, second = workers.Workers(self.folder).look()[0]["agents"]
+        self.assertEqual((first["id"], first["name"], first["platform"]), ("aa750f2d-4bd1", "Software Architect", "opencode"))
+        self.assertEqual((second["id"], second["platform"], "name" in second), ("8b11", "claude", False))
+        self.assertEqual(workers.Workers(self.folder).look()[1]["agent"], "aa750f2d-4bd1")
 
     def test_stopping(self):
         self.assertTrue(workers.Workers(self.folder, "no-such-program").stop_all()[0])  # nothing is open
@@ -1339,6 +1349,10 @@ class AgentsTests(unittest.TestCase):
     def asks(self, connector, agent, text):
         self.agents.heard(connector, {"kind": "question", "agent": agent, "question": text and {"id": text, "text": text, "for": "show"}})
 
+    def question(self):
+        asked = self.agents.question()
+        return f"{asked.who} asks: {asked.text}" if asked else ""
+
     def test_he_is_at_home(self):
         self.assertEqual((self.agents.home.name, self.agents.home.connector), ("", agents.HOME))
         self.agents.at_home("s1", "Admiral")
@@ -1349,32 +1363,32 @@ class AgentsTests(unittest.TestCase):
         self.here("some", "a", "b")
         self.asks("some", "b", "first")
         self.asks("some", "a", "second")
-        self.assertEqual(self.agents.question(), "task b asks: first")
+        self.assertEqual(self.question(), "task b asks: first")
         self.asks("some", "b", "another of b")
-        self.assertEqual(self.agents.question(), "task b asks: another of b")
+        self.assertEqual(self.question(), "task b asks: another of b")
         self.asks("some", "b", None)
-        self.assertEqual(self.agents.question(), "task a asks: second")
+        self.assertEqual(self.question(), "task a asks: second")
         self.here("some", "b")                       # a has closed, and its question with it
-        self.assertEqual(self.agents.question(), "")
+        self.assertEqual(self.question(), "")
         self.here("some", "c", name="Unreal")
         self.asks("some", "c", "Bash:\n git push")
-        self.assertEqual(self.agents.question(), "Unreal asks: Bash: git push")
+        self.assertEqual(self.question(), "Unreal asks: Bash:\n\u00a0git push")
 
     def test_the_same_id_in_two_connectors_is_two_agents(self):
         self.here("one", "a")
         self.here("two", "a")
         self.asks("one", "a", "q")
         self.agents.gone("two")
-        self.assertEqual((len(self.agents.all()), self.agents.question()), (2, "task a asks: q"))
+        self.assertEqual((len(self.agents.all()), self.question()), (2, "task a asks: q"))
 
     def test_a_replaced_connector_is_silent_and_comes_back_with_what_it_knows(self):
         self.here("workers", "a")
         self.asks("workers", "a", "old way")
         self.agents.hide({"workers"})
-        self.assertEqual((len(self.agents.all()), self.agents.question()), (1, ""))
+        self.assertEqual((len(self.agents.all()), self.question()), (1, ""))
         self.asks("workers", "a", "newer")
         self.agents.hide(set())
-        self.assertEqual(self.agents.question(), "task a asks: newer")
+        self.assertEqual(self.question(), "task a asks: newer")
 
     def test_what_is_not_as_agreed_changes_nothing(self):
         self.here("some", "a")
@@ -1382,7 +1396,7 @@ class AgentsTests(unittest.TestCase):
         for odd in ({"kind": "here"}, {"kind": "here", "agents": {}}, {"kind": "question", "agent": "zz", "question": {"text": "x"}},
                     {"kind": "question", "agent": "a", "question": "x"}, {"kind": "question", "agent": "a", "question": {"text": 5}}, {"kind": "new"}, {}):
             self.agents.heard("some", odd)
-        self.assertEqual(self.agents.question(), "task a asks: q")
+        self.assertEqual(self.question(), "task a asks: q")
         self.agents.heard("some", {"kind": "here", "agents": [None, {}, {"id": 5}, {"id": "a", "task": 7}]})
         self.assertEqual([agent.task for agent in self.agents.all()], ["", ""])
 

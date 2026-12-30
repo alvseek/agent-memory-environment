@@ -3,6 +3,7 @@
 import itertools
 from pathlib import Path
 import sys
+import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "joro_voice"))
@@ -178,6 +179,63 @@ class DrawingTests(unittest.TestCase):
                 self.assertLess(pc.left + pc.width, name.left)
                 texts[pc.colour] = pc.text
             self.assertNotIn(bar._AWAY, texts)                                             # its colour means nothing about the PC
+
+    def test_a_long_question_is_shown_whole_or_not_at_all(self):
+        view, window = self.bar()
+        view.change(0, agent="Unreal", is_away=True, said="Push it.", reply="A reply. " * 60, instead="Unreal asks something that is too long for the bar.")
+
+        def shown(room, scale=1.0):
+            width, height, shapes = window._layout(scale, False, 0, room)
+            texts = [shape for shape in shapes if isinstance(shape, panel.Text)]
+            for shape in texts:                        # no sign may stand outside, where the window cuts it off
+                self.assertLessEqual(shape.left + window._window.wide(shape.text, shape.size, shape.is_bold) * (shape.colour == bar.COLOURS["pink"]), width)
+            return height, "".join(shape.text for shape in texts if shape.colour == bar.COLOURS["pink"]), {shape.colour for shape in texts}
+        path = "C:/" + "a_folder_without_any_blank/" * 30
+        for text, scale in itertools.product(("Bash: git push", path, "one\n\ntwo\n" + "word " * 200, "W" * 900), (1.0, 1.5, 2.0)):
+            view.change(0, question=text)
+            height, pink, _ = shown(3000, scale)
+            self.assertEqual("".join(pink.split()), "".join(text.split()))
+            self.assertTrue(view.has_seen())
+            self.assertLessEqual(height, 3000)
+        view.change(0, question="word " * 900)
+        tall = shown(None)[0]
+        self.assertEqual(shown(tall)[0], tall)
+        height, pink, colours = shown(tall - 1)       # rather without the reply than without a part of the question
+        self.assertTrue(view.has_seen() and height < tall and bar._FAINT not in colours)
+        height, pink, _ = shown(400)
+        self.assertEqual((pink.replace("bar.", "bar. ").split(), view.has_seen()), (view.instead.split(), False))
+        self.assertLessEqual(height, 400)
+        shown(3000)
+        self.assertTrue(view.has_seen())
+        view.change(0, question="x" * (bar.WHOLE_MOST + 1))
+        began = time.perf_counter()
+        shown(10 ** 6)
+        self.assertEqual((view.has_seen(), time.perf_counter() - began < 0.5), (False, True))
+        view.change(0, question="W " * (bar.WHOLE_MOST // 2 - 1))
+        began = time.perf_counter()
+        shown(1000)
+        self.assertLess(time.perf_counter() - began, 3)
+        began = time.perf_counter()
+        shown(1000)                                   # kept, because the status draws the bar every second
+        self.assertLess(time.perf_counter() - began, 0.2)
+
+    def test_the_text_box_never_covers_the_question(self):
+        view, window = self.bar()
+        view.change(0, question="word " * 300, instead="too long")
+        height = window._layout(1.0, False, 0, 3000)[1]
+        window._layout(1.0, False, 0, height + 50)
+        self.assertTrue(view.has_seen())
+        view.change(0, is_writing=True)
+        window._layout(1.0, False, 0, height + 50)
+        self.assertFalse(view.has_seen())
+        window._layout(1.0, False, 0, height + bar.BOX_ROOM)
+        self.assertTrue(view.has_seen())
+
+    def test_private_stands_with_the_name(self):
+        view, window = self.bar()
+        view.change(0, agent="Unreal", is_away=True, is_private=True)
+        shapes = [shape for shape in window._layout(1.0, False, 0)[2] if isinstance(shape, panel.Text)]
+        self.assertEqual((shapes[0].text, shapes[0].colour), ("Unreal · private", bar._AWAY))
 
     def test_news_from_home_stand_last_and_move_nothing(self):
         view, window = self.bar()

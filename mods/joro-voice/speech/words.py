@@ -86,6 +86,9 @@ _REFUSES = (r"(?:no way|not now|not yet|no|nope|nah|never|deny|denied|refuse|ref
             r"(?:please )?(?:do not|don['\u2019]?t)(?: (?:do|allow|approve|proceed|go|continue|accept|run))?)")
 _AGREE = re.compile(rf"(?:{_AGREES}{_SOFT}\W+)*{_AGREES}{_SOFT}", re.I)
 _REFUSE = re.compile(rf"(?:{_REFUSES}{_SOFT}\W+)*{_REFUSES}{_SOFT}", re.I)
+_PRIVATE = re.compile(rf"{_POLITE}(?:(?:let['\u2019]?s )?keep (?:it|this|that|all of this) (?:just |only )?(?:between (?:you|us|you and me|the two of us|ourselves)|private|secret)|"
+                      rf"(?:it|this|that) (?:stays|is) (?:just |only )?between us){_AFTER}", re.I)
+_NOT_PRIVATE = re.compile(rf"{_POLITE}(?:(?:it|this|that)(?:['\u2019]s| is) )?(?:not|no longer) (?:private|secret)(?: any ?more)?{_AFTER}", re.I)
 _NUMBER = re.compile(r"(?:(?:the|number|no)\W+)*(\w+)(?:\W+(?:one|please))?", re.I)
 _NUMBERS = {word: number for number, words in enumerate(("one won first 1st", "two too to second 2nd", "three third 3rd", "four for fourth 4th", "five fifth 5th",
                                                          "six sixth 6th", "seven seventh 7th", "eight ate eighth 8th", "nine ninth 9th"), 1) for word in words.split()}
@@ -102,6 +105,11 @@ def talk_command(text):
 def verdict(text):
     """True for any word that agrees, False for any that refuses, None for everything else, also for both together."""
     return True if _is(_AGREE, text) else False if _is(_REFUSE, text) else None
+
+
+def keeps_private(text):
+    """True: this talk is to stay between him and the agent. False: no longer. None: he says something else."""
+    return False if _is(_NOT_PRIVATE, text) else True if _is(_PRIVATE, text) else None
 
 
 def number(text):

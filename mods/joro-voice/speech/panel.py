@@ -198,6 +198,21 @@ class Panel:
         finally:
             gdi.DeleteDC(device)
 
+    def whole(self, left, top, width, text, colour, size, is_bold):
+        """Like `flow`, for a text of which every sign has to be seen: its own line breaks stay, and a word wider than a line goes on in the next."""
+        device = gdi.CreateCompatibleDC(None)
+
+        @functools.cache
+        def measure(piece, is_bold):
+            return self._write(device, Text(0, 0, 1_000_000, piece, colour, size, is_bold), 0x0400)
+        try:
+            tall, lines = measure("Ag", is_bold)[0], []
+            for line in text.split("\n"):
+                lines += broken(((line, is_bold),), width, lambda *piece: measure(*piece)[1]) or [[]]
+            return [Text(left, top + number * tall, width, piece, colour, size, is_bold) for number, line in enumerate(lines) for piece, _ in line], tall * len(lines)
+        finally:
+            gdi.DeleteDC(device)
+
     def flow(self, left, top, width, parts, colour, size):
         """Shapes for text in parts, each a text and whether it is bold, and how tall they are together.
 

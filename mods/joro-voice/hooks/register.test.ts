@@ -135,6 +135,22 @@ describe('speaking', () => {
     expect(seen.submitted.map(each => each.text)).toEqual(['[spoken] Hello.', '[spoken] And this.'])
     expect(seen.submitted[0].origin.asUser).toBe(true)
   })
+  test('a note goes in, but never as the person\'s own words, and is kept when the client refuses it', async ($, on) => {
+    const { seen, talk, speech, held, settle } = world($, on)
+    await talk('on')
+    const note = { kind: 'note', from: 'Unreal', agent: 'aa75', platform: 'claude', outcome: 'note', text: 'He decided.', changed: [] }
+    await speech(note)
+    expect(seen.submitted.length).toBe(1)
+    expect(seen.submitted[0].text).toContain('[note from Unreal]')
+    expect(seen.submitted[0].asUser).not.toBe(true)
+    await $.turn.start({ text: 'x', turnId: 't1' } as any)
+    held.isOn = true
+    await speech(note)
+    expect(seen.submitted[1].wait).toBe(false)
+    held.waiting.shift()!('not now')
+    await settle()
+    expect(seen.logs.at(-1)).toContain('He decided.')
+  })
   test('typed words go in as they are, without the mark, and stand on the page as typed', async ($, on) => {
     const { seen, talk, speech, clock, files } = world($, on)
     await talk('on')

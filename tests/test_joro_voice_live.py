@@ -33,7 +33,7 @@ WANTED = os.environ.get("JORO_LIVE", "")
 
 
 class Session:
-    def __init__(self, root, name, tools="Bash", beside=(), unattended=True, env=None, munnin=False, keep=False, resume=None):
+    def __init__(self, root, name, tools="Bash", beside=(), unattended=True, env=None, munnin=False, keep=False, resume=None, person=None):
         self.folder = Path(root) / name
         self.cwd = self.folder / "cwd"
         self.cwd.mkdir(parents=True, exist_ok=resume is not None)
@@ -44,6 +44,7 @@ class Session:
         shutil.copy(HERE / "joro_voice/fake_speech.py", mod / "speech/voice.py")
         (mod / "config.json").write_text(json.dumps(
             {"python": sys.executable, "allow_unattended": unattended, "test_folder": str(self.folder), "bridge_url": apart.NOWHERE}), encoding="utf-8")
+        self._person = person      # what somebody answers to a permission question after a while: "allow" or "deny"
         servers = {"slow": {"command": sys.executable, "args": [str(HERE / "joro_voice/slow_server.py"), str(self.slow)]}}
         if munnin:  # the made-up one of joro-context's tests
             (self.folder / "munnin").mkdir(exist_ok=True)
@@ -51,7 +52,7 @@ class Session:
             servers["munnin"] = {"command": sys.executable, "args": [str(HERE / "joro_context_live/fake_munnin.py"), str(self.folder / "munnin")]}
         command = [str(CLAUDE), "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
                    "--model", "claude-sonnet-5-6", "--effort", "low", "--tools", f"{tools},ToolSearch",
-                   "--allowedTools", f"{tools},mcp__slow__wait" + (",mcp__munnin" if munnin else ""), "--strict-mcp-config", "--mcp-config", json.dumps({"mcpServers": servers}),
+                   *(["--permission-prompt-tool", "stdio"] if person else []), "--allowedTools", "ToolSearch" if person else f"{tools},mcp__slow__wait" + (",mcp__munnin" if munnin else ""), "--strict-mcp-config", "--mcp-config", json.dumps({"mcpServers": servers}),
                    "--setting-sources", "project", "--max-budget-usd", "1", *([] if keep or resume else ["--no-session-persistence"]),
                    *(["--resume", self.id] if resume else ["--session-id", self.id]), "--debug-file", str(self.folder / "debug.log")]
         for each in (mod, *beside):
@@ -74,7 +75,10 @@ class Session:
                 log.flush()
                 event = json.loads(line)
                 if event.get("type") == "control_request":
-                    self._answer(event)
+                    if event["request"]["subtype"] == "can_use_tool":
+                        threading.Timer(1.5, self._decide, [event]).start()     # as a person at the panel
+                    else:
+                        self._answer(event)
                 self.events.append({"at": time.time(), **event})
 
     def _write(self, message):
@@ -94,6 +98,10 @@ class Session:
             "viewport": {"columns": 80, "rows": 24, "isFullscreen": False, "locale": "en"},
             "answers": ["ui_copy", "ui_prompt_read", "ui_prompt_fill", "ui_prompt_suggest"]}})
         self.wait(lambda: any(event.get("type") == "control_response" for event in list(self.events)), 10, "the panel")
+
+    def _decide(self, event):
+        answer = {"behavior": "allow", "updatedInput": event["request"]["input"]} if self._person == "allow" else {"behavior": "deny", "message": "No."}
+        self._write({"type": "control_response", "response": {"subtype": "success", "request_id": event["request_id"], "response": answer}})
 
     def _answer(self, event):
         """The panel's own rule, answerPromptAsk in the extension's webview: insert means at the cursor."""

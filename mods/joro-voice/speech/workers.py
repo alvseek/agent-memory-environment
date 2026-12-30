@@ -4,7 +4,8 @@ This is the one place that knows Einherjar. It speaks a connector's messages fro
 its place without a change anywhere else. When that has proven itself, this file goes, and its line in voice.py.
 
 Each open worker has a file, `open/<id>.json` in Einherjar's folder. Of it this uses `state`, `task`, `folder`,
-`question` and `with_user`: the agent has brought the question to the user.
+`question` and `with_user`: the agent has brought the question to the user. `session_ref` is the worker's id, by which
+`einherjar` knows it too; `agent` and `platform` are missing in the files of older versions.
 """
 
 import json
@@ -44,11 +45,13 @@ class Workers:
             if not isinstance(worker, dict):
                 continue
             task = worker.get("task") or Path(str(worker.get("folder", ""))).name
-            agents.append({"id": path.stem, "platform": "claude", "task": task, "state": worker.get("state", "")})
+            ref = str(worker.get("session_ref") or path.stem)
+            name = " ".join(word[:1].upper() + word[1:] for word in str(worker.get("agent") or "").replace("_", "-").split("-"))
+            agents.append({"id": ref, "platform": worker.get("platform") or "claude", "task": task, "state": worker.get("state", ""), **({"name": name} if name else {})})
             asked = worker.get("question") or {}
             is_his = worker.get("state") == "asking" and worker.get("with_user")
             text = str(asked.get("text", ""))
-            questions.append({"kind": "question", "agent": path.stem,
+            questions.append({"kind": "question", "agent": ref,
                               "question": {"id": str(asked.get("id", "")) or text, "text": text, "for": "show"} if is_his else None})
         return [{"kind": "here", "agents": agents}, *questions]
 

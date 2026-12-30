@@ -5,7 +5,8 @@ The Claude Code mod starts it and talks to it over its input and output, one JSO
   in   {kind: "hello", session_id, typed, name?}    whose voice this is; again when the id or the agent's name changes.
                                                     `typed`: it takes typed words
        {kind: "show", path}                         open this file for reading
-       {kind: "switch", to}                       he wants to talk to another agent; what stands after /talk --switch
+       {kind: "switch", to}                         he wants to talk to another agent; what stands after /talk --switch
+       {kind: "asks", is_open}                      a permission question of this conversation waits for him in Claude's panel, or no longer
        {kind: "undrafted", text, why, typed?}       the text box or the conversation did not take these words
        {kind: "work", now, ...}                     what is known about the running reply; see progress.py
        {kind: "waiting", count}                     so many sentences are sent and not in the conversation yet
@@ -17,6 +18,8 @@ The Claude Code mod starts it and talks to it over its input and output, one JSO
        {kind: "open"}                               he wants to read the conversation
        {kind: "stop", scope: "reply"|"everything", session_id}
        {kind: "unsent", text, typed?}               he said or typed it and it is not sent; shown to the person
+       {kind: "note", from, agent, platform, outcome: "note"|"none"|"private", text, changed}
+                                                    he talked with another agent. For the conversation, and not in his name
        {kind: "problem", text}                      shown to the person
        {kind: "moved"}                              another conversation took voice; this ends
 
@@ -60,7 +63,7 @@ class Conversation:
     def __init__(self, send, there, view, options, clock=time.monotonic, reach=None):
         self._send, self._bridge, self._view, self._options, self._clock = send, there, view, options, clock
         self._reach = reach               # the other agents; see connectors.Connectors
-        self._talks = talks.Talks(view, clock, lambda *said: reach.tell(*said) if reach else None, self._give_back, self._open)
+        self._talks = talks.Talks(view, clock, lambda *said: reach.tell(*said) if reach else None, send, self._give_back, self._open)
         self._session = ""
         self._posts = []
         self.control = None
@@ -96,6 +99,8 @@ class Conversation:
             self._talks.home(reply=text)
         elif kind in ("status", "question", "warning"):
             self._show(note=text)
+        elif kind == "asks":
+            self._talks.home_asks(message.get("is_open") is True)
         elif kind == "work":
             self._talks.home_worked(message)
         elif kind == "waiting":
@@ -312,7 +317,9 @@ class Conversation:
         """The reply of the one he is with stops at once, or everything. The Bridge is stopped for "everything", and
         for a plain stop when a task has the PC reserved or nobody can say."""
         away = self._talks.away if scope == "reply" else None
-        if not away:
+        if away:
+            self._talks.stops()
+        else:
             self._send({"kind": "stop", "scope": scope, "session_id": self._session})
         self._show(note="Stopped everything." if scope == "everything" else "Stopped.")
 

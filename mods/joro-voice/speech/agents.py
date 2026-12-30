@@ -5,10 +5,11 @@ tests/joro_voice/agent-connector.yaml describes: `here` and `question`, each a w
 """
 
 from dataclasses import dataclass
+import re
+import unicodedata
 
 HOME = "home"
-MOST = 220           # characters of a question in the bar
-_NAME_MOST = 24
+_NAME_MOST, _TITLE_MOST = 24, 60
 
 
 def _one_line(text, most):
@@ -18,6 +19,25 @@ def _one_line(text, most):
 
 def _letters(name):
     return "".join(letter for letter in name.casefold() if letter.isalnum())
+
+
+def visible(text):
+    """All that a text holds, as he would see it: signs without a shape by their number, and no blank or line break lost."""
+    text = re.sub(r"\r\n?", "\n", str(text)).strip().replace("\t", "    ")
+    text = "".join(sign if sign == "\n" or unicodedata.category(sign) not in ("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp") else f"<{ord(sign):04X}>" for sign in text)
+    # Where lines are broken, one blank may go. All others are of the kind that stays.
+    return re.sub(r"(?m)^ +| {2,}", lambda blanks: "\u00a0" * len(blanks[0]) if blanks.start() == 0 or text[blanks.start() - 1] == "\n"
+                  else " " + "\u00a0" * (len(blanks[0]) - 1), text)
+
+
+@dataclass(frozen=True)
+class Asked:
+    """A question that he has to see. `is_his`: he answers it himself. `is_whole`: a yes allows nothing that it leaves out."""
+
+    who: str
+    text: str
+    is_his: bool
+    is_whole: bool
 
 
 @dataclass(frozen=True)
@@ -39,7 +59,7 @@ class Agent:
 
     @property
     def title(self):
-        return _one_line(self.name or self.task or "An agent", MOST)
+        return _one_line(self.name or self.task or "An agent", _TITLE_MOST)
 
 
 def _agent(connector, given):
@@ -97,9 +117,8 @@ class Agents:
         return [self.home, *(agent for name, found in self._there.items() if name not in self._hidden for agent in found.values())]
 
     def question(self, first=None):
-        """What an agent asks and he has to see, in one line, or nothing. One at a time, and that of `first` before all."""
+        """What an agent asks and he has to see, or None. One at a time, and that of `first` before all."""
         for key in sorted((key for key in self._questions if key[0] not in self._hidden), key=lambda key: key != first):
-            is_his = key == first and self.asks_him(key) is not None
-            line = f"{self.get(key).title} asks: {self._questions[key]['text']}"
-            return f"{_one_line(line, MOST)} · yes or no?" if is_his else _one_line(line, MOST)
-        return ""
+            question = self._questions[key]
+            return Asked(self.get(key).title, visible(question["text"]), key == first and self.asks_him(key) is not None, question.get("whole") is True)
+        return None
