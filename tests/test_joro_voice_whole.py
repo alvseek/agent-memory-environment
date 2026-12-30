@@ -27,7 +27,6 @@ import apart  # noqa: E402
 WAV = os.environ.get("JORO_VOICE_WAV", "")
 ENGINE = {name: os.environ[variable] for name, variable in (("engine_folder", "JORO_VOICE_ENGINE"), ("engine_model", "JORO_VOICE_MODEL"))
           if os.environ.get(variable)}
-NAME = f"joro-voice-test-{os.getpid()}"  # so that voice in a real conversation is left alone
 
 
 class Bridge:
@@ -64,7 +63,7 @@ class Speech:
         self.errors = tempfile.TemporaryFile("w+", encoding="utf-8")
         self.process = subprocess.Popen([sys.executable, str(HERE / "joro_voice/driven.py"), str(config)], stdin=subprocess.PIPE,
                                         stdout=subprocess.PIPE, stderr=self.errors, text=True, encoding="utf-8",
-                                        env={**apart.environment(folder), "JORO_VOICE_NAME": NAME})
+                                        env=apart.environment(folder))
         self.said = []
         self._reader = threading.Thread(target=self._read, daemon=True)
         self._reader.start()

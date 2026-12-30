@@ -3,7 +3,6 @@
 import ctypes
 from ctypes import wintypes
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -255,7 +254,7 @@ class ProgramTests(unittest.TestCase):
         self.addCleanup(self.errors.close)
         self.process = subprocess.Popen([sys.executable, "-B", str(HERE / "driven.py"), str(config)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         stderr=self.errors, text=True, encoding="utf-8",
-                                        env={**apart.environment(self.folder), "JORO_VOICE_NAME": f"joro-voice-box-{os.getpid()}"})
+                                        env=apart.environment(self.folder))
         self.addCleanup(self.end)
         self.said = []
         self.reader = threading.Thread(target=lambda: self.said.extend(map(json.loads, self.process.stdout)), daemon=True)

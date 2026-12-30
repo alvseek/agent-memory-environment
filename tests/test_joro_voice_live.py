@@ -39,7 +39,7 @@ class Session:
         self.cwd.mkdir(parents=True, exist_ok=resume is not None)
         self.id = resume or str(uuid.uuid4())
         self.slow = self.folder / "slow.txt"
-        mod = self.folder / "mod"
+        self.mod = mod = self.folder / "mod"
         shutil.copytree(MODS / "joro-voice", mod, dirs_exist_ok=resume is not None)
         shutil.copy(HERE / "joro_voice/fake_speech.py", mod / "speech/voice.py")
         (mod / "config.json").write_text(json.dumps(
@@ -57,12 +57,12 @@ class Session:
         for each in (mod, *beside):
             command += ["--plugin-dir", str(each)]
         clean = {key: value for key, value in os.environ.items() if not key.startswith(("CLAUDE", "ANTHROPIC", "DISABLE_"))}
-        clean = apart.environment(self.folder, clean)  # Claude and all it starts, the speech program too
+        clean = {**apart.environment(self.folder, clean), **(env or {})}  # Claude and all it starts, the speech program too
         apart.check(clean, apart.NOWHERE)
         self.events = []
         self.box = None  # the text box of the panel, as {"text", "cursor"}, once there is one
         self._errors = open(self.folder / "stderr.txt", "w", encoding="utf-8")
-        self.process = subprocess.Popen(command, cwd=self.cwd, env={**clean, **(env or {})}, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        self.process = subprocess.Popen(command, cwd=self.cwd, env=clean, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         stderr=self._errors, text=True, encoding="utf-8")
         self._reader = threading.Thread(target=self._read, daemon=True)
         self._reader.start()
@@ -82,6 +82,8 @@ class Session:
         self.process.stdin.flush()
 
     def type(self, text):
+        if text.lstrip().startswith("/talk"):
+            apart.check_stand_in(self.mod)    # looked at each time, because a test may have changed the files
         self._write({"type": "user", "message": {"role": "user", "content": text}})
 
     def show_panel(self, draft, cursor):

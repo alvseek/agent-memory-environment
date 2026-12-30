@@ -4,6 +4,7 @@ Lines the test appends to in.jsonl go to the mod; what the mod says goes to out.
 """
 
 import json
+import os
 from pathlib import Path
 import sys
 import threading
@@ -11,6 +12,7 @@ import time
 
 folder = Path(json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))["test_folder"])
 ended = threading.Event()
+(folder / "voice-name.txt").write_text(os.environ.get("JORO_VOICE_NAME", ""), encoding="utf-8")
 
 
 def read():
