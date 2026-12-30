@@ -46,6 +46,11 @@ def tone(seconds, level=6000, pitch=140):
                              for n in range(int(sound.RATE * seconds)))).tobytes()
 
 
+def hasty():
+    """The vowel of a quick "stop": too short to be surely a voice, with the hiss of its consonants around it."""
+    return quiet(0.08, 900, 5) + tone(0.05) + quiet(0.07, 900, 6)
+
+
 def numbered(parts):
     """The same sound with a faint number every 20 ms, so that the fake engine finds where a piece belongs."""
     count = 0
@@ -548,6 +553,19 @@ class SoundTests(unittest.TestCase):
                 self.assertTrue(take.has_speech())
                 self.assertAlmostEqual(take.rest(), 0.8, delta=0.08)
 
+    def test_a_quick_word_without_a_sure_pitch_is_a_short_sound(self):
+        take = recorded(quiet(5, 20), hasty(), quiet(0.4, 20))
+        self.assertFalse(take.has_speech())
+        self.assertAlmostEqual(take.short_sound() / sound.RATE, 5.2 - 3, delta=0.1)
+        self.assertEqual(take.short_sound(4 * sound.RATE), 4 * sound.RATE)
+
+    def test_silence_a_fan_clicks_and_long_noise_are_no_short_sound(self):
+        clicks = b"".join(quiet(0.2, 40, n) + quiet(0.01, 9000, n) for n in range(8))
+        for name, take in {"silence": recorded(quiet(2)), "faint": recorded(quiet(2, 40)), "fan": recorded(quiet(2, 700)), "clicks": recorded(clicks),
+                           "nothing": recorded(), "long": recorded(quiet(0.3, 20), *[hasty()] * 12, quiet(0.3, 20))}.items():
+            with self.subTest(name):
+                self.assertIsNone(take.short_sound())
+
     def test_a_press_of_a_moment_is_not_speech(self):
         self.assertFalse(recorded(tone(0.1)).has_speech())
 
@@ -569,7 +587,7 @@ class SoundTests(unittest.TestCase):
         young, old = recorded(second * 30), recorded(second * 30)
         frames = len(old.active)
         old.pcm = old.pcm * 60
-        for name in ("active", "_levels", "_voiced"):
+        for name in ("active", "_levels", "_voiced", "_perhaps"):
             setattr(old, name, getattr(old, name) * 60)
         self.assertEqual(len(old.active), frames * 60)
         self.assertLess(min(cost(old) for _ in range(3)), 4 * min(cost(young) for _ in range(3)) + 0.01)
@@ -844,6 +862,68 @@ class ListenerTests(unittest.TestCase):
         listener.release()
         time.sleep(0.2)
         self.assertEqual((self.stops, self.results), (["reply"], [words.Meaning(stop="reply")]))
+
+    def feed(self, engine, *steps):
+        """Listens to 0.1 seconds after the other, and does not let go."""
+        listener = self.listener(engine)
+        engine.audio = listener.press()
+        whole = b"".join(numbered(steps))
+        for at in range(0, len(whole), sound.RATE // 5):
+            listener.hear(whole[at:at + sound.RATE // 5])
+            time.sleep(0.02)
+        time.sleep(0.05)
+        return listener
+
+    def test_a_quick_stop_without_a_sure_voice_acts_at_the_end_and_while_it_listens(self):
+        self.assertEqual(self.hold(FakeEngine([(0.3, 0.5, "Stop.")]), quiet(0.3), hasty(), quiet(0.3)), words.Meaning(stop="reply"))
+        self.assertEqual(self.stops, ["reply"])
+        self.stops.clear()
+        self.results.clear()
+        listener = self.feed(FakeEngine([(5.0, 5.2, "Stop.")]), quiet(5), hasty(), quiet(0.9))
+        self.assertEqual(self.stops, ["reply"])
+        seconds, is_command = listener.silence()   # since the command, and not since the beginning
+        self.assertTrue(is_command)
+        self.assertLess(seconds, 1.5)
+        listener.release()
+        time.sleep(0.1)
+        self.assertEqual((self.stops, self.results), (["reply"], [words.Meaning(stop="reply")]))
+
+    def test_a_quick_cancel_without_a_sure_voice_counts(self):
+        self.assertTrue(self.hold(FakeEngine([(0.3, 0.5, "Cancel.")]), quiet(0.3), hasty(), quiet(0.3)).is_cancelled)
+
+    def test_a_short_sound_never_becomes_words(self):
+        for invented in ("You", "Thank you.", "Einherjar.", "Stop the server.", "Then.", ""):
+            with self.subTest(invented):
+                self.live.clear()
+                self.results.clear()
+                engine = FakeEngine([(0.3, 0.5, invented)])
+                self.assertEqual(self.hold(engine, quiet(0.3), hasty(), *[quiet(0.1)] * 9, pause=0.02), words.Meaning())
+                self.assertEqual((self.live, self.stops, len(engine.asked)), ([], [], 1))  # and it is asked about once
+
+    def test_a_short_sound_in_a_pause_between_words_asks_nothing(self):
+        engine = FakeEngine([(0.1, 0.9, "Open the map."), (6.0, 6.2, "Stop.")])
+        listener = self.feed(engine, tone(1), quiet(5), hasty(), quiet(2))
+        listener.release()
+        time.sleep(0.1)
+        self.assertEqual((self.stops, [result.text for result in self.results]), ([], ["Open the map."]))
+        self.assertTrue(all(end < 6 for _, end, _ in engine.asked), engine.asked)
+
+    def test_words_after_a_quick_stop_are_ordinary_text_again(self):
+        engine = FakeEngine([(0.3, 0.5, "Stop"), (0.9, 1.6, "the server.")])
+        listener = self.feed(engine, quiet(0.3), hasty(), quiet(0.4), tone(0.8), quiet(0.9))
+        self.assertFalse(listener.silence()[1])
+        listener.release()
+        time.sleep(0.1)
+        self.assertEqual((self.stops, [result.text for result in self.results]), ([], ["Stop the server."]))
+
+    def test_an_engine_that_takes_too_long_about_a_short_sound_is_no_failure(self):
+        class Slow(FakeEngine):
+            def recognize(self, *_):
+                self.asked.append(None)
+                raise TimeoutError
+        engine = Slow([])
+        self.assertEqual(self.hold(engine, quiet(0.3), hasty(), quiet(0.3)), words.Meaning())
+        self.assertEqual(len(engine.asked), 1)
 
     def test_a_stop_that_turns_into_stop_everything(self):
         engine = FakeEngine([(0.1, 0.5, "Stop"), (1.6, 2.1, "everything.")])

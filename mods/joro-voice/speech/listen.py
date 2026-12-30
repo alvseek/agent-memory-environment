@@ -71,6 +71,7 @@ class _Hold:
         self.looked, self.last_text = 0, None                  # the last look, and its text if it may be final
         self.stop, self.stops = None, 0                        # what was stopped already, and how often
         self.is_command = False                                # "stop" or "cancel", and nothing after it
+        self.command_end = 0                                   # the sample where a command ended that had no sure voice
         self.failures = 0
         self.heard_at = time.monotonic()
 
@@ -111,7 +112,8 @@ class Listener:
             if not self._holds:
                 return 0.0, False
             hold = self._holds[-1]
-            return hold.take.silence() + time.monotonic() - hold.heard_at, hold.is_command
+            quiet = min(hold.take.silence(), hold.take.seconds - hold.command_end / sound.RATE)
+            return quiet + time.monotonic() - hold.heard_at, hold.is_command
 
     def since_voice(self):
         """Seconds since the last voice, or None when there was none."""
@@ -173,7 +175,7 @@ class Listener:
         """The next step for this hold, or None while there is nothing to do."""
         take = hold.take
         if not take.has_speech():
-            return self._finish if hold.is_over else None
+            return self._finish if hold.is_over else self._perhaps(hold)
         self._skip_pause(hold)
         if next_cut(take, hold.start):
             return self._piece
@@ -182,13 +184,24 @@ class Listener:
         if self._is_a_stop(hold):
             return self._act_on_stop
         if take.voiced_from(hold.start) < sound.MIN_VOICED:
-            return None  # a click or a fan during a pause: the engine would invent words for it
+            return self._perhaps(hold)  # a click or a fan during a pause: the engine would invent words for it
         if take.silence() >= _SETTLED:
             return self._settle
         fresh = take.last_sound - hold.looked
         if fresh > 0 and (take.rest() >= _BREATH or take.last_sound - take.sound_after(hold.looked) >= _LOOK_EVERY):
             return self._look
         return None
+
+    def _perhaps(self, hold):
+        """The next step while there is no sure voice: a short sound can still be a "stop"."""
+        if self._is_a_stop(hold):
+            return self._act_on_stop
+        return self._look_for_command if hold.take.rest() >= _BREATH and self._may_be_command(hold) else None
+
+    @staticmethod
+    def _may_be_command(hold):
+        """Only while there are no words yet, so that a sound in a pause between them costs nothing."""
+        return hold.is_first and hold.take.last_sound > hold.looked and hold.take.short_sound(hold.start) is not None
 
     @staticmethod
     def _skip_pause(hold):
@@ -263,6 +276,30 @@ class Listener:
             hold.is_command = (meaning.stop is not None or meaning.is_cancelled) and not meaning.text
         self._on_live(self._whole(hold, text))
 
+    def _look_for_command(self, hold):
+        """Asks about a short sound that is only perhaps a voice. Nothing but a command counts: from noise the engine
+        invents words, but no "stop" or "cancel" came from it in the measurements."""
+        with self._news:
+            begin, end = hold.take.short_sound(hold.start), len(hold.take.pcm) // 2
+            if begin is None:  # new sound has changed what it is
+                return
+            last = hold.take.last_sound
+            hold.looked, hold.last_text, self._is_looking = end, None, True
+            pcm = bytes(hold.take.pcm[begin * 2:min(end, last + sound.RATE) * 2])
+        try:
+            text = self._get_words().correct(self._engine.recognize(pcm, self._get_words().hint, False, _LOOK_MOST).strip())
+        except TimeoutError:
+            return
+        finally:
+            with self._news:
+                self._is_looking = False
+        meaning = words.interpret(text)
+        if meaning.text or not (meaning.stop or meaning.is_cancelled):
+            return
+        with self._news:
+            hold.last_text, hold.is_command, hold.command_end = text, True, last
+        self._on_live(text)
+
     def _checked(self, hold, end, text):
         """A lone short word gets a second look, because a "stop" must not be missed."""
         with self._news:
@@ -301,12 +338,15 @@ class Listener:
 
     def _finish(self, hold):
         take = hold.take
-        if not take.has_speech():
-            return words.Meaning()
-        text = hold.last_text
-        if text is None or not self._may_be_final(hold):
+        if not take.has_speech() or take.voiced_from(hold.start) < sound.MIN_VOICED:
+            if self._may_be_command(hold):
+                self._look_for_command(hold)
+            text = hold.last_text or ""
+        elif hold.last_text is not None and self._may_be_final(hold):
+            text = hold.last_text
+        else:
             end = len(take.pcm) // 2
-            text = self._checked(hold, end, self._ask(hold, end)) if take.voiced_from(hold.start) >= sound.MIN_VOICED else ""
+            text = self._checked(hold, end, self._ask(hold, end))
         text = self._whole(hold, self._believed(hold, None, text))
         meaning = words.interpret(text, take.is_last_alone())
         self._act_on_stop(hold, meaning)

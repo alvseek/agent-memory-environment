@@ -17,7 +17,11 @@ _FAINT = 60                  # below this level nothing counts as sound
 _ABOVE_ROOM = 2.5            # times the level of the room
 _LOUD = 1200                 # above this level everything counts as sound, however loud the room is
 _WINDOW = 1500               # frames, 30 s, from which the level of the room is taken
-MIN_VOICED = 4               # frames, 80 ms: a short "stop" has six
+_SURE, _PERHAPS = 0.6, 0.5   # how much 40 ms must repeat themselves to be a voice, or to be one perhaps
+MIN_VOICED = 4               # frames, 80 ms: most short words have six
+_MIN_PERHAPS = 2             # frames in a short sound that is worth a question to the engine
+_SHORT = 3 * RATE            # samples in which a short sound stands alone
+_SHORT_MOST = 75             # frames of sound in them
 _MIN_HOLD = 0.25             # seconds
 PAUSE = 15                   # frames, 300 ms: shorter gaps lie inside words
 _ALONE_PAUSE = 20            # frames before a last word that stands alone
@@ -28,17 +32,20 @@ def _level(frame):
     return (sum(map(int.__mul__, frame, frame)) / len(frame)) ** 0.5
 
 
-def _is_voiced(samples):
-    """Whether 40 ms of sound repeat themselves at the pitch of a voice. Noise and clicks do not."""
+def _pitch(samples):
+    """How much 40 ms of sound repeat themselves at the pitch of a voice, up to 1. Noise and clicks do little."""
+    most = 0.0
     low = [sum(samples[n:n + 4]) / 4 for n in range(0, len(samples) - 3, 4)]  # 4000 a second
     middle = sum(low) / len(low)
     low = [value - middle for value in low]
     for lag in range(10, 58):                                                 # 400 to 70 Hz
         first, second = low[:-lag], low[lag:]
         power = (sum(map(float.__mul__, first, first)) * sum(map(float.__mul__, second, second))) ** 0.5
-        if power and sum(map(float.__mul__, first, second)) / power > 0.6:
-            return True
-    return False
+        if power:
+            most = max(most, sum(map(float.__mul__, first, second)) / power)
+            if most > _SURE:
+                break
+    return most
 
 
 class Take:
@@ -52,7 +59,7 @@ class Take:
     def __init__(self):
         self.pcm = bytearray()
         self.active = []
-        self._levels, self._sorted, self._voiced = [], [], []
+        self._levels, self._sorted, self._voiced, self._perhaps = [], [], [], []
         self._bound = self._voiced_before = 0
         self._sound_before = self._voice_before = 0  # frames up to the last sound and the last voice before that half minute
 
@@ -63,7 +70,9 @@ class Take:
             at = len(self._levels) * size
             level = _level(array.array("h", bytes(self.pcm[at:at + size])))
             self._levels.append(level)
-            self._voiced.append(level > _FAINT and at >= size and _is_voiced(array.array("h", bytes(self.pcm[at - size:at + size]))))
+            pitch = _pitch(array.array("h", bytes(self.pcm[at - size:at + size]))) if level > _FAINT and at >= size else 0.0
+            self._voiced.append(pitch > _SURE)
+            self._perhaps.append(pitch > _PERHAPS)
             bisect.insort(self._sorted, level)
             if len(self._sorted) > _WINDOW:
                 left = len(self._levels) - _WINDOW - 1
@@ -131,6 +140,18 @@ class Take:
 
     def has_speech(self):
         return self.seconds >= _MIN_HOLD and self.voiced >= MIN_VOICED
+
+    def short_sound(self, start=0):
+        """The sample from which to listen when the last sound is short and only perhaps a voice, or None.
+
+        The vowel of a quick "stop" often changes too fast for a sure pitch. A creak or a knock can look the same.
+        """
+        last = self.last_sound
+        first = max(start, last - _SHORT)
+        begin, end = first // FRAME, last // FRAME
+        if self.seconds < _MIN_HOLD or sum(self.active[begin:end]) > _SHORT_MOST:
+            return None
+        return first if sum(map(bool.__and__, self.active[begin:end], self._perhaps[begin:end])) >= _MIN_PERHAPS else None
 
     def pauses(self, start=0):
         """The silent stretches between sounds from a sample on, as (first, last) samples."""
