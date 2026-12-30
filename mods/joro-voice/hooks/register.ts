@@ -1,6 +1,6 @@
 import type { EngineInterface, Register } from 'claude-code'
 import { fromRows, his, joined, MOST, onPage, page, withDelivered, type Exchange, type Part } from './reading'
-import { agentIn, AWAKENING, fitted, FROM_PERSON, leftRunning, line, linesOf, nameOf, NO_COMMAND, NOTE, noteText, refusal, spoken, switchTo, whyBack, whyNot, wishOf, type FromSpeech, type Note, type ToSpeech, type Work } from './talk'
+import { agentIn, AWAKENING, fitted, FROM_PERSON, leftRunning, line, linesOf, nameOf, NO_COMMAND, NOTE, NOT_ASKED, noteText, refusal, spoken, SWITCH, SWITCH_TOOL, switchTo, whyBack, whyNot, wishOf, type FromSpeech, type Note, type ToSpeech, type Work } from './talk'
 
 // joro-voice connects one Claude Code conversation to the speech program, which
 // it starts as its own child process. Nothing listens for other programs.
@@ -11,7 +11,7 @@ import { agentIn, AWAKENING, fitted, FROM_PERSON, leftRunning, line, linesOf, na
 
 type Engine = EngineInterface
 type Child = Awaited<ReturnType<Engine['process']['open']>>['token']
-type Voice = { child: Child; session: string; isReady: boolean; isLeaving: boolean }
+type Voice = { child: Child; session: string; isReady: boolean; isLeaving: boolean; dropTool?: () => Promise<void> }
 
 /**
  * The conversation for reading, in memory from its first message in this
@@ -25,6 +25,8 @@ const KEEP_DAYS = 14
 const STOPPED = 'Stopped by the user.'
 /** Lets the answer of a stopped tool settle before its turn ends; proven with this value. */
 const SETTLE_MS = 100
+/** An agent has 5 seconds to answer that he may come. */
+const SWITCH_MS = 8000
 /** Words that are not in the conversation after this time are shown as waiting. */
 const WAITING_MS = 400
 
@@ -40,6 +42,12 @@ let gathering: Promise<unknown> | undefined
  */
 let isKeptAgain = false
 let turn: string | undefined
+/** The newest message came from him, and he began the running turn with it. The text alone cannot prove that. */
+let isNextHis = false
+let isHisTurn = false
+/** Wishes to switch him that the speech program has not answered yet, by a number. */
+const wishes = new Map<string, (answer: { is_done: boolean; text: string }) => void>()
+let lastWish = 0
 /** The running turn was not begun by the person, and has said nothing yet. */
 let isUnasked = false
 /** His words are in the running turn, and Claude has written and called nothing since. */
@@ -253,6 +261,7 @@ async function say($: Engine, text: string, isSpoken: boolean) {
     void refresh($)
   })
   void note($, part, true)
+  isNextHis = true
   try {
     const sent = await $.prompt.submit({ text: isSpoken ? spoken(text) : text, asUser: true, ...(turn !== undefined && { wait: false }) })
     if (sent.drop !== undefined) throw new Error(sent.drop)
@@ -268,8 +277,24 @@ async function say($: Engine, text: string, isSpoken: boolean) {
   await refresh($)
 }
 
+/** The agent here asks to switch him, because he asked it to. */
+async function letTalk($: Engine, to: string): Promise<string> {
+  if (!voice) return 'Voice is off, so there is no bar to switch.'
+  if (to !== '' && !isHisTurn) return NOT_ASKED
+  const id = String(++lastWish)
+  const answer = new Promise<{ is_done: boolean; text: string }>(resolve => {
+    wishes.set(id, resolve)
+    $.clock.after(SWITCH_MS, () => resolve({ is_done: false, text: 'The voice bar did not answer. An older version may be running: the user can switch voice off and on.' }))
+  })
+  await tell($, { kind: 'switch', to, id })
+  const { is_done, text } = await answer
+  wishes.delete(id)
+  return is_done ? text : `Not done: ${text}`
+}
+
 /** Not in his name: another agent wrote it. It wakes the conversation, or joins the running turn. */
 async function hand($: Engine, message: Note) {
+  isNextHis = false
   const text = noteText(message)
   try {
     const sent = await $.prompt.submit({ text, ...(turn !== undefined && { wait: false }) })
@@ -318,6 +343,9 @@ async function act($: Engine, message: FromSpeech) {
       return stop($, message.scope)
     case 'note':
       return hand($, message)
+    case 'switched':
+      wishes.get(message.id)?.(message)
+      return
     case 'unsent':
       $.ui.log(`You ${message.typed ? 'typed' : 'said'} this, and it was not sent: ${message.text}`)
       return
@@ -332,6 +360,9 @@ async function act($: Engine, message: FromSpeech) {
 
 /** The page stops following; what is said goes on being noted, in memory only. */
 function leave() {
+  void voice?.dropTool?.().catch(() => {})
+  for (const answer of wishes.values()) answer({ is_done: false, text: 'Voice was switched off.' })
+  wishes.clear()
   voice = undefined
   if (reading) delete reading.path
 }
@@ -378,6 +409,7 @@ async function switchOn($: Engine, origin: string): Promise<{ text: string; cont
   await hello($, session)
   if (turn !== undefined) progress($, { now: 'began', seconds: (Date.now() - began) / 1000 })
   if (asked.length > 0) await tell($, { kind: 'asks', is_open: true })
+  await $.tool.register(SWITCH).then(made => { mine.dropTool = made.dispose }).catch(error => debug($, errorText(error)))
   void goOn($, session).then(() => removeOld($)).catch(error => debug($, errorText(error)))
   $.clock.after(0, () => { void listen($, mine) }) // a timer, because this command must not wait for it
   return {
@@ -430,6 +462,8 @@ export const register: Register = on => {
     if (e.agentId === undefined) {
       turn = e.turnId
       isUnasked = his(e.text) === undefined
+      isHisTurn = isNextHis && !isUnasked
+      isNextHis = false
       isKeptAgain = false
       began = Date.now()
       wanted.clear()
@@ -470,7 +504,8 @@ export const register: Register = on => {
   // What the person types. A spoken sentence is noted when it is sent.
   on('prompt.submit', async ($, e, next) => {
     // For a message that comes in the middle of a turn, the client raises this when it goes in, not when it was typed.
-    const part = FROM_PERSON.has(e.origin.kind) ? his(e.text) : undefined
+    isNextHis = FROM_PERSON.has(e.origin.kind)
+    const part = isNextHis ? his(e.text) : undefined
     if (part) {
       isUnanswered = true
       await note($, part, true)
@@ -538,6 +573,11 @@ export const register: Register = on => {
     }
     return next(e)
   }).catch(($, e, next) => next(e))
+
+  // Ours, and harmless: the bar shows it and he can go back. So nobody is asked first, but it has to be his own wish.
+  on('tool.call', { tool: SWITCH_TOOL }, async ($, e) => ({
+    result: e.agentId !== undefined ? 'Not done: only the main conversation may do this.' : await letTalk($, String((e as { agent?: unknown }).agent ?? '').trim()),
+  }))
 
   // A plain abort leaves a running command alive, and its end wakes the agent later.
   // So each call races against the stop, and an answer given here ends the run.

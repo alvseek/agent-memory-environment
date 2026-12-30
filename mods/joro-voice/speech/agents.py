@@ -17,8 +17,8 @@ def _one_line(text, most):
     return text if len(text) <= most else text[:most - 1] + "…"
 
 
-def _letters(name):
-    return "".join(letter for letter in name.casefold() if letter.isalnum())
+def _words(name):
+    return re.findall(r"[^\W_]+", name.casefold())
 
 
 def visible(text):
@@ -54,8 +54,11 @@ class Agent:
         return self.connector, self.id
 
     def is_called(self, who):
-        """By the beginning of its id, or by its name, however that is written."""
-        return self.id.casefold().startswith(who.casefold()) or bool(self.name) and _letters(self.name) == _letters(who)
+        """By its name or its task, however that is written, by whole words of its name, or by the beginning of its id. A word that
+        only sounds or looks alike is no name."""
+        said, name = _words(who), _words(self.name)
+        is_id = len(who) >= 4 and any(sign.isdigit() for sign in who) and self.id.casefold().startswith(who.casefold())
+        return bool(said) and (is_id or "".join(said) in ("".join(name), "".join(_words(self.task))) or all(word in name for word in said))
 
     @property
     def title(self):
@@ -115,6 +118,10 @@ class Agents:
 
     def all(self):
         return [self.home, *(agent for name, found in self._there.items() if name not in self._hidden for agent in found.values())]
+
+    def names(self):
+        """Of all that are open, for the speech engine. A task is a sentence and no name."""
+        return tuple(dict.fromkeys(agent.name for agent in self.all() if agent.name))
 
     def question(self, first=None):
         """What an agent asks and he has to see, or None. One at a time, and that of `first` before all."""

@@ -34,7 +34,7 @@ export const MOST = 100
 const SPOKEN = /^\[spoken\]\s*/
 const REMINDER = /<system-reminder>[\s\S]*?<\/system-reminder>\s*/g
 /** Rows in his name that he did not write. */
-const NOT_HIS = /^(<(task-notification|command-|local-command|bash-|user-)|\[joro-context\]|\[Request interrupted|This session is being continued)/
+const NOT_HIS = /^(<(task-notification|command-|local-command|bash-|user-)|\[joro-context\]|The \S+ plugin sent a message:|\[Request interrupted|This session is being continued)/
 
 /** His words without what the client and this mod put around them, or undefined when they are not his. */
 export function his(text: string): Part | undefined {

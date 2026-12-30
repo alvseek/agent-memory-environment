@@ -2,13 +2,13 @@ import { describe, expect, mock, test } from 'claude-code/testing'
 
 // The mod with a made-up client and a made-up speech program beneath it.
 
-type Said = { sent: any[]; submitted: any[]; aborted: string[]; opened: string[][]; logs: string[]; removed: string[]; filled: any[] }
+type Said = { sent: any[]; submitted: any[]; aborted: string[]; opened: string[][]; logs: string[]; removed: string[]; filled: any[]; tools: string[] }
 
 const plain = (path: string) => path.replace(/\\/g, '/')
 
 function world($: any, on: any, { attended = '1', agents = [] as any[], rows = [] as any[], api = [] as any[], old = [] as string[], box = { text: '', cursor: 0 },
   fill = { isFilled: true, text: '', cursor: 0 } as any, hasPage = false, pageText = '' } = {}) {
-  const seen: Said = { sent: [], submitted: [], aborted: [], opened: [], logs: [], removed: [], filled: [] }
+  const seen: Said = { sent: [], submitted: [], aborted: [], opened: [], logs: [], removed: [], filled: [], tools: [] }
   const waiting: ((piece: any) => void)[] = []
   const pieces: any[] = []
   const clock = mock.clock(on)
@@ -21,6 +21,7 @@ function world($: any, on: any, { attended = '1', agents = [] as any[], rows = [
   on('process.open', (_: any, e: any) => { seen.opened.push([...e.argv]); return { value: { token: 'c1', pid: 1 } } })
   on('process.send', (_: any, e: any) => { seen.sent.push(JSON.parse(e.text)); return { value: undefined } })
   on('process.end', () => ({ value: undefined }))
+  on('tool.register', (_: any, e: any) => { seen.tools.push(e.name); return { value: { tool: `mcp__joro-voice__${e.name}` } } })
   on('process.close', () => ({ value: undefined }))
   on('process.read', async () => ({ value: pieces.shift() ?? (await new Promise(resolve => waiting.push(resolve))) }))
   // As the client does: the answer comes when the words are in the conversation, not when they were sent.
@@ -150,6 +151,42 @@ describe('speaking', () => {
     held.waiting.shift()!('not now')
     await settle()
     expect(seen.logs.at(-1)).toContain('He decided.')
+  })
+  test('the agent here can switch him only in a turn that he began himself', async ($, on) => {
+    const { seen, talk, speech, settle } = world($, on)
+    await talk('on')
+    await settle()
+    const wish = async (agent?: string, more = {}) => {
+      const call = $.tool.call({ tool: 'mcp__joro-voice__talk_to_agent', tool_use_id: 'x', ...(agent !== undefined && { agent }), ...more } as any)
+      await settle()
+      const asked = seen.sent.filter(each => each.kind === 'switch').at(-1)
+      if (asked) await speech({ kind: 'switched', id: asked.id, is_done: agent !== 'nobody', text: `about ${agent}` })
+      return String(((await call) as any).result)
+    }
+    const turn = async (text: string) => { await $.turn.start({ text, turnId: text } as any) }
+    await $.prompt.submit({ text: 'Let me talk to Unreal.', origin: { kind: 'composer' } } as any)
+    await turn('Let me talk to Unreal.')
+    expect(await wish('unreal')).toBe('about unreal')
+    expect(await wish('nobody')).toBe('Not done: about nobody')
+    expect(await wish('unreal', { agentId: 'a1' })).toContain('only the main conversation')
+    await speech({ kind: 'heard', text: 'Let me talk to Unreal.', session_id: 's1' })
+    await turn('[spoken] Let me talk to Unreal.')
+    expect(await wish('unreal')).toBe('about unreal')
+    const before = seen.sent.length
+    await speech({ kind: 'note', from: 'Unreal', agent: 'a', platform: 'claude', outcome: 'none', text: '', changed: null })
+    await turn('The joro-voice plugin sent a message:\n[note from Unreal] The user')
+    expect(await wish('unreal')).toContain('did not begin this turn')
+    await turn('Let me talk to Unreal.')                      // no message of his came before it, whatever the text says
+    expect(await wish('unreal')).toContain('did not begin this turn')
+    expect(seen.sent.slice(before).filter(each => each.kind === 'switch')).toEqual([])
+    expect(await wish()).toBe('about undefined')              // who is open may be asked at any time
+  })
+  test('the tool comes with voice', async ($, on) => {
+    const { seen, talk, settle } = world($, on)
+    expect(seen.tools).toEqual([])
+    await talk('on')
+    await settle()
+    expect(seen.tools).toEqual(['talk_to_agent'])
   })
   test('typed words go in as they are, without the mark, and stand on the page as typed', async ($, on) => {
     const { seen, talk, speech, clock, files } = world($, on)

@@ -86,6 +86,12 @@ _REFUSES = (r"(?:no way|not now|not yet|no|nope|nah|never|deny|denied|refuse|ref
             r"(?:please )?(?:do not|don['\u2019]?t)(?: (?:do|allow|approve|proceed|go|continue|accept|run))?)")
 _AGREE = re.compile(rf"(?:{_AGREES}{_SOFT}\W+)*{_AGREES}{_SOFT}", re.I)
 _REFUSE = re.compile(rf"(?:{_REFUSES}{_SOFT}\W+)*{_REFUSES}{_SOFT}", re.I)
+_ASKS = (r"(?:(?:can|could|may) (?:i|you)(?: please)?|let me|let(?:'|\u2019)?s|i(?: want|(?: would|(?:'|\u2019)d) like| need)(?: you)? to|i(?:'|\u2019)d like to|i wanna)?\W*")
+_TALK_TO = re.compile(rf"{_POLITE}{_ASKS}(?:(?P<sure>(?:talk|speak|chat) (?:to|with)|(?:connect|put) me (?:through )?(?:to|with))|"
+                      r"(?P<me>switch me(?: back| over)?|(?:take|bring) me(?: back)?) to|(?:switch(?: back| over)?|(?:go |come )?back|return) to) (?P<who>.+)", re.I)
+_BACK_HOME = re.compile(rf"{_POLITE}{_ASKS}(?:(?:go|come|switch|take me|bring me) )?back home{_AFTER}", re.I)
+_ARTICLE = re.compile(r"^(?:the|my|our|agent)\s+(?:agent\s+)?", re.I)
+_NOBODY = re.compile(r"(?:me|you|him|her|it|them|us|this|that|someone|somebody|everyone|everybody|sleep|bed|work)", re.I)
 _PRIVATE = re.compile(rf"{_POLITE}(?:(?:let['\u2019]?s )?keep (?:it|this|that|all of this) (?:just |only )?(?:between (?:you|us|you and me|the two of us|ourselves)|private|secret)|"
                       rf"(?:it|this|that) (?:stays|is) (?:just |only )?between us){_AFTER}", re.I)
 _NOT_PRIVATE = re.compile(rf"{_POLITE}(?:(?:it|this|that)(?:['\u2019]s| is) )?(?:not|no longer) (?:private|secret)(?: any ?more)?{_AFTER}", re.I)
@@ -110,6 +116,22 @@ def verdict(text):
 def keeps_private(text):
     """True: this talk is to stay between him and the agent. False: no longer. None: he says something else."""
     return False if _is(_NOT_PRIVATE, text) else True if _is(_PRIVATE, text) else None
+
+
+def wants_agent(text):
+    """Whom he wants to talk to, when that is all he says: the name, and whether these words can hardly mean anything else.
+    "Switch to dark mode" has the same form, so whoever asks has to know who is there. None: no such wish."""
+    sentence = text.strip(" \t\n.,!?\u2026\"'")
+    found = _TALK_TO.fullmatch(sentence) or _BACK_HOME.fullmatch(sentence)
+    if not found or "\n" in sentence:
+        return None
+    who = re.sub(r"\W+(?:please|now|again|instead)$", "", " ".join((found.groupdict().get("who") or "home").split()), flags=re.I)
+    name = _ARTICLE.sub("", who)
+    if not name or len(name.split()) > 4 or _NOBODY.fullmatch(who):
+        return None
+    said = found.groupdict()
+    is_sure = bool(said.get("sure") or said.get("me")) or name == who and any(word[:1].isupper() for word in name.split())   # as a name is written
+    return name, is_sure
 
 
 def number(text):
@@ -157,6 +179,7 @@ class Words:
     """The names he uses. Corrections replace exactly what is listed and nothing similar."""
 
     def __init__(self, entries):
+        self._entries = entries
         self._meant = {self._key(heard): name for name, others in entries for heard in others}
         listed = sorted(self._meant, key=len, reverse=True)
         self._pattern = re.compile(
@@ -166,6 +189,15 @@ class Words:
             if name not in names and len(", ".join([*names, name])) < HINT_MOST:
                 names.append(name)
         self.hint = ", ".join(names) + "." if names else ""
+
+    def with_names(self, names):
+        """The same list, and these names in the hint behind it, as far as there is room."""
+        more = Words(self._entries)
+        for name in names:
+            both = f"{more.hint[:-1]}, {name}." if more.hint else f"{name}."
+            if name.casefold() not in (each.casefold() for each in more.hint[:-1].split(", ")) and len(both) <= HINT_MOST:
+                more.hint = both
+        return more
 
     @staticmethod
     def _key(heard):

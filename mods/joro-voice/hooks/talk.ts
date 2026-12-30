@@ -20,6 +20,7 @@ export type FromSpeech =
   | { kind: 'open' }
   | { kind: 'unsent'; text: string; typed?: boolean }
   | Note
+  | { kind: 'switched'; id: string; is_done: boolean; text: string }
   | { kind: 'problem'; text: string }
   | { kind: 'moved' }
 
@@ -42,7 +43,7 @@ export type Work =
 export type ToSpeech =
   | { kind: 'hello'; session_id: string; typed: true; name?: string }
   | { kind: 'show'; path: string }
-  | { kind: 'switch'; to: string }
+  | { kind: 'switch'; to: string; id?: string }
   | { kind: 'asks'; is_open: boolean }
   | { kind: 'undrafted'; text: string; why: string; typed?: true }
   | { kind: 'waiting'; count: number }
@@ -87,6 +88,7 @@ function parse(text: string): FromSpeech | undefined {
     kind === 'ready' || kind === 'moved' || kind === 'open' ||
     ((kind === 'problem' || kind === 'unsent') && isText(value.text)) ||
     ((kind === 'heard' || kind === 'typed' || kind === 'draft') && isText(value.text) && value.text.trim() !== '' && isText(value.session_id)) ||
+    (kind === 'switched' && isText(value.id) && typeof value.is_done === 'boolean' && isText(value.text)) ||
     (kind === 'note' && isText(value.from) && isText(value.agent) && isText(value.platform) && isText(value.text) &&
       (value.outcome === 'note' || value.outcome === 'none' || value.outcome === 'private') &&
       (value.changed === null || (Array.isArray(value.changed) && value.changed.every(isText)))) ||
@@ -127,13 +129,33 @@ export function noteText({ from, agent, platform, outcome, text, changed }: Note
   return `${head} The agent wrote this note, not the user:\n\n${quoted(text)}\n\n${what}`
 }
 
+/** The tool by which the agent here lets the person talk to another one. It exists while voice is on. */
+export const SWITCH = {
+  name: 'talk_to_agent',
+  description:
+    'Lets the user talk directly to another open agent, by voice and text, through the voice bar. Call it only when the user asks for it in their own words, ' +
+    'such as "let me talk to the one who builds the text box"; never on your own idea. It works only in a turn that the user began. ' +
+    'Without `agent` it changes nothing and tells which agents are open. When you do not know for sure whom they mean, ask the user and do not guess. ' +
+    'After it worked, what the user says goes to that agent and not to you, until they come back; then you get a note about their talk.',
+  inputSchema: {
+    type: 'object',
+    properties: { agent: { type: 'string', description: 'The id or the name of an open agent. Leave it out to see who is open.' } },
+    additionalProperties: false,
+  },
+  isDeferred: true, // so that switching voice on does not change what the prompt cache holds
+  searchHint: 'let the user talk to, speak with or switch to another agent',
+}
+export const SWITCH_TOOL = 'mcp__joro-voice__talk_to_agent'
+export const NOT_ASKED = 'Not done: the user did not begin this turn. They can say "talk to" and the name themselves, or ask you in a message.'
+
 /** What the agent reads once, when voice is switched on. */
 export const NOTE =
   `The user switched voice on. A message that begins with ${SPOKEN} is what they said, written down by a speech engine, so names and single words ` +
   'can be wrong. When a sentence is odd or could mean something that is hard to undo, ask instead of guessing. ' +
   'While they work in another app they see only the first paragraph of a reply, in a small bar, and open the rest with a key. ' +
   'So begin every reply with one or two short sentences that carry the answer or your question, as a paragraph of its own that ends with a line break. ' +
-  'After it write the complete reply as you would without voice, no shorter. Draw diagrams as Mermaid: the page where they read it shows them.'
+  'After it write the complete reply as you would without voice, no shorter. Draw diagrams as Mermaid: the page where they read it shows them. ' +
+  `When they ask to talk to another agent, the tool ${SWITCH_TOOL} lets them.`
 
 /** The words with a blank to each side where the draft has none. */
 export function fitted(text: string, draft: string, cursor: number): string {

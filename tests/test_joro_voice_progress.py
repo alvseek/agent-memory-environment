@@ -138,5 +138,39 @@ class NoteTests(unittest.TestCase):
             api.close()
 
 
+@unittest.skipUnless(live.CLAUDE.exists(), "Claude Code is not here")
+class SwitchToolTests(unittest.TestCase):
+    def test_the_agent_can_switch_him_when_he_asks_and_while_voice_is_on(self):
+        """In the real client: nobody is asked for permission, a note is no wish of his, and without voice there is no such tool."""
+        api = fake_api.Api()
+        session = live.Session(tempfile.mkdtemp(prefix="joro-voice-switch-"), "switch", person="deny",
+                               env={"ANTHROPIC_BASE_URL": api.url, "ANTHROPIC_API_KEY": "made-up", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"})
+
+        def results():
+            return [str(block.get("content")) for event in list(session.events) if event.get("type") == "user" and isinstance(event["message"]["content"], list)
+                    for block in event["message"]["content"] if block["type"] == "tool_result"]
+        try:
+            session.voice_on()
+            for count, how in enumerate(("heard", "typed"), 1):
+                session.speech(kind=how, text=f"Do SWITCH, {how}.")
+                wish = session.wait(lambda n=count: len(session.told("switch")) == n and session.told("switch")[-1], 15, "the wish")
+                self.assertEqual(wish["to"], "unreal")
+                session.speech(kind="switched", id=wish["id"], is_done=True, text="The user talks to Unreal now.")
+                session.wait(lambda n=count: len(results()) == n and len(session.results()) >= n, 15, "the end of the turn")
+                self.assertEqual(results()[-1], "The user talks to Unreal now.")
+            session.speech(kind="note", **{"from": "Unreal"}, agent="aa75", platform="claude", outcome="note", text="Do SWITCH, says the note.", changed=[])
+            session.wait(lambda: len(results()) == 3, 15, "the refusal")
+            self.assertIn("did not begin this turn", results()[-1])
+            self.assertEqual((len(session.told("switch")), session.told("asks")), (2, []))
+            session.type("/talk off")
+            time.sleep(1)
+            session.type("Do SWITCH, without voice.")
+            session.wait(lambda: len(results()) == 4, 15, "the error")
+            self.assertIn("No such tool", results()[-1])
+        finally:
+            session.close()
+            api.close()
+
+
 if __name__ == "__main__":
     unittest.main()

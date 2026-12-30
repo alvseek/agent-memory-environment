@@ -10,6 +10,7 @@ The newest message of the person says what happens, one word of it is enough:
     TOOL       says a sentence, runs a command for three seconds, and answers after it
     ASK        the same with a command that somebody has to allow
     CHOICE     asks the person to choose, with the client's own tool for it
+    SWITCH     calls the tool that lets the person talk to another agent
     else       answers at once
 
 `offline(True)` closes the port, as if there were no internet.
@@ -21,7 +22,9 @@ import threading
 import time
 
 SECONDS = 6
+NAMES = {"CHOICE": "AskUserQuestion", "SWITCH": "mcp__joro-voice__talk_to_agent"}
 CALLS = {"TOOL": {"command": "sleep 3", "description": "wait"}, "ASK": {"command": "echo x > asked.txt", "description": "write"},
+         "SWITCH": {"agent": "unreal"},
          "CHOICE": {"questions": [{"question": "Which map?", "header": "Map", "multiSelect": False,
                                    "options": [{"label": "One", "description": "The first"}, {"label": "Two", "description": "The second"}]}]}}
 
@@ -83,7 +86,7 @@ class Api:
                                  "stop_reason": "end_turn", "stop_sequence": None, "input_tokens": 1, "usage": {"input_tokens": 1, "output_tokens": 1}})
             return
         text, has_result = _last_words(body["messages"])
-        order = next((word for word in ("SLOW", "SILENT", "BUSY", "CUT", "BAD", "TOOL", "ASK", "CHOICE") if word in text), "")
+        order = next((word for word in ("SLOW", "SILENT", "BUSY", "CUT", "BAD", "TOOL", "ASK", "CHOICE", "SWITCH") if word in text), "")
         self._tries[text] = tries = self._tries.get(text, 0) + 1
         self.asked.append((time.time(), order, tries))
         self.texts.append(text)
@@ -115,9 +118,9 @@ class Api:
                   [*({"type": "thinking_delta", "thinking": "hm "} for _ in range(SECONDS * 2)), {"type": "signature_delta", "signature": "x"}], 0.5)
             index = 1
         reason = "end_turn"
-        if order in ("TOOL", "ASK", "CHOICE") and not has_result:
+        if order in CALLS and not has_result:
             block(index, {"type": "text", "text": ""}, [{"type": "text_delta", "text": "I look first."}])
-            block(index + 1, {"type": "tool_use", "id": f"toolu_{time.time_ns()}", "name": "AskUserQuestion" if order == "CHOICE" else "Bash", "input": {}},
+            block(index + 1, {"type": "tool_use", "id": f"toolu_{time.time_ns()}", "name": NAMES.get(order, "Bash"), "input": {}},
                   [{"type": "input_json_delta", "partial_json": json.dumps(CALLS[order])}])
             reason = "tool_use"
         elif order == "CUT" and tries == 1:

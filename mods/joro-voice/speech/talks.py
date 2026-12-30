@@ -21,6 +21,7 @@ PAGES = {".md", ".html"}
 _TASK_MOST = 16
 
 HOW = "Write /talk --switch claude, then an id or a name. /talk --switch home brings you back"
+MOST_NAMED = 6
 
 
 @dataclass(frozen=True)
@@ -86,6 +87,7 @@ class Talks:
         self._key = AT_HOME
         self._can = {}                           # connector: what it can do
         self._joining = None                     # the agent, and until when it has to answer
+        self._asked_by_home = None               # what tells the agent at home how its wish to switch him ended
         self._choices, self._held = (), None
         self._out = {}                           # id: whom these words are for, the words, since when, whether they wait there
         self._numbers = itertools.count(1)
@@ -195,6 +197,7 @@ class Talks:
         elif kind == "refused":
             if message.get("to") == "join" and self._joining and self._joining[0] == key:
                 self._joining = None
+                self._tell_who_asked(False, f"It was refused: {message.get('why', '')}")
             self.note(str(message.get("why", "")))
         elif kind == "joined" and self._joining and self._joining[0] == key:
             self._arrive(key)
@@ -221,6 +224,7 @@ class Talks:
         self._choices = tuple(each for each in self._choices if self._agents.get(each.key))
         if self._joining and not self._agents.get(self._joining[0]):
             self._joining = None
+            self._tell_who_asked(False, "That agent has just closed.")
             self.note("That agent has just closed.")
         if self._key != AT_HOME and not self._agents.get(self._key):
             self._go_home(f"{self._talks[self._key].work.who} has closed.")
@@ -232,27 +236,86 @@ class Talks:
     def switch(self, to):
         """What stands after /talk --switch."""
         platform, _, who = " ".join(to.split()).partition(" ")
-        if to.strip().casefold() in {"home", self._agents.home.name.casefold()} - {""}:
-            if self._key == AT_HOME:
-                self.note("You are at home already.")
-            else:
-                self._go_home("", is_there=True)
+        if self._is_home(to):
+            self._come_home()
             return
         there = [agent for agent in self._agents.all()[1:] if agent.platform == platform.casefold()]
-        found = [agent for agent in there if not who or agent.is_called(who)]
+        found = [agent for agent in there if not who or agent.is_called(who) or agent.id.casefold().startswith(who.casefold())]
         self._choices = ()
         if not platform or not there and not who:
             self.note(HOW)
         elif not found:
-            self.note(f"No open agent of {platform} is called {who}." if who else f"No agent of {platform} is open.")
-        elif len(found) == 1:
+            self.note(f"No open agent of {platform} is called {who}. {self._who_is_open()}" if who else f"No agent of {platform} is open.")
+        else:
+            self._one_of(found)
+
+    def _is_home(self, who):
+        return who.strip().casefold() in {"home", self._agents.home.name.casefold()} - {""}
+
+    def _come_home(self):
+        if self._joining:
+            self._give_up_joining("You stay at home.")
+        elif self._key == AT_HOME:
+            self.note("You are at home already.")
+        else:
+            self._go_home("", is_there=True)
+
+    def _one_of(self, found):
+        if len(found) == 1:
             self._join(found[0])
         else:
             self._choices = tuple(found[:MOST_CHOICES])
             self.note(f"The first {MOST_CHOICES} of {len(found)}." if len(found) > MOST_CHOICES else "")
 
-    def _join(self, agent):
+    def _reachable(self):
+        return [agent for agent in self._agents.all()[1:] if "talk" in self._can.get(agent.connector, ())]
+
+    def _who_is_open(self):
+        names = list(dict.fromkeys(progress.short(agent.title, 30) for agent in self._reachable()))
+        if not names:
+            return "No other agent can be reached."
+        return f"Open: {', '.join(names[:MOST_NAMED])}" + (f" and {len(names) - MOST_NAMED} more" if len(names) > MOST_NAMED else "") + "."
+
+    def _wishes(self, text, is_spoken):
+        """Whether these words took him to somebody, or came back to him because nobody is called so. A name is never guessed."""
+        wish = words.wants_agent(text)
+        if wish is None:
+            return False
+        who, is_sure = wish
+        if self._is_home(who):
+            self._come_home()
+            return True
+        found = [agent for agent in self._agents.all()[1:] if agent.is_called(who)]
+        if found:
+            self._one_of(found)
+        elif is_sure and self._reachable():
+            self._give_back(Words(text, is_spoken), f"Nobody who is open is called {who}. {self._who_is_open()}")
+        return bool(found) or is_sure and bool(self._reachable())
+
+    def for_home(self, who, answer):
+        """The agent at home asks to switch him. `answer(is_done, text)` is called once. Without a name it only hears who is open."""
+        there = self._reachable()
+        listed = "; ".join(f"{agent.name or 'without a name'} ({agent.platform} {agent.id}, {agent.task or 'no task'}, {agent.state})" for agent in there)
+        found = [agent for agent in there if agent.id == who or agent.is_called(who)]
+        is_open = f"Open and reachable: {listed}." if there else "No other agent is open that can be reached."
+        if not who.strip():
+            answer(True, is_open)
+        elif self._key != AT_HOME or self._joining:
+            answer(False, "The user is with another agent now, and only they can leave it.")
+        elif len(found) != 1:
+            answer(False, f"{'Several are' if found else 'Nobody is'} called {who!r}, so nothing was done. {is_open} Ask the user whom they mean.")
+        else:
+            self._join(found[0], answer)
+
+    def _tell_who_asked(self, is_done, text):
+        answer, self._asked_by_home = self._asked_by_home, None
+        if answer:
+            answer(is_done, text)
+
+    def _join(self, agent, answer=None):
         self._choices = ()
+        if self._joining:
+            self._give_up_joining("")
         if agent.key == self._key:
             self.note(f"You are with {agent.title} already.")
         elif "talk" not in self._can.get(agent.connector, ()):
@@ -260,7 +323,7 @@ class Talks:
         else:
             if self._key != AT_HOME:
                 self._go_home("", is_there=True)
-            self._joining = agent.key, self._clock() + JOINED_IN
+            self._joining, self._asked_by_home = (agent.key, self._clock() + JOINED_IN), answer
             self._tell(agent.connector, {"kind": "join", "agent": agent.id})
             self._show()
 
@@ -268,7 +331,14 @@ class Talks:
         self._joining, self._key = None, key
         agent = self._agents.get(key)
         self._talks[key] = Talk(agent, progress.Progress(progress.short(agent.title, progress.WHO_MOST), is_home=False))
-        self._show(said="", note="")
+        self._show(said="", note=f"{self._home_name()} switched you to {agent.title}." if self._asked_by_home else "")
+        self._tell_who_asked(True, f"The user talks to {agent.title} now, and the bar shows it. What they say next goes there and not to you.")
+
+    def _give_up_joining(self, why):
+        (connector, agent), self._joining = self._joining[0], None
+        self._tell(connector, {"kind": "leave", "agent": agent, "note": False})
+        self._tell_who_asked(False, "The agent did not answer, or the user changed their mind. They are still with you.")
+        self.note(why)
 
     def _part(self, is_there):
         """The end of a talk. Home hears of it, unless nothing was said. `is_there`: the agent can still be asked for a note."""
@@ -325,12 +395,14 @@ class Talks:
         self._choices, self._held = (), None
         self._show()
 
-    def decides(self, text, begun):
+    def decides(self, text, begun, is_spoken=True):
         """Whether this was the answer to something that the bar asked, or a wish about the talk. A longer sentence never is."""
         is_private = words.keeps_private(text)
         if is_private is not None and begun.to == self._key and self._key != AT_HOME:
             self._talks[self._key].is_private = is_private
             self.note(f"{self._home_name()} hears only that you talked." if is_private else f"{self._home_name()} gets a note again.")
+            return True
+        if begun.to == self._key and self._wishes(text, is_spoken):
             return True
         if begun.choices and begun.choices == self._choices:
             number = words.number(text)
@@ -400,6 +472,9 @@ class Talks:
         self._show()
 
     # ---- the rest ----------------------------------------------------------------------------
+    def names(self):
+        return self._agents.names()
+
     def read(self):
         """Whether the page is that of another agent, which was asked for it."""
         if self._key == AT_HOME:
@@ -423,9 +498,7 @@ class Talks:
                 del self._notes[number]
                 self._report(writer, "none")
         if self._joining and now > self._joining[1]:
-            (connector, agent), self._joining = self._joining[0], None
-            self._tell(connector, {"kind": "leave", "agent": agent, "note": False})
-            self.note("That agent did not answer. You are where you were.")
+            self._give_up_joining("That agent did not answer. You are where you were.")
         if any(not out[3] and UNANSWERED < now - out[2] < 2 * UNANSWERED for out in self._out.values()):
             self._show()
 

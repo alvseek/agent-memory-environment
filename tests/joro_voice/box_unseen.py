@@ -355,6 +355,27 @@ class ProgramTests(unittest.TestCase):
         self.assertEqual([each["text"] for each in self.said if each["kind"] == "problem" and "made-up" in each["text"]],
                          ["The connector made-up has stopped: it ended by itself"])
 
+    def test_without_any_connector_all_is_as_before(self):
+        """Only the built-in way to Einherjar's workers, with the files that its released versions write."""
+        worker = {"keeper": "k", "session_ref": "aa750f2d-4bd1-4140-a71d-74ffa536e0d3", "folder": "C:/x/arena", "kind": "ask", "state": "asking", "with_user": True,
+                  "task": "login fix", "question": {"text": "Bash: git push origin main && " + "rm -r build " * 30}}
+        asking = self.folder / "einherjar/open/made-up.json"
+        asking.write_text(json.dumps(worker), encoding="utf-8")
+        self.tell("hello", session_id="s1", typed=True, name="Admiral")
+        self.until(lambda: self.questions()[-1:] and self.questions()[-1].startswith("login fix asks: Bash: git push origin main && rm -r build"))
+        self.assertEqual(self.questions()[-1].count("rm -r build"), 30)      # whole, and no "yes or no?", because he answers at home
+        self.assertNotIn("yes or no", self.questions()[-1])
+        for text in ("yes", "Switch to dark mode.", "Talk to Unreal.", "Keep it between us."):
+            self.write(text)
+        self.write("/talk --switch claude aa75")
+        self.tell("switch", to="", id="1")
+        self.write("stop everything")
+        self.until(lambda: apart.asked(self.folder) == ["stop --all"])
+        said = self.finish()
+        self.assertEqual([each["text"] for each in said if each["kind"] == "typed"], ["yes", "Switch to dark mode.", "Talk to Unreal.", "Keep it between us."])
+        self.assertEqual([each["text"] for each in said if each["kind"] == "switched"], ["No other agent is open that can be reached."])
+        self.assertEqual({each["kind"] for each in said}, {"typed", "switched", "stop"})
+
     def test_a_talk_with_another_agent(self):
         """From the key to the connector and back, with the real program: switch, speak to a busy agent, answer, read, stop, come home."""
         self.end()

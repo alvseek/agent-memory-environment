@@ -80,7 +80,15 @@ You can speak while the box is open, and Caps Lock alone, held or tapped, works 
 
 ### Talking to another agent
 
-`/talk --switch claude aa75` takes you to an open agent, and `/talk --switch home`, or home's name, brings you back. Type it in the chat or in the box at the bar. The beginning of the id or the name is enough. When several match, the bar lists them with numbers; say or type one. `/talk --switch claude` lists all. It needs a connector that can do it, see [How it works](#how-it-works).
+There are three ways, and each needs a connector that can do it, see [How it works](#how-it-works):
+
+| Way | For example |
+|---|---|
+| Say it, or type it in the box at the bar, as all you say | "Talk to the architect", "Switch to Unreal", "Let me speak with Unreal"; "Back to Admiral" or "Back home" |
+| Ask the agent at home | "Let me talk to the one who builds the text box." The bar then says who switched you |
+| The command, in the chat or in the box | `/talk --switch claude aa75`, `/talk --switch claude` for a list of all, `/talk --switch home` |
+
+A name counts by whole words of it: "architect" finds "Software Architect". When several match, the bar lists them with numbers; say or type one. A name that fits nobody is never guessed: the bar tells who is open, and your words stay with you, not sent. A sentence such as "Switch to dark mode" or "Tell the architect to switch to Unreal" is a message like any other.
 
 While you are there, its name stands in violet in the first line, and everything is about that agent: your words, "stop", the reply, the line that tells how it goes on, and the page that Ctrl + Caps Lock opens.
 
@@ -252,6 +260,8 @@ An accent is still harder than none: twelve such speakers reading 69 words each 
 - "Private" binds joro-voice only. The agent remembers the talk and may tell of it when home asks, and its transcript holds it.
 - What a yes allows is what the connector writes. joro-voice cannot check whether that is all of it.
 - When the window is reloaded while you are with another agent, home may not hear of that talk.
+- "Switch to" with a capital letter behind it, as in "Switch to French", is taken for a name while other agents can be reached. The bar then says that nobody is called so, and a tap sends the words as they are.
+- The names of open agents are a hint for the speech engine. In our measurement with synthetic voices they made names certain and took nothing from other sentences or from "stop". A name that sounds exactly like an ordinary word can still take its place, so give agents names of their own.
 - A "yes" to somebody in the room, while it listens and an agent asks, answers that agent.
 - The microphone opens when you press the key, never before. Wait for "Listening", or the first word can be lost.
 - Windows does not show keys to other programs while a window running as administrator is in front. The talk key does nothing there, and that window gets it: Caps Lock switches capitals there.
@@ -283,6 +293,7 @@ powershell -File tests/joro_voice/make_speech.ps1 -Folder $env:TEMP\joro-speech
 python tests/joro_voice/measure.py $env:TEMP\joro-speech
 $env:JORO_VOICE_WAV = "$env:TEMP\joro-speech"; python -m unittest tests.test_joro_voice_whole -v
 # To try another engine folder or model first: JORO_VOICE_ENGINE, JORO_VOICE_MODEL
+python tests/joro_voice/measure_hint.py $env:TEMP\joro-hint                  # what agents' names in the hint do; about 8 minutes
 python tests/joro_voice/bar_picture.py bar.png 1.75 "**Done**. It works."   # draws the bar into a file and shows nothing
 python tests/joro_voice/box_check.py                                       # opens the text box ten times and takes the keyboard meanwhile
 python tests/joro_voice/bar_check.py                                       # shows the bar for a second; do not switch windows meanwhile

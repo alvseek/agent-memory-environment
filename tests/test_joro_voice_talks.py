@@ -187,6 +187,131 @@ class TalksTests(unittest.TestCase):
             self.assertEqual((self.view.agent, self.view.note, self.view.is_away), ("Admiral", "Unreal has closed.", False))
             self.assertNotIn("leave", [message["kind"] for message in self.reach.told])
 
+    def test_he_says_whom_he_wants_to_talk_to(self):
+        architect = {"id": "cc31", "name": "Software Architect", "platform": "claude", "task": "build the text box", "state": "waiting"}
+        self.here(UNREAL, INVINTIRY, architect)
+        for text, agent in (("Talk to the architect.", architect), ("Let me speak with Unreal, please.", UNREAL), ("Switch to Invintiry.", INVINTIRY),
+                            ("I want to talk to the software architect", architect), ("Okay, switch me over to Unreal now.", UNREAL), ("switch to cc31", architect),
+                            ("talk to build the text box", architect)):
+            for give in (self.speak, self.program.typed):
+                with self.subTest(text, way=give.__name__):
+                    self.reach.told.clear()
+                    give(text)
+                    self.assertEqual(self.reach.told, [{"kind": "join", "agent": agent["id"]}])
+                    self.program.heard_from("some", {"kind": "joined", "agent": agent["id"]})
+                    self.assertEqual(self.view.agent, agent["name"])
+                    give("Back to Admiral.")
+                    self.assertEqual((self.view.agent, self.to_home()), ("Admiral", []))
+
+    def test_the_ways_home(self):
+        for text in ("Back to Admiral.", "Go back to Admiral, please.", "Take me back to Admiral.", "talk to admiral", "Switch back to Admiral.", "Back home."):
+            self.join()
+            self.speak(text)
+            self.assertEqual((self.view.agent, self.reach.told[0]["kind"]), ("Admiral", "leave"), text)
+
+    def test_a_sentence_that_only_holds_such_words_is_a_message(self):
+        for text in ("Switch to dark mode.", "Switch to the other map.", "Go back to the old version.", "Talk to the user about the bug we had.", "Tell the architect to switch to Unreal.",
+                     "Switch to Unreal and run the test.", "I talked to Unreal.", "Let's talk about Unreal.", "Go to sleep.", "Talk to me.", "Back to the drawing board.", "switch to main", "Switch to the French version."):
+            for give in (self.speak, self.program.typed):
+                give(text)
+                self.assertEqual((self.to_home()[-1:], self.reach.told, self.view.unsent), ([text], [], ""))
+
+    def test_a_name_that_fits_nobody_is_never_guessed(self):
+        for text, name in (("Talk to Lunaport.", "Lunaport"), ("Switch to Unrear.", "Unrear"), ("Let me talk to the inventory.", "inventory")):
+            self.speak(text)
+            self.assertEqual((self.view.note, self.view.unsent), (f"Nobody who is open is called {name}. Open: Unreal, Invintiry, read the logs.", text))
+            self.assertEqual((self.reach.told, self.to_home()), ([], []))
+            self.program.typed("cancel")
+        self.program.typed("talk to lunaport")
+        self.assertEqual((self.box, self.to_home()), (["talk to lunaport"], []))
+        self.program.told({"kind": "switch", "to": "claude lunaport"})
+        self.assertIn("called lunaport. Open: Unreal", self.view.note)
+
+    def test_a_word_is_not_taken_for_the_beginning_of_an_id(self):
+        self.here({**UNREAL, "id": "beefcafe"})
+        self.speak("Talk to beef.")
+        self.assertEqual((self.reach.told, "Nobody" in self.view.note), ([], True))
+        self.program.typed("/talk --switch claude beef")      # the command says that it is one
+        self.assertEqual(self.reach.told, [{"kind": "join", "agent": "beefcafe"}])
+
+    def test_a_wish_begun_with_somebody_who_closed_meanwhile_comes_back(self):
+        self.join()
+        self.speak("Talk to Invintiry.", meanwhile=lambda: self.hear("left", why="Unreal has closed."))
+        self.assertEqual((self.reach.told, self.view.agent, self.view.unsent), ([], "Admiral", "Talk to Invintiry."))
+
+    def test_without_anybody_to_reach_such_words_are_messages(self):
+        """As long as no connector is there: nothing that he said until now may get lost or be held."""
+        self.program.lost("some")
+        self.program.heard_from("workers", {"kind": "here", "agents": [{**NAMELESS, "id": "cc"}]})
+        for text in ("Talk to Lunaport.", "Switch to Unreal.", "Let me talk to the architect."):
+            self.speak(text)
+            self.assertEqual((self.to_home()[-1], self.view.unsent), (text, ""))
+
+    def test_two_with_the_same_word_are_a_list(self):
+        self.here({**UNREAL, "name": "Unreal Architect"}, {**INVINTIRY, "name": "Software Architect"})
+        self.speak("Talk to the architect.")
+        self.assertEqual((len(self.view.choices), self.reach.told), (2, []))
+        self.speak("The second one.")
+        self.assertEqual(self.reach.told, [{"kind": "join", "agent": INVINTIRY["id"]}])
+
+    def test_he_changes_his_mind_while_the_agent_has_not_answered(self):
+        self.speak("Talk to Unreal.")
+        self.speak("Talk to Invintiry.")
+        self.hear("joined")                                   # the first, too late
+        self.assertEqual(self.view.agent, "Admiral")
+        self.speak("Back to Admiral.")
+        self.assertEqual([(message["kind"], message["agent"][:4]) for message in self.reach.told], [("join", "aa75"), ("leave", "aa75"), ("join", "aa91"), ("leave", "aa91")])
+        self.assertEqual((self.view.agent, self.view.note), ("Admiral", "You stay at home."))
+
+    # ---- home switches him -------------------------------------------------------------------
+    def wish(self, to, number="7"):
+        self.home.clear()
+        self.program.told({"kind": "switch", "to": to, "id": number})
+        return self.home[-1] if self.home else None
+
+    def test_home_switches_him_and_the_bar_says_who_did(self):
+        self.assertIsNone(self.wish("Unreal"))                # not before the agent has answered
+        self.hear("joined")
+        self.assertEqual((self.view.agent, self.view.note), ("Unreal", "Admiral switched you to Unreal."))
+        self.assertEqual((self.home[-1]["kind"], self.home[-1]["id"], self.home[-1]["is_done"]), ("switched", "7", True))
+        self.speak("Use the other map.")
+        self.assertEqual(self.said(), [("Use the other map.", True, "ask")])
+        self.assertIn("only they can leave", self.wish("Invintiry")["text"])
+        self.assertEqual(self.view.agent, "Unreal")
+        self.program.typed("/talk --switch home")
+        self.program.typed("/talk --switch claude unreal")
+        self.hear("joined")
+        self.assertEqual(self.view.note, "")                  # this time it was he
+
+    def test_home_hears_why_not_and_who_is_open(self):
+        listed = self.wish("")
+        self.assertTrue(listed["is_done"] and all(each in listed["text"] for each in (UNREAL["id"], "Unreal", "build the arena", "read the logs")))
+        for to, why in (("Lunaport", "Nobody is called 'Lunaport'"), ("claude", "Nobody is called"), ("Unrea", "Nobody is called")):
+            answer = self.wish(to)
+            self.assertEqual((answer["is_done"], why in answer["text"], "Invintiry" in answer["text"]), (False, True, True), to)
+        self.here({**UNREAL, "name": "Unreal Architect"}, {**INVINTIRY, "name": "Software Architect"})
+        self.assertIn("Several are called 'architect'", self.wish("architect")["text"])
+        self.assertEqual((self.view.choices, self.reach.told), ((), []))
+        self.here(UNREAL)
+        for end in (lambda: self.hear("refused", to="join", code="older", why="Too old."), lambda: self.here(), lambda: (setattr(self, "now", self.now + 6), self.program.tick()),
+                    lambda: self.speak("Back to Admiral.")):
+            self.here(UNREAL)
+            self.assertIsNone(self.wish(UNREAL["id"]))
+            end()
+            answers = [message for message in self.home if message["kind"] == "switched"]
+            self.assertEqual([(answer["id"], answer["is_done"]) for answer in answers], [("7", False)])
+
+    def test_the_names_of_those_who_are_open_are_a_hint_for_the_engine(self):
+        self.assertEqual(self.program.names(), ("Admiral", "Unreal", "Invintiry"))
+        known = words.parse("Unreal\nHermod: her mod")
+        hinted = known.with_names(self.program.names())
+        self.assertEqual((hinted.hint, known.hint), ("Unreal, Hermod, Admiral, Invintiry.", "Unreal, Hermod."))
+        self.assertEqual(hinted.correct("Ask her mod."), "Ask Hermod.")
+        self.assertEqual(words.parse("").with_names(("A", "B")).hint, "A, B.")
+        self.assertLessEqual(len(known.with_names([f"Name{number}" for number in range(500)]).hint), words.HINT_MOST)
+        self.program.lost("some")
+        self.assertEqual(self.program.names(), ("Admiral",))
+
     # ---- his words ---------------------------------------------------------------------------
     def test_words_stop_and_reading_go_to_the_agent_he_is_with(self):
         self.join()

@@ -5,7 +5,8 @@ The Claude Code mod starts it and talks to it over its input and output, one JSO
   in   {kind: "hello", session_id, typed, name?}    whose voice this is; again when the id or the agent's name changes.
                                                     `typed`: it takes typed words
        {kind: "show", path}                         open this file for reading
-       {kind: "switch", to}                         he wants to talk to another agent; what stands after /talk --switch
+       {kind: "switch", to, id?}                    he wants to talk to another agent; what stands after /talk --switch. With an id
+                                                    the agent of this conversation asks for him, and `to` is a name or an id
        {kind: "asks", is_open}                      a permission question of this conversation waits for him in Claude's panel, or no longer
        {kind: "undrafted", text, why, typed?}       the text box or the conversation did not take these words
        {kind: "work", now, ...}                     what is known about the running reply; see progress.py
@@ -20,6 +21,7 @@ The Claude Code mod starts it and talks to it over its input and output, one JSO
        {kind: "unsent", text, typed?}               he said or typed it and it is not sent; shown to the person
        {kind: "note", from, agent, platform, outcome: "note"|"none"|"private", text, changed}
                                                     he talked with another agent. For the conversation, and not in his name
+       {kind: "switched", id, is_done, text}        the answer to a switch with this id
        {kind: "problem", text}                      shown to the person
        {kind: "moved"}                              another conversation took voice; this ends
 
@@ -73,6 +75,7 @@ class Conversation:
         self.open_file = lambda path: editor.open_file(options.editor, path)
         self.put_back = lambda text: None  # into the box where he types
         self._takes_typed = False
+        self._names = ()
 
     def _show(self, **values):
         self._view.change(self._clock(), **values)
@@ -94,7 +97,10 @@ class Conversation:
             self._session, self._takes_typed = str(message["session_id"]), message.get("typed") is True
             self._talks.at_home(self._session, str(message.get("name") or ""))
         elif kind == "switch":
-            self._talks.switch(str(message.get("to", "")))
+            if "id" in message:
+                self._talks.for_home(str(message.get("to", "")), lambda is_done, text: self._send({"kind": "switched", "id": message["id"], "is_done": is_done, "text": text}))
+            else:
+                self._talks.switch(str(message.get("to", "")))
         elif kind == "reply":
             self._talks.home(reply=text)
         elif kind in ("status", "question", "warning"):
@@ -130,18 +136,25 @@ class Conversation:
         self._show(control=control)
 
     # ---- other agents ------------------------------------------------------------------------
+    def names(self):
+        """Of the agents that are open. The listener asks from its own thread."""
+        return self._names
+
     def heard_from(self, connector, message):
         """A question of one that he is not with is answered at home, like anything else: the agent there passes it on."""
         self._talks.heard(connector, message)
+        self._names = self._talks.names()
 
     def able(self, connector, can):
         self._talks.able(connector, can)
 
     def hides(self, names):
         self._talks.hide(names)
+        self._names = self._talks.names()
 
     def lost(self, connector):
         self._talks.gone(connector)
+        self._names = self._talks.names()
 
     def _give_back(self, his, why):
         """Words for another agent that did not get in. What he typed goes back into the box, and never becomes spoken."""
@@ -253,7 +266,7 @@ class Conversation:
         elif wish is not None:
             self._show(note="")
             self._talks.switch(wish)
-        elif self._talks.decides(text, begun[1]) or self._talks.takes(text, False, begun[1]):
+        elif self._talks.decides(text, begun[1], is_spoken=False) or self._talks.takes(text, False, begun[1]):
             pass
         elif not self._takes_typed:
             self._return_typed(text)
@@ -464,7 +477,8 @@ class Program:
         self._conversation = Conversation(self.send, there, view, self._options, reach=others)
         self._gesture = gesture.Gesture(self, self._options, self._conversation.has_unsent, self._conversation.send_unsent)
         engine = speech_engine.Engine(self._options.engine_folder, self._options.engine_model)
-        self._listener = listen.Listener(engine, words.WordFile(self._options.words_file).read, self.on_main(self._conversation.live),
+        names = words.WordFile(self._options.words_file)
+        self._listener = listen.Listener(engine, lambda: names.read().with_names(self._conversation.names()), self.on_main(self._conversation.live),
                                          self._conversation.stopped, self.on_main(self._conversation.finished),
                                          self.on_main(lambda: self._gesture.fail(gesture.ENGINE)))
         rule = talk_key.KeyRule(code, self.on_main(self._gesture.down), self.on_main(self._gesture.up),
