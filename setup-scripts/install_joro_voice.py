@@ -28,7 +28,7 @@ from install_joro_context import PLUGIN_DIRS, as_json, digest, read, replace, sa
 SOURCE = Path(__file__).resolve().parents[1] / "mods/joro-voice"
 FILES = (".claude-plugin/plugin.json", "hooks/hooks.json", "hooks/reading.ts", "hooks/register.ts", "hooks/talk.ts", "README.md",
          *(f"speech/{name}.py" for name in ("bar", "bridge", "chime", "editor", "engine", "gesture", "journal", "listen", "panel", "settings", "sound", "talk_key", "voice", "windows", "words", "workers")))
-ENGINE_FILES = ("whisper-server.exe", "whisper.dll", "ggml.dll", "ggml-base.dll", "ggml-cpu.dll", "ggml-vulkan.dll", "ggml-large-v3-turbo-q5_0.bin")
+ENGINE_FILES = ("whisper-server.exe", "whisper.dll", "ggml.dll", "ggml-base.dll", "ggml-cpu.dll", "ggml-vulkan.dll", "ggml-medium.en-q5_0.bin")
 
 
 def windowless(python):
@@ -116,10 +116,10 @@ class Installer(ContextInstaller):
                 "engine_missing": self._engine_missing()}
 
     def _engine_missing(self):
-        folder = self.folder / "engine"
-        if self.config.exists():
-            folder = Path(json.loads(self.config.read_text(encoding="utf-8-sig")).get("engine_folder", folder))
-        return [name for name in ENGINE_FILES if not (folder / name).exists()]
+        config = json.loads(self.config.read_text(encoding="utf-8-sig")) if self.config.exists() else {}
+        folder = Path(config.get("engine_folder", self.folder / "engine"))
+        *programs, usual_model = ENGINE_FILES
+        return [name for name in (*programs, config.get("engine_model", usual_model)) if not (folder / name).exists()]
 
     def status(self):
         _, value = self.load()

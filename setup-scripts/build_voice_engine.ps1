@@ -4,19 +4,23 @@ Builds the speech engine of joro-voice from source and puts it in place:
     powershell -ExecutionPolicy Bypass -File setup-scripts/build_voice_engine.ps1
 
 whisper.cpp 1.9.6 with Vulkan, because there is no official Windows build with it, and the
-model large-v3-turbo q5. It needs Git and Visual Studio's C++ build tools with CMake, about
+model medium.en q5, which knows English only. It needs Git and Visual Studio's C++ build tools with CMake, about
 4 GB of free space, and downloads about 900 MB. Nothing is installed in Windows: the Vulkan
 SDK is only unpacked into the work folder.
 
 Everything that is downloaded is pinned: the source by its Git commit, the other two by their
 SHA-256. A file that does not match is refused. To move to a newer version, change these pins.
 
-  -Folder  where the engine goes. An engine that is there is replaced once the new one answers.
-  -Work    where it is built. Downloads that are there already and match are used again.
+  -Folder     where the engine goes. An engine that is there is replaced once the new one answers;
+              other models in that folder are kept.
+  -Work       where it is built. Downloads that are there already and match are used again.
+  -ModelOnly  only downloads the model and puts it beside an engine that is there already. Nothing
+              is built, and voice may stay on meanwhile.
 #>
 param(
     [string]$Folder = (Join-Path $env:LOCALAPPDATA 'Joro\voice\engine'),
-    [string]$Work = (Join-Path $env:TEMP 'joro-voice-engine')
+    [string]$Work = (Join-Path $env:TEMP 'joro-voice-engine'),
+    [switch]$ModelOnly
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'   # the progress bar makes downloads many times slower
@@ -26,9 +30,9 @@ $Source = @{ Url = 'https://github.com/ggml-org/whisper.cpp'; Tag = 'v1.9.6'; Co
 $Sdk = @{ Name = 'vulkansdk-windows-X64-1.4.370.0.exe'
     Url = 'https://sdk.lunarg.com/sdk/download/1.4.370.0/windows/vulkansdk-windows-X64-1.4.370.0.exe'
     Hash = '05b984f7279c82b5e4cee9db326ade1f759230fa07a37f5f1f486f158f3a4102' }
-$Model = @{ Name = 'ggml-large-v3-turbo-q5_0.bin'
-    Url = 'https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo-q5_0.bin'
-    Hash = '394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2' }
+$Model = @{ Name = 'ggml-medium.en-q5_0.bin'
+    Url = 'https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-medium.en-q5_0.bin'
+    Hash = '76733e26ad8fe1c7a5bf7531a9d41917b2adc0f20f2e4f5531688a8c6cd88eb0' }
 $Programs = 'whisper-server.exe', 'whisper-cli.exe', 'whisper.dll', 'ggml.dll', 'ggml-base.dll', 'ggml-cpu.dll', 'ggml-vulkan.dll'
 
 function Invoke-Checked([string]$What, [scriptblock]$Command) {
@@ -53,6 +57,19 @@ function Get-Pinned($File) {
 }
 
 New-Item -ItemType Directory -Force $Work | Out-Null
+
+if ($ModelOnly) {
+    if (-not (Test-Path (Join-Path $Folder 'whisper-server.exe'))) { throw "There is no engine in $Folder; run this without -ModelOnly" }
+    $modelFile = Get-Pinned $Model
+    $target = Join-Path $Folder $Model.Name
+    if (-not (Test-Path $target)) {
+        Copy-Item $modelFile "$target.part"
+        Move-Item "$target.part" $target
+    }
+    if ((Get-FileHash $target -Algorithm SHA256).Hash -ne $Model.Hash) { throw "$target is not the expected file; remove it and run this again" }
+    Write-Host "The model is in $target. The work folder $Work can be removed."
+    return
+}
 
 # ---- tools
 if (-not (Get-Command git -ErrorAction SilentlyContinue)) { throw 'Git is needed' }
@@ -108,6 +125,7 @@ if (Test-Path $Folder) {
     if (Test-Path $old) { Remove-Item $old -Recurse -Force }
     try { Rename-Item $Folder $old } catch { throw "The engine in $Folder is in use. Switch voice off and run this again. The new one is in $new" }
     Rename-Item $new $Folder
+    Get-ChildItem $old -Filter '*.bin' | Where-Object { -not (Test-Path (Join-Path $Folder $_.Name)) } | Move-Item -Destination $Folder
     Remove-Item $old -Recurse -Force
 }
 else { Rename-Item $new $Folder }

@@ -15,7 +15,7 @@ import listen
 import sound
 import windows
 
-MODEL = "ggml-large-v3-turbo-q5_0.bin"
+MODEL = "ggml-medium.en-q5_0.bin"  # knows English only; a model for all languages wrote English speech down in another one
 # The engine hears 50 steps a second. 768 is 15 seconds; at 384 it starts to repeat words.
 WHOLE, QUICK = 768, 512
 _BOUNDARY = "joro-voice-" + secrets.token_hex(8)
@@ -42,8 +42,8 @@ class Engine:
     guess. Before any sound is sent, the port's owner is checked to be the process started here.
     """
 
-    def __init__(self, folder):
-        self._folder = Path(folder)
+    def __init__(self, folder, model=MODEL):
+        self._folder, self._model = Path(folder), model
         self._path = "/" + secrets.token_urlsafe(24)
         self._process = self._job = self._connection = None
         self._switch, self._current = threading.Lock(), threading.Lock()
@@ -60,9 +60,9 @@ class Engine:
                 raise listen.Cancelled
             if self._process and self._process.poll() is None:
                 return
-            program, model = self._folder / "whisper-server.exe", self._folder / MODEL
+            program, model = self._folder / "whisper-server.exe", self._folder / self._model
             for needed in (program, model):
-                if not needed.exists():
+                if not needed.is_file():
                     raise OSError(f"the speech engine is not complete: {needed} is missing")
             with socket.socket() as probe:
                 probe.bind(("127.0.0.1", 0))

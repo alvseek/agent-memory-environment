@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 
 import bridge
+import engine
 
 _HOME = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Joro/voice"
 
@@ -15,6 +16,7 @@ class Settings:
     talk_key: str = "capslock"
     bridge_url: str = bridge.USUAL
     engine_folder: str = str(_HOME / "engine")
+    engine_model: str = engine.MODEL  # a file in that folder
     words_file: str = str(_HOME / "words.txt")
     editor: str = ""                 # VS Code's program; empty: what Windows opens .md files with
     monitor: str = "primary"         # or "front": the one with the window he works in

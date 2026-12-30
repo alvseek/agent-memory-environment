@@ -2,10 +2,12 @@
 
     python tests/joro_voice/measure.py <folder with wav files> [name ...]
 
+JORO_VOICE_ENGINE and JORO_VOICE_MODEL name another folder and model file than the installed ones.
 The sound is fed at the speed of a real voice, without microphone, key or window. Prints for
 each file the time from letting go to the final text.
 """
 
+import os
 from pathlib import Path
 import sys
 import time
@@ -42,7 +44,8 @@ def speak(listener, pcm):
 
 class Lab:
     def __init__(self):
-        self.engine = speech_engine.Engine(settings.Settings().engine_folder)
+        self.engine = speech_engine.Engine(os.environ.get("JORO_VOICE_ENGINE") or settings.Settings().engine_folder,
+                                           os.environ.get("JORO_VOICE_MODEL") or speech_engine.MODEL)
         self.live, self.stops, self.results = [], [], []
         known = words.parse((REPO / "mods/joro-voice/words.txt").read_text(encoding="utf-8"))
         self.listener = listen.Listener(self.engine, lambda: known, lambda text: self.live.append((time.perf_counter(), text)),

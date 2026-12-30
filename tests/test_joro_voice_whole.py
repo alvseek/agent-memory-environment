@@ -4,7 +4,8 @@ It loads the engine and draws the bar outside of the screen, and runs only when 
 
     $env:JORO_VOICE_WAV = "<folder>"; python -m unittest tests.test_joro_voice_whole -v
 
-The folder holds synthetic speech; tests/joro_voice/make_speech.ps1 writes it.
+The folder holds synthetic speech; tests/joro_voice/make_speech.ps1 writes it. JORO_VOICE_ENGINE and
+JORO_VOICE_MODEL name another folder and model file than the installed ones.
 """
 
 import contextlib
@@ -24,6 +25,8 @@ sys.path.insert(0, str(HERE / "joro_voice"))
 import apart  # noqa: E402
 
 WAV = os.environ.get("JORO_VOICE_WAV", "")
+ENGINE = {name: os.environ[variable] for name, variable in (("engine_folder", "JORO_VOICE_ENGINE"), ("engine_model", "JORO_VOICE_MODEL"))
+          if os.environ.get(variable)}
 NAME = f"joro-voice-test-{os.getpid()}"  # so that voice in a real conversation is left alone
 
 
@@ -55,7 +58,7 @@ class Bridge:
 class Speech:
     def __init__(self, folder, bridge, silence=3):
         config = Path(folder) / "config.json"
-        config.write_text(json.dumps({"bridge_url": f"http://127.0.0.1:{bridge.server.server_port}",
+        config.write_text(json.dumps({**ENGINE, "bridge_url": f"http://127.0.0.1:{bridge.server.server_port}",
                                       "words_file": str(HERE.parent / "mods/joro-voice/words.txt"), "tap_silence_seconds": silence,
                                       "journal_file": str(Path(folder) / "listening.log")}), encoding="utf-8")
         self.errors = tempfile.TemporaryFile("w+", encoding="utf-8")

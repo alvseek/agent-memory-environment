@@ -111,7 +111,15 @@ python setup-scripts/install_joro_voice.py uninstall
 
 Open conversations know `/talk` after a restart. The mod is copied to `%LOCALAPPDATA%\Joro\voice\mod`, and that folder is added to `CLAUDE_CODE_PLUGIN_DIRS` in `~/.claude/settings.json`, with a backup. Uninstall leaves the engine, and settings or names you edited.
 
-**The engine** is whisper.cpp 1.9.6 with Vulkan and the model large-v3-turbo q5, in `%LOCALAPPDATA%\Joro\voice\engine`. There is no official Windows build with Vulkan, so the script builds it. It pins the source commit and the hash of each download, and replaces an existing engine only after the new one recognized a sample.
+**The engine** is whisper.cpp 1.9.6 with Vulkan and the model medium.en q5, which knows [English only](#other-languages), in `%LOCALAPPDATA%\Joro\voice\engine`. There is no official Windows build with Vulkan, so the script builds it. It pins the source commit and the hash of each download, and replaces an existing engine only after the new one recognized a sample. Other models in that folder are kept.
+
+**An engine from before 2026-12-30** has only the older model, large-v3-turbo q5. Get the new one before you update the mod; nothing is built, and voice may stay on:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File setup-scripts/build_voice_engine.ps1 -ModelOnly
+```
+
+**Back to the older model:** add `"engine_model": "ggml-large-v3-turbo-q5_0.bin"` to `config.json` in the installed mod folder, and switch voice off and on. Without that line it is medium.en again.
 
 ## Names
 
@@ -124,6 +132,19 @@ Munnin: Munin, Monin
 ```
 
 Every name is given to the engine as a hint. What stands after the colon is replaced by the name, exactly and as whole words: "her mod" becomes Hermod, "her model" stays. So list nothing that could stand in an ordinary sentence.
+
+## Other languages
+
+Speak English. The engine cannot recognize another language, and it does not notice when it hears one: it writes down fluent English sentences that nobody said.
+
+It knows English only on purpose. The older model, large-v3-turbo, knows a hundred languages, and being told "English" is no more than advice to it: with an accent it sometimes wrote an English sentence down in Indonesian, translated. Measured on 2026-12-30, with the names in `words.txt` as the hint:
+
+| Came out in another language | large-v3-turbo q5 | medium.en q5 |
+|---|---|---|
+| English with an Indonesian or Malay accent, 85 pieces of 2.5 seconds | 1 | 0 |
+| Indonesian speech, 14 recordings | 12 | 1 |
+
+An accent is still harder than none: twelve such speakers reading 69 words each gave 46 wrong words of 828, against 44 with the older model. Single words of another language in an English sentence were not measured.
 
 ## Settings
 
@@ -144,6 +165,7 @@ Every name is given to the engine as a hint. What stands after the colon is repl
 | `longest_seconds` | 180 | A key held longer is taken to be stuck: the words are kept, not sent |
 | `longest_tap_seconds` | 1800 | The same limit after a tap |
 | `python` | the one that installed it | Runs the speech program |
+| `engine_model` | `ggml-medium.en-q5_0.bin` | The model, a file in the engine's folder |
 | `engine_folder`, `words_file`, `journal_file` | beside the mod | Only if you moved them |
 | `allow_unattended` | not set | `true` lets voice start where the client says that nobody is at the session |
 
@@ -154,8 +176,9 @@ Every name is given to the engine as a hint. What stands after the colon is repl
 - **Long speech** is recognized in pieces of at most 14.5 seconds. A piece ends in the middle of a pause. Where there is none, two pieces overlap by 2.5 seconds, and their texts are joined inside the stretch where they agree.
 - **A pause is not recognized.** Four seconds after your last word, what you said becomes a finished piece, and the next one begins shortly before your next word. While you think, the engine does nothing. Clicks or a fan do not wake it, because there is no voice in them.
 - **While you speak** the engine looks at the sound so far about once a second. If you paused before letting go, the last look already is the final text.
-- **Silence**: Whisper writes "Amen" or "you" when it hears noise, and is sure of it. So the program itself checks for a voice, by pitch, before it asks the engine.
-- **A lone short word** gets a second look with a hint that names the commands and the words that sound like them, because a "stop" whose beginning is lost can come out as "then". Only a command can come of it. In a test with three synthetic voices under hard conditions it halved the missed stops, from 6 to 3 of 36, and made 13 of 228 other short words a "stop", against 2 without it; most were "stuff", "stopped", "shop" and "stock". It adds up to a second to such a word.
+- **Silence**: Whisper writes "you", "Thank you" or a name from the hint when it hears noise, and is sure of it. So the program itself checks for a voice, by pitch, before it asks the engine.
+- **A lone short word** gets a second look with a hint that names the commands and the words that sound like them, because a "stop" whose beginning is lost can come out as "then". Only a command can come of it. It adds up to a second to such a word. With it, three synthetic voices under hard conditions and a hundred real people gave no "stop", "stop everything" or "cancel" that the engine missed. The price: 14 of 228 other synthetic short words became a "stop", most of them "stock", "shop" and "stopped", but none of 190 from real people.
+- **A very short or noisy "stop"** can fail before that, because the check for a voice finds none in it: 14 of those hundred, recorded by strangers on all kinds of microphones, and 10 of 36 synthetic ones, most from one fast voice. Say it again, a little longer.
 - **Stop** goes to the conversation at once. Beside that, the program asks the Bridge whether a task has the PC, and halts it if so; a slow Bridge delays nothing. In the conversation, the running tool is answered with "Stopped by the user" and then the turn is ended; ending only the turn would leave the command running.
 - **The bar** is drawn with Windows' own functions. Tk activates its first window by itself, and that took the keyboard from the app in front.
 - **Waiting** is known from the client's answer to the mod's own call: it comes at the moment the words enter the conversation, and it is a refusal when they are dropped. Words without an answer after 0.4 seconds are shown as waiting.
@@ -202,6 +225,7 @@ $env:JORO_LIVE = "1"; python -m unittest tests.test_joro_voice_live -v     # rea
 powershell -File tests/joro_voice/make_speech.ps1 -Folder $env:TEMP\joro-speech
 python tests/joro_voice/measure.py $env:TEMP\joro-speech
 $env:JORO_VOICE_WAV = "$env:TEMP\joro-speech"; python -m unittest tests.test_joro_voice_whole -v
+# To try another engine folder or model first: JORO_VOICE_ENGINE, JORO_VOICE_MODEL
 python tests/joro_voice/bar_check.py                                       # shows the bar for a second; do not switch windows meanwhile
 ```
 

@@ -46,6 +46,21 @@ class InstallerTests(unittest.TestCase):
         for name in installer.FILES:
             self.assertEqual((self.tool.mod / name).read_bytes(), (installer.SOURCE / name).read_bytes())
 
+    def test_the_model_that_the_program_uses_is_the_one_that_must_be_there(self):
+        sys.path.insert(0, str(installer.SOURCE / "speech"))
+        import engine
+        script = (REPO / "setup-scripts/build_voice_engine.ps1").read_text(encoding="utf-8")
+        self.assertEqual(engine.MODEL, installer.ENGINE_FILES[-1])
+        self.assertIn(f"$Model = @{{ Name = '{engine.MODEL}'", script)
+        self.add_engine()
+        self.tool.install()
+        config = {**json.loads(self.tool.config.read_text(encoding="utf-8")), "engine_model": "another.bin"}  # he chose another one
+        self.tool.config.write_text(json.dumps(config), encoding="utf-8")
+        self.assertEqual(self.tool.status()["engine_missing"], ["another.bin"])
+        (self.tool.folder / "engine/another.bin").write_bytes(b"x")
+        self.assertTrue(self.tool.install() and self.tool.status()["ok"])
+        self.assertEqual(json.loads(self.tool.config.read_text(encoding="utf-8")), config)
+
     def test_every_file_of_the_mod_is_installed(self):
         present = {path.relative_to(installer.SOURCE).as_posix() for path in installer.SOURCE.rglob("*")
                    if path.is_file() and not path.name.endswith(".test.ts") and not {"types", "__pycache__"} & set(path.parts)

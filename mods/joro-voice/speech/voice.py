@@ -343,7 +343,7 @@ class Program:
         those = workers.Workers()
         self._conversation = Conversation(self.send, there, view, self._options, stop_workers=those.stop_all)
         self._gesture = gesture.Gesture(self, self._options, self._conversation.has_unsent, self._conversation.send_unsent)
-        engine = speech_engine.Engine(self._options.engine_folder)
+        engine = speech_engine.Engine(self._options.engine_folder, self._options.engine_model)
         self._listener = listen.Listener(engine, words.WordFile(self._options.words_file).read, self.on_main(self._conversation.live),
                                          self._conversation.stopped, self.on_main(self._conversation.finished),
                                          self.on_main(lambda: self._gesture.fail(gesture.ENGINE)))
