@@ -5,6 +5,7 @@ The Claude Code mod starts it and talks to it over its input and output, one JSO
   in   {kind: "hello", session_id, typed, name?}    whose voice this is; again when the id or the agent's name changes.
                                                     `typed`: it takes typed words
        {kind: "show", path}                         open this file for reading
+       {kind: "switch", to}                       he wants to talk to another agent; what stands after /talk --switch
        {kind: "undrafted", text, why, typed?}       the text box or the conversation did not take these words
        {kind: "work", now, ...}                     what is known about the running reply; see progress.py
        {kind: "waiting", count}                     so many sentences are sent and not in the conversation yet
@@ -32,7 +33,6 @@ import sys
 import threading
 import time
 
-import agents
 import bar
 import box
 import bridge
@@ -45,6 +45,7 @@ import listen
 import settings
 import sound
 import talk_key
+import talks
 import words
 import workers
 
@@ -56,15 +57,15 @@ class Conversation:
     notice. It is never dropped without a word.
     """
 
-    def __init__(self, send, there, view, options, clock=time.monotonic, stop_agents=None):
+    def __init__(self, send, there, view, options, clock=time.monotonic, reach=None):
         self._send, self._bridge, self._view, self._options, self._clock = send, there, view, options, clock
-        self._stop_agents = stop_agents
-        self._agents = agents.Agents()
+        self._reach = reach               # the other agents; see connectors.Connectors
+        self._talks = talks.Talks(view, clock, lambda *said: reach.tell(*said) if reach else None, self._give_back, self._open)
         self._session = ""
         self._posts = []
         self.control = None
-        self._was_asked = False
-        self._purposes = deque()          # of the listenings that ended and whose text is still to come
+        self._begun = self._typing = None  # what stood in the bar when he began to speak, and to type
+        self._purposes = deque()          # of the listenings that ended and whose text is still to come, and what stood there
         self._live, self._unsent_since = "", 0.0
         self.open_file = lambda path: editor.open_file(options.editor, path)
         self.put_back = lambda text: None  # into the box where he types
@@ -88,16 +89,17 @@ class Conversation:
         kind, text = message.get("kind"), str(message.get("text", ""))
         if kind == "hello":
             self._session, self._takes_typed = str(message["session_id"]), message.get("typed") is True
-            self._agents.at_home(self._session, str(message.get("name") or ""))
-            self._show(agent=self._agents.current.name)
+            self._talks.at_home(self._session, str(message.get("name") or ""))
+        elif kind == "switch":
+            self._talks.switch(str(message.get("to", "")))
         elif kind == "reply":
-            self._show(reply=text)
+            self._talks.home(reply=text)
         elif kind in ("status", "question", "warning"):
             self._show(note=text)
         elif kind == "work":
-            self._view.worked(self._clock(), message)
+            self._talks.home_worked(message)
         elif kind == "waiting":
-            self._show(waiting=int(message["count"]))
+            self._talks.home(waiting=int(message["count"]))
         elif kind == "undrafted":
             if message.get("typed"):
                 self._return_typed(text)
@@ -105,13 +107,18 @@ class Conversation:
                 self._keep(text)
             self._show(note=str(message.get("why", "")))
         elif kind == "show":
-            try:
-                self.open_file(str(message["path"]))
-            except OSError as error:
-                self._show(note=f"The page could not be opened: {error}")
+            self._open(str(message["path"]))
+
+    def _open(self, path):
+        try:
+            self.open_file(path)
+        except OSError as error:
+            self._show(note=f"The page could not be opened: {error}")
 
     def read(self):
-        self._send({"kind": "open"})
+        """The page of the one he is with, and of nobody else."""
+        if not self._talks.read():
+            self._send({"kind": "open"})
 
     def saw(self, control):
         self.control = control
@@ -119,25 +126,36 @@ class Conversation:
 
     # ---- other agents ------------------------------------------------------------------------
     def heard_from(self, connector, message):
-        """He answers a question like anything else, in the conversation: the agent there passes it on."""
-        self._agents.heard(connector, message)
-        self._show(question=self._agents.question())
+        """A question of one that he is not with is answered at home, like anything else: the agent there passes it on."""
+        self._talks.heard(connector, message)
+
+    def able(self, connector, can):
+        self._talks.able(connector, can)
 
     def hides(self, names):
-        self._agents.hide(names)
-        self._show(question=self._agents.question())
+        self._talks.hide(names)
 
     def lost(self, connector):
-        self._agents.gone(connector)
-        self._show(question=self._agents.question())
+        self._talks.gone(connector)
+
+    def _give_back(self, his, why):
+        """Words for another agent that did not get in. What he typed goes back into the box, and never becomes spoken."""
+        if his.is_spoken:
+            self._keep(his.text)
+        else:
+            self._return_typed(his.text)
+        self._show(note=why)
+
+    def _begin(self):
+        """He answers what the bar asked when he began."""
+        return self._is_asking(), self._talks.begin()
 
     def _is_asking(self):
         return bool(self.control) and self.control.get("state") == "checking_with_user"
 
     # ---- a listening -------------------------------------------------------------------------
     def pressed(self):
-        # He answers what the bar asked when he began to speak.
-        self._was_asked = self._is_asking()
+        self._begun = self._begin()
         self._live = ""
         self._show(listening="pressed", said="", note="")
 
@@ -150,7 +168,7 @@ class Conversation:
             self._show(is_open=True)
 
     def ended(self, purpose):
-        self._purposes.append(purpose)
+        self._purposes.append((purpose, self._begun or self._begin()))
         self._show(listening=None, is_open=False)
 
     def live(self, text):
@@ -160,7 +178,7 @@ class Conversation:
                 self._show(said=text)
 
     def finished(self, result):
-        purpose = self._purposes.popleft() if self._purposes else "send"
+        purpose, begun = self._purposes.popleft() if self._purposes else ("send", self._begin())
         if purpose == "drop":
             return
         if isinstance(result, Exception):
@@ -169,30 +187,44 @@ class Conversation:
             return
         if result.has_cancel:
             self._show(unsent="")
+            self._talks.cancel()
         if result.dropped:
             self._tell_unsent(result.dropped)
         if result.text and purpose == "keep":
             self._keep(result.text)
+        elif result.text and purpose == "send" and self._decides(result.text, begun):
+            pass                                   # words that wait are no part of a yes, and go on waiting
         elif result.text and result.stop:
-            self._deliver(result.text, purpose)    # what waits is older than the stop, and goes on waiting
+            self._deliver(result.text, purpose, begun)    # what waits is older than the stop, and goes on waiting
         elif result.text:
             text = f"{self._view.unsent} {result.text}".strip()
             self._show(unsent="")
-            self._deliver(text, purpose)
+            self._deliver(text, purpose, begun)
         elif result.is_cancelled:
             self._show(said="Cancelled. Nothing was sent.")
         elif not result.stop:
             self._show(said="I heard nothing.")
 
-    def _deliver(self, text, purpose):
-        """To the text box, to the conversation, or to the Bridge when it answers the bar's question."""
+    def _decides(self, text, begun):
+        """Whether it answered what an agent or the bar asked. The Bridge's question comes first; `_deliver` has it."""
+        was_asked, talk = begun
+        return not (was_asked and words.yes_or_no(text) is not None) and self._talks.decides(text, talk)
+
+    def _deliver(self, text, purpose, begun):
+        """To the text box, to the one he is with, or to the Bridge when it answers the bar's question."""
+        was_asked, talk = begun
         self._show(said=text)
+        if purpose == "edit" and self._talks.away:
+            self._return_typed(text)     # another agent has no text box of its own
+            return
         if purpose == "edit":
             self._send({"kind": "draft", "text": text, "session_id": self._session})
             return
-        answer = words.yes_or_no(text) if self._was_asked else None
+        answer = words.yes_or_no(text) if was_asked else None
         if answer is None:
-            self._send({"kind": "heard", "text": text, "session_id": self._session})
+            if not self._talks.takes(text, True, talk):
+                self._talks.said(text)
+                self._send({"kind": "heard", "text": text, "session_id": self._session})
         elif self._is_asking():
             self._beside(lambda: self._bridge.send("takeover" if answer else "resume"))
         else:
@@ -201,20 +233,29 @@ class Conversation:
     # ---- what he types -------------------------------------------------------------------------
     def writes(self, is_open, text=""):
         """The box opened, or closed with this text in it."""
+        self._typing = self._begin() if is_open else None
         self._show(is_writing=is_open, has_draft=bool(text.strip()))
 
     def typed(self, text):
         """A command only when it is all he typed. Words he spoke and did not send go on waiting, except after "cancel"."""
-        command = words.command(text)
+        begun = self._typing or self._begin()
+        command, wish = words.command(text), words.talk_command(text)
         if command == "cancel":
+            self._talks.cancel()
             self._show(unsent="", said="Cancelled. Nothing was sent.", note="")
         elif command:
             self.stopped(command)
+        elif wish is not None:
+            self._show(note="")
+            self._talks.switch(wish)
+        elif self._talks.decides(text, begun[1]) or self._talks.takes(text, False, begun[1]):
+            pass
         elif not self._takes_typed:
             self._return_typed(text)
             self._show(note="Not sent: this window still runs the older voice mod. Reload it, then switch voice on again.")
         else:
-            self._show(said=text, note="")
+            self._show(note="")
+            self._talks.said(text)
             self._send({"kind": "typed", "text": text, "session_id": self._session})
 
     def _return_typed(self, text):
@@ -228,24 +269,25 @@ class Conversation:
             self._show(unsent=f"{self._view.unsent} {text}".strip(), said="")
 
     def has_unsent(self):
-        return bool(self._view.unsent) or bool(self._purposes and self._purposes[-1] == "keep")
+        return bool(self._view.unsent) or bool(self._purposes and self._purposes[-1][0] == "keep")
 
     def send_unsent(self, to_box=False):
         purpose = "edit" if to_box else "send"
         for number in range(len(self._purposes) - 1, -1, -1):
-            if self._purposes[number] == "keep":  # its text is still to come
-                self._purposes[number] = purpose
+            if self._purposes[number][0] == "keep":  # its text is still to come
+                self._purposes[number] = purpose, self._begin()
                 return
         text = self._view.unsent
         self._show(unsent="")
         if text:
-            self._deliver(text, purpose)
+            self._deliver(text, purpose, self._begin())
 
     def _tell_unsent(self, text):
         self._send({"kind": "unsent", "text": text})
 
     def tick(self):
         """Old words must not go out by a tap that was meant to begin something new."""
+        self._talks.tick()
         if self._view.listening or self._purposes:
             self._unsent_since = self._clock() if self._view.unsent else 0.0
         elif self._view.unsent and self._clock() - self._unsent_since > self._options.unsent_seconds:
@@ -254,20 +296,24 @@ class Conversation:
 
     def leave(self, draft=""):
         """Voice ends. `draft` is what he typed and did not send."""
-        is_open = self._view.listening or any(purpose != "drop" for purpose in self._purposes)
+        is_open = self._view.listening or any(purpose != "drop" for purpose, _ in self._purposes)
         text = f"{self._view.unsent} {self._live if is_open else ''}".strip()
         self._purposes.clear()
         self._show(unsent="", listening=None, is_open=False)
         if text:
             self._tell_unsent(text)
+        for his in self._talks.end():
+            self._send({"kind": "unsent", "text": his.text, **({} if his.is_spoken else {"typed": True})})
         if draft.strip():
             self._send({"kind": "unsent", "text": draft.strip(), "typed": True})
 
     # ---- stop and problems ---------------------------------------------------------------------
     def stopped(self, scope):
-        """The reply stops at once. The Bridge is stopped for "everything", and for a plain stop when
-        a task has the PC reserved or nobody can say. Other agents go on after a plain stop."""
-        self._send({"kind": "stop", "scope": scope, "session_id": self._session})
+        """The reply of the one he is with stops at once, or everything. The Bridge is stopped for "everything", and
+        for a plain stop when a task has the PC reserved or nobody can say."""
+        away = self._talks.away if scope == "reply" else None
+        if not away:
+            self._send({"kind": "stop", "scope": scope, "session_id": self._session})
         self._show(note="Stopped everything." if scope == "everything" else "Stopped.")
 
         def stop_bridge():
@@ -275,11 +321,11 @@ class Conversation:
                 self._bridge.send("stop")
 
         def stop_agents():
-            is_done, why = self._stop_agents()
+            is_done, why = self._reach.stop_one(*away) if away else self._reach.stop_all()
             if not is_done:
-                self._show(note=f"Stopped, but not every agent answered. {why}".strip())
+                self._show(note=f"{'It did not stop.' if away else 'Stopped, but not every agent answered.'} {why}".strip())
         self._beside(stop_bridge)
-        if scope == "everything" and self._stop_agents:
+        if self._reach and (away or scope == "everything"):
             self._beside(stop_agents)
 
     def problem(self, text):
@@ -405,9 +451,10 @@ class Program:
         self._view = view = bar.View(self._options.idle_seconds, f"Ctrl + {talk_key.spoken_name(self._options.talk_key)}", self._options.reply_seconds,
                         f"Alt + {talk_key.spoken_name(self._options.talk_key)}")
         others = connectors.Connectors({workers.NAME: workers.Workers()}, self.on_main(lambda *said: self._conversation.heard_from(*said)),
+                                       self.on_main(lambda *ready: self._conversation.able(*ready)),
                                        self.on_main(lambda names: self._conversation.hides(names)), self.on_main(lambda name: self._conversation.lost(name)),
                                        lambda text: self.send({"kind": "problem", "text": text}))
-        self._conversation = Conversation(self.send, there, view, self._options, stop_agents=others.stop_all)
+        self._conversation = Conversation(self.send, there, view, self._options, reach=others)
         self._gesture = gesture.Gesture(self, self._options, self._conversation.has_unsent, self._conversation.send_unsent)
         engine = speech_engine.Engine(self._options.engine_folder, self._options.engine_model)
         self._listener = listen.Listener(engine, words.WordFile(self._options.words_file).read, self.on_main(self._conversation.live),

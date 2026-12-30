@@ -13,17 +13,21 @@ COMPLETE_STAYS, FADES = 5.0, 1.0   # seconds; that a reply is complete needs no 
 WANTS_AFTER = 3.0        # until a tool that has not begun is worth a word: most are allowed at once
 
 _NAME_MOST = 18
+WHO_MOST = 12             # of an agent's name, that stands beside a tool's
 
 _ENDS = {"answer": "The reply is complete, after {}", "aborted": "Stopped after {}. No more is coming",
-         "error": "Ended with an error after {}. No answer is coming", "refusal": "Claude declined to answer, after {}"}
-_DOING = {"thinks": "Claude thinks", "writes": "Claude writes"}
-_STATES = {"asked", "tool", "wants", "again", *_DOING}
+         "error": "Ended with an error after {}. No answer is coming", "refusal": "{who} declined to answer, after {}"}
+_DOING = {"thinks": "thinks", "writes": "writes", "wants": "works"}
+_STATES = {"asked", "tool", "again", *_DOING}
 
 
 def tool_name(name):
     """Short enough for one line. `mcp__server__tool` is called by its last part."""
-    name = name.rpartition("__")[2] or name
-    return name if len(name) <= _NAME_MOST else name[:_NAME_MOST - 1] + "…"
+    return short(name.rpartition("__")[2] or name)
+
+
+def short(name, most=_NAME_MOST):
+    return name if len(name) <= most else name[:most - 1] + "…"
 
 
 def lasting(seconds):
@@ -35,7 +39,11 @@ def lasting(seconds):
 class Progress:
     """One turn of the conversation. A turn lasts over all its tools and all it says between them."""
 
-    def __init__(self):
+    def __init__(self, who="Claude", is_home=True):
+        self.who, self._is_home = who, is_home
+        self._forget()
+
+    def _forget(self):
         self.state = None        # None before the first turn
         self.is_his = False      # what he sent from here is in this turn, so he waits for it
         self._is_new = False     # and nothing came from Claude since
@@ -50,7 +58,7 @@ class Progress:
         """One `work` message of the mod."""
         state = message.get("now")
         if state == "began":
-            self.__init__()
+            self._forget()
             self.state, self._began = "asked", now - float(message.get("seconds", 0))
             self._sign = self._since = now
         elif not self.is_running:
@@ -62,7 +70,7 @@ class Progress:
         elif state in _STATES:
             if state != self.state:
                 self._since = now
-            if state in _DOING or state == "tool":
+            if state in ("thinks", "writes", "tool"):
                 self._is_new = False
             self.state, self._sign = state, now
             self._name, self._count = tool_name(str(message.get("name", ""))), int(message.get("count", 0))
@@ -88,17 +96,17 @@ class Progress:
         if self.state is None or self.faded(now) >= 1:
             return ""
         if not self.is_running:
-            return _ENDS[self.state].format(lasting(self._ended - self._began))
+            return _ENDS[self.state].format(lasting(self._ended - self._began), who=self.who)
         if self.state == "again":
             text = f"No internet, or Claude is overloaded. Trying again ({self._count})"
         elif self.state == "tool":
-            text = f"Claude runs {self._name}" + (f" and {self._count - 1} more" if self._count > 1 else "")
+            text = f"{self.who} runs {self._name}" + (f" and {self._count - 1} more" if self._count > 1 else "")
         elif self.state == "wants" and not self.is_well(now):
-            text = f"{self._name} waits. Look at Claude's panel"
+            text = f"{self._name} waits. Look at Claude's panel" if self._is_home else f"{self._name} waits for a yes or no"
         else:
-            text = _DOING.get(self.state, "Claude works" if self.state == "wants" else "Waiting for Claude")
+            text = f"{self.who} {_DOING[self.state]}" if self.state in _DOING else f"Waiting for {self.who}"
             if self._is_new:
-                text = "Your message is in the conversation. " + text
+                text = ("Your message is in the conversation. " if self._is_home else "Your message is in. ") + text
             if not self.is_well(now):
                 text = f"{'Your message is in' if self._is_new else text}. No sign for {lasting(now - self._sign)}"
         return f"{text} · {lasting(now - self._began)}"

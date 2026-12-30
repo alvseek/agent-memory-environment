@@ -36,6 +36,8 @@ def faults(value, schema, where="message"):
         found.append(f"{where} is not {schema['const']!r}: {value!r}")
     if "enum" in schema and value not in schema["enum"]:
         found.append(f"{where} is none of {schema['enum']}: {value!r}")
+    if "minimum" in schema and value < schema["minimum"]:
+        found.append(f"{where} is less than {schema['minimum']}: {value!r}")
     if "pattern" in schema and not re.search(schema["pattern"], value):
         found.append(f"{where} does not fit {schema['pattern']}: {value!r}")
     if isinstance(value, dict):

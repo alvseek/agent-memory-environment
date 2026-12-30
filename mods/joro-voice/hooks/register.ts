@@ -1,6 +1,6 @@
 import type { EngineInterface, Register } from 'claude-code'
 import { fromRows, his, joined, MOST, onPage, page, withDelivered, type Exchange, type Part } from './reading'
-import { agentIn, AWAKENING, fitted, FROM_PERSON, leftRunning, line, linesOf, nameOf, NO_COMMAND, NOTE, refusal, spoken, whyBack, whyNot, wishOf, type FromSpeech, type ToSpeech, type Work } from './talk'
+import { agentIn, AWAKENING, fitted, FROM_PERSON, leftRunning, line, linesOf, nameOf, NO_COMMAND, NOTE, refusal, spoken, switchTo, whyBack, whyNot, wishOf, type FromSpeech, type ToSpeech, type Work } from './talk'
 
 // joro-voice connects one Claude Code conversation to the speech program, which
 // it starts as its own child process. Nothing listens for other programs.
@@ -369,7 +369,7 @@ export const register: Register = on => {
     await $.command.register({
       name: 'talk',
       description: 'Switch voice on or off for this conversation',
-      argumentHint: '[on|off|status]',
+      argumentHint: '[on|off|status|--switch <platform> <id or name>]',
       immediate: true,
     })
     return next(e)
@@ -383,8 +383,13 @@ export const register: Register = on => {
         return { text: await switchOff($) }
       case 'status':
         return { text: !voice ? 'Voice is off.' : voice.isReady ? 'Voice is on.' : 'Voice is on; the speech engine is still loading.' }
+      case 'switch':
+        if (!FROM_PERSON.has(e.origin.kind)) return { text: 'Only you can switch to another agent.' }
+        if (!voice) return { text: 'Voice is off. Type /talk on first.' }
+        await tell($, { kind: 'switch', to: switchTo(e.args) ?? '' })
+        return { text: 'The bar shows whom you talk to.' }
       default:
-        return { text: 'Use /talk, /talk on, /talk off or /talk status.' }
+        return { text: 'Use /talk, /talk on, /talk off, /talk status or /talk --switch <platform> <id or name>.' }
     }
   }).catch((_, __, next) => ({ text: `Voice could not be switched: ${errorText(next.error)}` }))
 

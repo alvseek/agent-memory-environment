@@ -56,9 +56,13 @@ $defs:
     type: object
     required: [id, platform, state]
     properties:
-      id: {type: string, description: Stays the same while the agent is open. For Einherjar the session ref}
+      id:
+        type: string
+        description: >
+          For Einherjar the session ref: he types its beginning. While he has joined the agent it stays the same for joro-voice, also
+          when the product gives the session a new one, as after /clear
       name: {type: string, description: "One line, for a person: Unreal. Empty or absent when it has none, then `task` names it"}
-      platform: {type: string, description: "claude, later opencode. The word he uses in /talk --switch"}
+      platform: {type: string, pattern: "^[a-z][a-z0-9-]*$", description: "claude, later opencode. The word he uses in /talk --switch"}
       task: {type: string, description: One line}
       state: {enum: [working, waiting, asking, closing]}
 
@@ -73,7 +77,7 @@ $defs:
         enum: [show, user]
         description: >
           show: somebody else answers it, and he sees it because it was brought to him. user: he answers it here; only for the
-          agent he is with (step 3).
+          agent he has joined (step 3).
 
   # ---- from joro-voice to the connector ----------------------------------------------------------------
   hello:
@@ -87,23 +91,28 @@ $defs:
     step: 2
     description: >
       everything: interrupt every agent of this connector at once; they stay open. It is his emergency brake, so it is handled
-      before and beside anything else, also while another message is being worked on. reply: end what one agent does now (step 3).
+      before and beside anything else, also while another message is being worked on. reply: end the turn of the agent he has joined
+      (step 3); it stays open and he stays with it. Words of his that wait for the end of that turn go in then.
     type: object
     required: [kind, id, scope]
     properties:
       kind: {const: stop}
       id: {type: string, description: Comes back in `stopped`}
       scope: {enum: [everything, reply]}
-      agent: {type: string, description: With reply}
+      agent: {type: string, description: "With reply, always"}
   join:
     step: 3
-    description: He talks to this agent from now on. joro-voice never joins two agents of a connector at once
+    description: >
+      He wants to talk to this agent. Answered by `joined` or `refused` within 5 seconds, or joro-voice sends `leave` and stays where he
+      is. joro-voice never joins a second agent of a connector before it has left the first.
     type: object
     required: [kind, agent]
     properties: {kind: {const: join}, agent: {type: string}}
   leave:
     step: 3
-    description: He is no longer with it
+    description: >
+      He is no longer with it. Has no answer. Words of his that are not in the conversation yet come back as `returned`. If the agent has
+      an open question, it goes to whoever began the turn, and `question` is sent again as for an agent that he has not joined.
     type: object
     required: [kind, agent, note]
     properties:
@@ -112,26 +121,35 @@ $defs:
       note:
         type: boolean
         description: >
-          true: the agent writes a note for the one who started it, and it is sent as `note` (step 4). false: it is not asked for
-          one, because he keeps the talk between them, or nothing was said.
+          true: the agent writes a note for the one who started it, and it is sent as `note`. Only when `can` names note (step 4).
+          false: it is not asked for one
   say:
     step: 3
+    description: >
+      His words for the agent he has joined. Exactly one of these comes back, with the same id. The agent is at rest: `arrived` or `returned`.
+      It works or waits for his answer, and `when` is ask: `busy`, and the words are forgotten there; joro-voice keeps them, asks him, and
+      sends them again under a new id. `when` is after: `waiting` at once, and later `arrived` or `returned`. `when` is interrupt: the turn
+      is ended, an open question is taken back with it, then `arrived` or `returned`. Several words can wait; they go in in their order, each
+      as a message of its own or together in one, but each id is answered.
     type: object
     required: [kind, agent, id, text, spoken, when]
     properties:
       kind: {const: say}
-      agent: {type: string, description: The one he has joined}
-      id: {type: string, description: "Comes back in arrived, returned, busy and waiting"}
-      text: {type: string}
+      agent: {type: string}
+      id: {type: string, description: Used once}
+      text: {type: string, description: May hold line breaks}
       spoken:
         type: boolean
         description: >
-          true: written down by a speech engine. The connector puts "[spoken] " before the text for the agent. A text that begins
-          with a slash is a command of the platform and goes in as it is, but only when it was typed.
-      when: {enum: [ask, after, interrupt], description: "What to do when the agent is at work: answer busy, wait for the end of its turn, or interrupt it"}
+          true: written down by a speech engine. The connector puts "[spoken] " before the text, so that the agent asks about an odd
+          sentence. false: he typed it, and it goes in as it is. Only then a text that begins with a slash is a command of the platform
+      when: {enum: [ask, after, interrupt]}
   answer:
     step: 3
-    description: His yes or no to an open question of the agent he has joined
+    description: >
+      His yes or no to the open question of the agent he has joined. Carried out only when `question` is the id of the question sent last for this
+      agent; then `question` comes with null or with the next one. Otherwise `refused` with the code over, and nothing is answered. An
+      answer allows this one thing, and nothing that the platform offers to remember for later.
     type: object
     required: [kind, agent, question, allow]
     properties:
@@ -142,7 +160,9 @@ $defs:
       reason: {type: string, description: With a no}
   page:
     step: 3
-    description: He wants to read the conversation of this agent. Sent for the agent he is with
+    description: >
+      He wants to read the conversation of the agent he has joined. The connector writes it anew and answers `page_ready`, or `refused`, within 10
+      seconds. It opens nothing itself.
     type: object
     required: [kind, agent]
     properties: {kind: {const: page}, agent: {type: string}}
@@ -197,38 +217,49 @@ $defs:
     properties:
       kind: {const: stopped}
       id: {type: string}
-      ok: {type: boolean, description: "Every agent that worked was interrupted. Also true when none worked"}
+      ok: {type: boolean, description: "Every agent that worked, or with reply this one, was interrupted. Also true when none worked"}
       why: {type: string, description: "One line for him when it is false: what goes on, and where to look"}
   joined:
     step: 3
+    description: >
+      From now on he is with it. Right after it come, in this order, what is true at that moment: a `reply` with earlier true, when it has said
+      anything; `work` with began and what it does now, when it is in a turn; `question` with for user, when it asks something.
     type: object
     required: [kind, agent]
     properties: {kind: {const: joined}, agent: {type: string}}
   refused:
     step: 3
-    description: A message about an agent that was not carried out. For `say` it is `returned` instead
+    description: A message about an agent that was not carried out. For `say` it is `returned`, for `stop` it is `stopped` with ok false
     type: object
     required: [kind, to, agent, code, why]
     properties:
       kind: {const: refused}
-      to: {enum: [join, answer, page, stop]}
+      to: {enum: [join, answer, page]}
       agent: {type: string}
+      question: {type: string, description: With answer}
       code:
         enum: [closed, older, over, failed]
-        description: "closed: not open. older: started by a version that cannot do it. over: this question is not open any more"
+        description: "closed: not open any more. older: started by a version that cannot do it. over: that question is not open any more"
       why: {type: string, description: One line for him}
   left:
     step: 3
-    description: The agent he had joined has closed or cannot be reached. He is back at home
+    description: >
+      The agent he had joined has closed or cannot be reached. joro-voice takes him home and sends no `leave`. Words of his that were not in
+      come back as `returned` before it.
     type: object
     required: [kind, agent, why]
-    properties: {kind: {const: left}, agent: {type: string}, why: {type: string}}
+    properties: {kind: {const: left}, agent: {type: string}, why: {type: string, description: One line for him}}
   busy:
     step: 3
-    description: The answer to a `say` with ask while the agent works. The words were not delivered; joro-voice keeps them and asks him
+    description: The answer to a `say` with ask while the agent is not at rest. Nothing was delivered
     type: object
-    required: [kind, agent, id, task]
-    properties: {kind: {const: busy}, agent: {type: string}, id: {type: string}, task: {type: string}}
+    required: [kind, agent, id, state, task]
+    properties:
+      kind: {const: busy}
+      agent: {type: string}
+      id: {type: string}
+      state: {enum: [working, asking], description: "asking: it waits for his answer to a question, so the end of its turn is up to him"}
+      task: {type: string, description: "One line: what it works on. Empty when that is not known"}
   waiting:
     step: 3
     description: These words wait for the end of the running turn
@@ -237,7 +268,9 @@ $defs:
     properties: {kind: {const: waiting}, agent: {type: string}, id: {type: string}}
   arrived:
     step: 3
-    description: These words are in the conversation. Never sent on a guess
+    description: >
+      These words are in the conversation: the agent's program has taken them into a turn. Never sent on a guess. `work` with his follows, as soon
+      as that turn runs.
     type: object
     required: [kind, agent, id]
     properties: {kind: {const: arrived}, agent: {type: string}, id: {type: string}}
@@ -250,24 +283,31 @@ $defs:
   work:
     step: 3
     description: >
-      How the turn of the joined agent goes on. A turn begins with began and ends with answer, aborted, error or refusal; the others
-      come between. The same again is a sign of life, at most once a second. When he joins in the middle of a turn, began comes with
-      the seconds it has lasted.
+      How the turn of the joined agent goes on, whoever began it. Every turn is told from began to exactly one of answer, aborted, error and
+      refusal. Between them, his: words of his are in this turn, sent once for each turn. asked: a request went out and nothing came back yet.
+      thinks, writes: pieces of the answer arrive. wants: a tool was called and has not begun. tool: tools run. again: a request failed
+      and is tried once more. Sent when it changes, and again as a sign of life while pieces arrive, at most once a second. When nothing
+      arrives, nothing is sent: joro-voice counts the silence and tells him, so a sign without a reason would deceive him. What the
+      product cannot know, it leaves out: began, his, and an end are enough.
     type: object
     required: [kind, agent, now]
     properties:
       kind: {const: work}
       agent: {type: string}
       now: {enum: [began, his, asked, thinks, writes, wants, tool, again, answer, aborted, error, refusal]}
-      seconds: {type: number, description: With began}
-      name: {type: string, description: "With wants and tool: the tool"}
-      count: {type: integer, description: "With wants and tool: how many. With again: how many requests failed"}
+      seconds: {type: number, minimum: 0, description: "With began: how long the turn lasts already"}
+      name: {type: string, description: "With wants and tool: the tool. When several run, one of them"}
+      count: {type: integer, minimum: 1, description: "With wants and tool: how many. With again: how many requests failed"}
   reply:
     step: 3
-    description: What the joined agent said, whole, also between two tools
+    description: What the joined agent said, whole and as Markdown, also between two tools, and whoever began the turn. In the order it was said
     type: object
     required: [kind, agent, text]
-    properties: {kind: {const: reply}, agent: {type: string}, text: {type: string}}
+    properties:
+      kind: {const: reply}
+      agent: {type: string}
+      text: {type: string}
+      earlier: {type: boolean, description: "true: the last thing it said before he joined"}
   note:
     step: 4
     description: The note that `leave` asked for, within two minutes. null when the agent wrote none
@@ -276,12 +316,13 @@ $defs:
     properties: {kind: {const: note}, agent: {type: string}, text: {type: [string, "null"]}}
   page_ready:
     step: 3
-    description: >
-      The conversation of this agent, and of no other, as a file: .md opens in his editor, anything else with the program that Windows
-      uses for it
+    description: The conversation of this agent, and of no other, as a file. joro-voice opens .md in his editor and .html with the program that Windows uses for it
     type: object
     required: [kind, agent, path]
-    properties: {kind: {const: page_ready}, agent: {type: string}, path: {type: string, description: Full path}}
+    properties:
+      kind: {const: page_ready}
+      agent: {type: string}
+      path: {type: string, pattern: "\\.(md|html)$", description: "Full path. Any other ending is not opened, because opening a file can start it"}
 
 rules:
   step 2:
@@ -293,10 +334,33 @@ rules:
     - When he interrupts somebody else's turn, whoever waits for it is told that the user interrupted it.
     - When he leaves with a question open, it goes to whoever began the turn.
     - He has joined an agent as long as this process lives and has not been told `leave`. Its end is a `leave` without a note. No timer decides it.
+    - Messages of one agent are sent in the order in which things happened. `work` with an end comes after the last `reply` of that turn.
+    - "`here` goes on for all agents while he has joined one. An agent that is gone from it without `left` counts as left."
     - A joined agent is not closed for having had nothing to do.
     - The first words he says after `join` tell the agent that the user himself speaks now, and the next message of somebody else that he does not any more.
   step 4:
     - "The note says what was decided, what changed and what is open, and always which instruction of the one who started the agent he changed."
+
+conversation:
+  # One talk from beginning to end. "<" is joro-voice, ">" the connector.
+  - '< {"kind": "join", "agent": "aa75"}'
+  - '> {"kind": "joined", "agent": "aa75"}'
+  - '> {"kind": "reply", "agent": "aa75", "text": "The arena is half built.", "earlier": true}'
+  - '> {"kind": "work", "agent": "aa75", "now": "began", "seconds": 42.5}'
+  - '> {"kind": "work", "agent": "aa75", "now": "tool", "name": "Bash", "count": 1}'
+  - '< {"kind": "say", "agent": "aa75", "id": "1", "text": "Use the other map.", "spoken": true, "when": "ask"}'
+  - '> {"kind": "busy", "agent": "aa75", "id": "1", "state": "working", "task": "build the arena"}'
+  - '< {"kind": "say", "agent": "aa75", "id": "2", "text": "Use the other map.", "spoken": true, "when": "interrupt"}'
+  - '> {"kind": "work", "agent": "aa75", "now": "aborted"}'
+  - '> {"kind": "arrived", "agent": "aa75", "id": "2"}'
+  - '> {"kind": "work", "agent": "aa75", "now": "began", "seconds": 0}'
+  - '> {"kind": "work", "agent": "aa75", "now": "his"}'
+  - '> {"kind": "question", "agent": "aa75", "question": {"id": "q1", "text": "Bash: rm build.log", "for": "user"}}'
+  - '< {"kind": "answer", "agent": "aa75", "question": "q1", "allow": true}'
+  - '> {"kind": "question", "agent": "aa75", "question": null}'
+  - '> {"kind": "reply", "agent": "aa75", "text": "**Done**. I use the other map."}'
+  - '> {"kind": "work", "agent": "aa75", "now": "answer"}'
+  - '< {"kind": "leave", "agent": "aa75", "note": false}'
 
 # ---- each line is valid as it stands; both sides test against them ----------------------------------------
 examples:
@@ -310,7 +374,8 @@ examples:
     - '{"kind": "answer", "agent": "aa750f2d", "question": "3f9c21", "allow": false, "reason": "Not today."}'
     - '{"kind": "page", "agent": "aa750f2d"}'
     - '{"kind": "stop", "id": "9", "scope": "reply", "agent": "aa750f2d"}'
-    - '{"kind": "leave", "agent": "aa750f2d", "note": true}'
+    - '{"kind": "say", "agent": "aa750f2d", "id": "10", "text": "/compact", "spoken": false, "when": "after"}'
+    - '{"kind": "leave", "agent": "aa750f2d", "note": false}'
   from_connector:
     - '{"kind": "ready", "protocol": 1, "can": ["stop", "questions"], "replaces": ["workers"]}'
     - '{"kind": "here", "agents": []}'
@@ -321,11 +386,17 @@ examples:
     - '{"kind": "stopped", "id": "7", "ok": false, "why": "One worker did not answer. Look at the tray icon."}'
     - '{"kind": "joined", "agent": "aa750f2d"}'
     - '{"kind": "refused", "to": "join", "agent": "aa750f2d", "code": "older", "why": "Unreal was started by an older version. Close it and start it again."}'
-    - '{"kind": "busy", "agent": "aa750f2d", "id": "8", "task": "build the arena"}'
+    - '{"kind": "refused", "to": "answer", "agent": "aa750f2d", "question": "3f9c21", "code": "over", "why": "That question is no longer open."}'
+    - '{"kind": "question", "agent": "aa750f2d", "question": {"id": "3f9c22", "text": "Bash: rm build.log", "for": "user"}}'
+    - '{"kind": "busy", "agent": "aa750f2d", "id": "8", "state": "working", "task": "build the arena"}'
     - '{"kind": "waiting", "agent": "aa750f2d", "id": "8"}'
     - '{"kind": "arrived", "agent": "aa750f2d", "id": "8"}'
     - '{"kind": "returned", "agent": "aa750f2d", "id": "8", "why": "The agent was interrupted before it got these words."}'
+    - '{"kind": "work", "agent": "aa750f2d", "now": "began", "seconds": 42.5}'
+    - '{"kind": "work", "agent": "aa750f2d", "now": "his"}'
     - '{"kind": "work", "agent": "aa750f2d", "now": "tool", "name": "Bash", "count": 1}'
+    - '{"kind": "work", "agent": "aa750f2d", "now": "answer"}'
+    - '{"kind": "reply", "agent": "aa750f2d", "text": "The arena is half built.", "earlier": true}'
     - '{"kind": "reply", "agent": "aa750f2d", "text": "**Done**. I use the other map."}'
     - '{"kind": "page_ready", "agent": "aa750f2d", "path": "C:\\Users\\someone\\page.html"}'
     - '{"kind": "left", "agent": "aa750f2d", "why": "Unreal has closed."}'

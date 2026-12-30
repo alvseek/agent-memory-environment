@@ -95,6 +95,16 @@ describe('switching', () => {
     await settle()
     expect(seen.sent.filter(each => each.kind === 'hello').map(each => each.name)).toEqual([undefined, 'Admiral'])
   })
+  test('/talk --switch goes to the speech program, only from the person and only while voice is on', async ($, on) => {
+    const { seen, talk, settle } = world($, on)
+    expect((await talk('--switch claude aa75')).text).toContain('/talk on')
+    await talk('on')
+    await settle()
+    expect((await talk('--switch claude aa75', 'plugin')).text).toContain('Only you')
+    expect((await talk('--switch claude aa75')).text).toContain('The bar shows')
+    await settle()
+    expect(seen.sent.filter(each => each.kind !== 'hello')).toEqual([{ kind: 'switch', to: 'claude aa75' }])
+  })
   test('not in a session without a person', async ($, on) => {
     const { seen, talk } = world($, on, { attended: '0' })
     expect((await talk('on')).text).toContain('nobody')

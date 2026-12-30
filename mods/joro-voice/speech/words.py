@@ -78,6 +78,44 @@ def command(text):
     return "everything" if _is(_EVERYTHING, text) else "reply" if _is(_STOP, text) else "cancel" if _is(_CANCEL, text) else None
 
 
+# ---- short answers to what the bar asks. Each counts only when it is all he said ---------------------------------
+_SOFT = r"(?:\W+(?:please|thanks|thank you|then|now|it|that|this|with it|with that))*"
+_AGREES = (r"(?:yes|yeah|yep|yup|sure|ok|okay|alright|all right|fine|of course|absolutely|certainly|definitely|go ahead|go for it|go on|go|proceed|continue|"
+           r"allow|allowed|approve|approved|confirm|confirmed|accept|accepted|agreed|permitted|granted|do it|do that|do so|you may|you can|please do|please)")
+_REFUSES = (r"(?:no way|not now|not yet|no|nope|nah|never|deny|denied|refuse|refused|reject|rejected|decline|declined|forbidden|disallow|"
+            r"(?:please )?(?:do not|don['\u2019]?t)(?: (?:do|allow|approve|proceed|go|continue|accept|run))?)")
+_AGREE = re.compile(rf"(?:{_AGREES}{_SOFT}\W+)*{_AGREES}{_SOFT}", re.I)
+_REFUSE = re.compile(rf"(?:{_REFUSES}{_SOFT}\W+)*{_REFUSES}{_SOFT}", re.I)
+_NUMBER = re.compile(r"(?:(?:the|number|no)\W+)*(\w+)(?:\W+(?:one|please))?", re.I)
+_NUMBERS = {word: number for number, words in enumerate(("one won first 1st", "two too to second 2nd", "three third 3rd", "four for fourth 4th", "five fifth 5th",
+                                                         "six sixth 6th", "seven seventh 7th", "eight ate eighth 8th", "nine ninth 9th"), 1) for word in words.split()}
+_WAIT = re.compile(rf"{_POLITE}(?:wait|later|afterwards|when (?:it|he|she)(?: is|['\u2019]s) (?:done|finished|ready)){_AFTER}", re.I)
+_INTERRUPT = re.compile(rf"{_POLITE}interrupt{_AFTER}", re.I)
+
+
+def talk_command(text):
+    """What stands after /talk --switch, or "" for another /talk, which has nothing to do here. None: it is no such command."""
+    found = re.fullmatch(r"/talk\b(?:\s+--switch\b)?\s*(.*)", text.strip(), re.I | re.S)
+    return None if not found else found.group(1) if "--switch" in text else ""
+
+
+def verdict(text):
+    """True for any word that agrees, False for any that refuses, None for everything else, also for both together."""
+    return True if _is(_AGREE, text) else False if _is(_REFUSE, text) else None
+
+
+def number(text):
+    """The number of a list's line, or None."""
+    found = _NUMBER.fullmatch(text.strip(" \t\n.,!?\u2026\"'"))
+    word = found.group(1).lower() if found else ""
+    return _NUMBERS.get(word) or (int(word) if word.isdecimal() and 0 < int(word) < 100 else None)
+
+
+def choice(text):
+    """What to do with words for an agent at work: "after" its turn, or "interrupt" it. Or None."""
+    return "after" if _is(_WAIT, text) else "interrupt" if _is(_INTERRUPT, text) else None
+
+
 # ---- a second look at one short word ---------------------------------------------------------
 # Whisper guesses at a lone short word: a "stop" whose beginning is lost becomes "then" or "job".
 # Its server knows no list of allowed words, but it leans towards the words of its hint.

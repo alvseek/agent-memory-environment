@@ -1,0 +1,401 @@
+"""Whom he is with, and what goes back and forth there. Without programs or windows: the connector's messages are written here."""
+
+import json
+from pathlib import Path
+import sys
+import unittest
+
+HERE = Path(__file__).resolve().parent / "joro_voice"
+sys.path[:0] = [str(HERE.parents[1] / "mods/joro-voice/speech"), str(HERE)]
+import bar  # noqa: E402
+import contract  # noqa: E402
+import settings  # noqa: E402
+import voice  # noqa: E402
+import words  # noqa: E402
+
+UNREAL = {"id": "aa750f2d", "name": "Unreal", "platform": "claude", "task": "build the arena", "state": "working"}
+INVINTIRY = {"id": "aa91c0de", "name": "Invintiry", "platform": "claude", "task": "login fix", "state": "waiting"}
+NAMELESS = {"id": "bb12", "platform": "claude", "task": "read the logs", "state": "waiting"}
+
+
+class Reach:
+    """What a connector was told. Everything that joro-voice says has to be as agreed."""
+
+    def __init__(self):
+        self.told, self.stops, self.answer = [], [], (True, "")
+
+    def tell(self, connector, message):
+        contract.check(message)
+        self.told.append(message)
+
+    def stop_one(self, *agent):
+        self.stops.append(agent)
+        return self.answer
+
+    def stop_all(self):
+        self.stops.append("all")
+        return True, ""
+
+
+class Bridge:
+    def __init__(self):
+        self.posts, self.state = [], {"state": "running"}
+
+    def control(self):
+        return self.state
+
+    def send(self, name):
+        self.posts.append(name)
+
+
+class TalksTests(unittest.TestCase):
+    def setUp(self):
+        self.home, self.now, self.reach, self.bridge, self.opened = [], 0.0, Reach(), Bridge(), []
+        self.view = bar.View(read_key="Ctrl + Caps Lock", write_key="Alt + Caps Lock")
+        self.program = voice.Conversation(self.home.append, self.bridge, self.view, settings.Settings(), clock=lambda: self.now, reach=self.reach)
+        self.box = []
+        self.program.put_back, self.program.open_file = self.box.append, self.opened.append
+        self.program.told({"kind": "hello", "session_id": "s1", "typed": True, "name": "Admiral"})
+        self.program.able("some", {"talk", "stop", "questions", "page"})
+        self.here(UNREAL, INVINTIRY, NAMELESS)
+
+    def here(self, *agents, connector="some"):
+        self.hear("here", connector=connector, agents=list(agents))
+
+    def hear(self, kind, connector="some", **more):
+        message = {"kind": kind, **more} if kind == "here" else {"kind": kind, "agent": UNREAL["id"], **more}
+        contract.check(message)
+        self.program.heard_from(connector, message)
+
+    def join(self):
+        self.program.typed("/talk --switch claude unreal")
+        self.hear("joined")
+        self.reach.told.clear()
+
+    def speak(self, text, meanwhile=lambda: None):
+        self.program.pressed()
+        meanwhile()
+        self.program.ended("send")
+        self.program.finished(words.interpret(text))
+        self.program.wait()
+
+    def ask(self, number="q1", text="Bash: git push"):
+        self.hear("question", question={"id": number, "text": text, "for": "user"})
+
+    def said(self):
+        return [(message["text"], message["spoken"], message["when"]) for message in self.reach.told if message["kind"] == "say"]
+
+    def last(self):
+        return self.reach.told[-1]["id"]
+
+    def to_home(self):
+        return [message["text"] for message in self.home if message["kind"] in ("heard", "typed")]
+
+    # ---- the agreement -----------------------------------------------------------------------
+    def test_the_conversation_in_the_contract(self):
+        """Its lines, one after the other: what we have to say comes from what he does, and nothing else is said."""
+        self.here({**UNREAL, "id": "aa75"})
+        does = iter((lambda: self.program.typed("/talk --switch claude aa75"), lambda: self.speak("Use the other map."), lambda: self.speak("Interrupt."),
+                     lambda: self.speak("Yes, do it."), lambda: self.program.typed("/talk --switch admiral")))
+        for line in contract.CONTRACT["conversation"]:
+            side, message = line[0], json.loads(line[2:])
+            if side == ">":
+                self.program.heard_from("some", message)
+                continue
+            next(does)()
+            self.assertEqual(self.reach.told, [message])
+            self.reach.told.clear()
+        self.assertEqual((self.reach.told, self.to_home(), self.view.agent), ([], [], "Admiral"))
+
+    # ---- switching ---------------------------------------------------------------------------
+    def test_he_switches_by_id_or_name_and_comes_back(self):
+        for to in ("claude aa75", "claude unreal", " CLAUDE   Un-Real "):
+            with self.subTest(to):
+                self.program.told({"kind": "switch", "to": to})
+                self.assertEqual(self.reach.told, [{"kind": "join", "agent": UNREAL["id"]}])
+                self.assertEqual((self.view.agent, self.view.is_away), ("Admiral", False))   # not before it says so
+                self.hear("joined")
+                self.assertEqual((self.view.agent, self.view.is_away), ("Unreal", True))
+                self.program.typed("/talk --switch " + ("admiral" if to != "claude aa75" else "home"))
+                self.assertEqual(self.reach.told[1:], [{"kind": "leave", "agent": UNREAL["id"], "note": False}])
+                self.assertEqual((self.view.agent, self.view.is_away), ("Admiral", False))
+                self.reach.told.clear()
+
+    def test_several_that_match_are_a_list_and_a_number_chooses(self):
+        for choose in (lambda: self.speak("Number two."), lambda: self.program.typed("2")):
+            self.program.typed("/talk --switch claude aa")
+            self.assertEqual(self.view.choices, ("1   aa75   Unreal, build the arena", "2   aa91   Invintiry, login fix"))
+            self.assertFalse(self.view.is_small(10 ** 9))
+            choose()
+            self.assertEqual((self.reach.told, self.view.choices), ([{"kind": "join", "agent": INVINTIRY["id"]}], ()))
+            self.now += 10
+            self.program.tick()                    # it did not answer
+            self.assertIn("did not answer", self.view.note)
+            self.assertEqual((self.reach.told[-1]["kind"], self.view.agent), ("leave", "Admiral"))
+            self.reach.told.clear()
+
+    def test_a_list_does_not_swallow_a_sentence(self):
+        self.program.typed("/talk --switch claude")
+        self.assertEqual(len(self.view.choices), 3)
+        self.assertIn("read the logs", self.view.choices[2])
+        self.speak("Two maps are missing.")
+        self.assertEqual((self.to_home(), self.view.choices), (["Two maps are missing."], ()))
+        self.speak("2")                            # there is no list any more
+        self.assertEqual(self.to_home()[1:], ["2"])
+        self.program.typed("/talk --switch claude aa")
+        self.program.typed("cancel")
+        self.assertEqual((self.view.choices, self.reach.told), ((), []))
+
+    def test_who_cannot_be_reached_is_told(self):
+        self.program.heard_from("inside", {"kind": "here", "agents": [{**NAMELESS, "id": "cc", "name": "Old"}]})
+        for to, said in (("claude zz", "called zz"), ("opencode x", "No open agent of opencode"), ("claude old", "cannot be reached"), ("", "/talk --switch claude"),
+                         ("unreal", "/talk --switch claude"), ("home", "at home already")):
+            with self.subTest(to):
+                self.program.told({"kind": "switch", "to": to})
+                self.assertIn(said, self.view.note)
+        self.assertEqual(self.reach.told, [])
+        self.program.typed("/talk --switch claude aa75")
+        self.hear("refused", to="join", code="older", why="Close it and start it again.")
+        self.assertEqual((self.view.note, self.view.agent), ("Close it and start it again.", "Admiral"))
+        self.hear("joined")                        # too late: he was told that it did not work
+        self.assertEqual(self.view.agent, "Admiral")
+
+    def test_from_one_agent_to_another_he_leaves_the_first(self):
+        self.join()
+        self.program.typed("/talk --switch claude aa91")
+        self.assertEqual([(message["kind"], message["agent"]) for message in self.reach.told], [("leave", UNREAL["id"]), ("join", INVINTIRY["id"])])
+
+    def test_an_agent_that_closes_brings_him_home(self):
+        for close in (lambda: self.hear("left", why="Unreal has closed."), lambda: self.here(INVINTIRY), lambda: self.program.lost("some")):
+            self.here(UNREAL, INVINTIRY)
+            self.program.able("some", {"talk"})
+            self.join()
+            close()
+            self.assertEqual((self.view.agent, self.view.note, self.view.is_away), ("Admiral", "Unreal has closed.", False))
+            self.assertNotIn("leave", [message["kind"] for message in self.reach.told])
+
+    # ---- his words ---------------------------------------------------------------------------
+    def test_words_stop_and_reading_go_to_the_agent_he_is_with(self):
+        self.join()
+        self.speak("Use the other map.")
+        self.program.typed("/compact")
+        self.assertEqual((self.said(), self.to_home()), ([("Use the other map.", True, "ask"), ("/compact", False, "ask")], []))
+        self.program.read()
+        self.assertEqual(self.reach.told[-1], {"kind": "page", "agent": UNREAL["id"]})
+        self.hear("page_ready", path="C:\\x\\page.html")
+        self.assertEqual(self.opened, ["C:\\x\\page.html"])
+        self.program.heard_from("some", {"kind": "page_ready", "agent": UNREAL["id"], "path": "C:\\x\\evil.exe"})
+        self.assertEqual((self.opened, "no page" in self.view.note), (["C:\\x\\page.html"], True))
+        self.program.stopped("reply")
+        self.program.wait()
+        self.assertEqual((self.reach.stops, [message["kind"] for message in self.home]), ([("some", UNREAL["id"])], []))
+        self.reach.answer = False, "It hangs."
+        self.program.stopped("reply")
+        self.program.wait()
+        self.assertEqual(self.view.note, "It did not stop. It hangs.")
+        self.program.stopped("everything")
+        self.program.wait()
+        self.assertEqual((self.reach.stops[-1], self.home[-1]["scope"]), ("all", "everything"))
+
+    def test_words_never_go_to_somebody_he_was_not_with_when_he_began(self):
+        self.join()
+        self.speak("For Unreal.", meanwhile=lambda: self.hear("left", why="Unreal has closed."))
+        self.assertEqual((self.said(), self.to_home(), self.view.unsent), ([], [], "For Unreal."))
+        self.program.told({"kind": "switch", "to": "claude aa75"})
+        self.program.typed("Too early.")
+        self.assertEqual((self.said(), self.to_home(), self.box), ([], [], ["Too early."]))
+
+    def test_words_for_claudes_text_box_go_into_the_one_at_the_bar(self):
+        self.join()
+        self.program.pressed()
+        self.program.ended("edit")
+        self.program.finished(words.interpret("Hello."))
+        self.assertEqual((self.box, self.home, self.said()), (["Hello."], [], []))
+
+    # ---- an agent at work --------------------------------------------------------------------
+    def busy(self, state="working", task="build the arena"):
+        self.hear("busy", id=self.last(), state=state, task=task)
+
+    def test_he_chooses_what_happens_to_words_for_a_busy_agent(self):
+        for word, when in (("Wait.", "after"), ("interrupt", "interrupt")):
+            with self.subTest(word):
+                self.join()
+                self.speak("Use the other map.")
+                self.busy()
+                self.assertEqual(self.view.status_line(0), "Unreal works on build the arena. Say wait or interrupt")
+                self.assertFalse(self.view.is_small(10 ** 9))
+                self.speak(word)
+                self.assertEqual(self.said()[1:], [("Use the other map.", True, when)])
+                self.assertEqual(self.view.held, "")
+                if when == "after":
+                    self.hear("waiting", id=self.last())
+                    self.assertEqual(self.view.status_line(0), "Not yet with Unreal. Waits until it has finished")
+                self.hear("arrived", id=self.last())
+                self.assertEqual(self.view.waiting, 0)
+                self.program.typed("/talk --switch home")
+
+    def test_more_words_join_those_that_are_held_and_cancel_drops_them(self):
+        self.join()
+        self.program.typed("One.")
+        self.busy()
+        self.program.typed("Two.")
+        self.assertEqual(self.said()[1:], [("One.\nTwo.", False, "ask")])
+        self.busy()
+        self.speak("Cancel.")
+        self.assertEqual((self.view.held, len(self.said()), self.box), ("", 2, []))
+
+    def test_when_its_turn_ends_there_is_nothing_left_to_choose(self):
+        self.join()
+        self.hear("work", now="began", seconds=3)
+        self.speak("Use the other map.")
+        self.busy()
+        self.hear("work", now="answer")
+        self.assertEqual((self.said()[1:], self.view.held), ([("Use the other map.", True, "ask")], ""))
+
+    def test_held_and_waiting_words_come_back_when_he_leaves_or_it_closes(self):
+        self.join()
+        self.speak("Held.")
+        self.busy()
+        self.program.typed("/talk --switch home")
+        self.assertEqual((self.view.unsent, self.to_home()), ("Held.", []))
+        self.program.typed("cancel")
+        self.join()
+        self.program.typed("Waits.")
+        self.hear("waiting", id=self.last())
+        number = self.last()
+        self.program.typed("/talk --switch home")
+        self.assertEqual(self.box, [])
+        self.hear("returned", id=number, why="You left before it got these words.")
+        self.assertEqual((self.box, self.view.note), (["Waits."], "You left before it got these words."))
+        self.join()
+        self.program.typed("Unknown.")
+        self.program.lost("some")
+        self.assertEqual(self.box[1:], ["Unknown."])
+        self.assertIn("did not say whether", self.view.note)
+
+    def test_when_voice_ends_words_that_did_not_arrive_are_told(self):
+        self.join()
+        self.speak("Held.")
+        self.busy()
+        self.hear("work", now="began")
+        self.program.leave()
+        self.assertEqual([message for message in self.home if message["kind"] == "unsent"], [{"kind": "unsent", "text": "Held."}])
+
+    def test_silence_about_his_words_is_shown(self):
+        self.join()
+        self.speak("Hello?")
+        self.now = 2.5
+        self.program.tick()
+        self.assertIn("Not yet with Unreal", self.view.status_line(self.now))
+
+    # ---- its questions -----------------------------------------------------------------------
+    def test_any_word_of_yes_or_no_answers_when_it_is_all_he_said(self):
+        self.join()
+        for number, (text, allow) in enumerate((("Yes.", True), ("go", True), ("Okay, proceed!", True), ("allow it", True), ("No.", False), ("Don't.", False), ("deny", False))):
+            for give in (self.speak, self.program.typed):
+                with self.subTest(text, way=give.__name__):
+                    self.ask(f"q{number}")
+                    self.assertEqual(self.view.question, "Unreal asks: Bash: git push · yes or no?")
+                    self.reach.told.clear()
+                    give(text)
+                    self.assertEqual(self.reach.told, [{"kind": "answer", "agent": UNREAL["id"], "question": f"q{number}", "allow": allow}])
+        self.hear("question", question=None)
+        self.assertEqual(self.view.question, "")
+
+    def test_a_longer_sentence_is_talk_and_approves_nothing(self):
+        self.join()
+        self.ask()
+        self.speak("Yes, but use another branch.")
+        self.assertEqual([message["kind"] for message in self.reach.told], ["say"])
+        self.busy(state="asking", task="")
+        self.assertEqual(self.view.status_line(0), "Unreal asks you first. Yes, no, or interrupt")
+        self.speak("No.")
+        self.assertEqual(self.reach.told[-1]["allow"], False)
+        self.assertNotEqual(self.view.held, "")        # his sentence still waits for the end of its turn
+
+    def test_an_answer_belongs_to_the_question_that_stood_there_when_he_began(self):
+        self.join()
+        self.speak("Yes.", meanwhile=self.ask)
+        self.assertEqual((self.reach.told, self.view.note), ([], "This question came while you answered. Say it again."))
+        self.speak("Yes.", meanwhile=lambda: self.ask("q2", "Bash: rm x"))
+        self.assertEqual((self.reach.told, self.view.note), ([], "That question is no longer open, so nothing was done."))
+        self.program.writes(True)
+        self.hear("question", question=None)
+        self.program.typed("yes")
+        self.assertEqual((self.reach.told, "no longer open" in self.view.note), ([], True))
+        self.program.writes(False)
+        self.speak("Yes.")                             # nothing asks, so it is talk
+        self.assertEqual(self.said(), [("Yes.", True, "ask")])
+
+    def test_a_yes_for_one_agent_never_answers_another(self):
+        """Also when both questions have the same id, because each connector gives its own."""
+        def switched():
+            self.hear("left", why="Unreal has closed.")
+            self.program.typed("/talk --switch claude aa91")
+            self.program.heard_from("some", {"kind": "joined", "agent": INVINTIRY["id"]})
+            self.program.heard_from("some", {"kind": "question", "agent": INVINTIRY["id"], "question": {"id": "q1", "text": "Bash: rm x", "for": "user"}})
+        self.join()
+        self.ask()
+        self.speak("Yes.", meanwhile=switched)
+        self.assertEqual(([message["kind"] for message in self.reach.told], self.view.unsent), (["join"], "Yes."))
+
+    def test_a_question_that_somebody_else_answers_is_not_his(self):
+        self.join()
+        self.hear("question", question={"id": "q1", "text": "Bash: git push", "for": "show"})
+        self.speak("Yes.")
+        self.assertEqual([message["kind"] for message in self.reach.told], ["say"])
+
+    def test_a_list_that_came_while_he_spoke_is_not_chosen_from(self):
+        self.speak("2", meanwhile=lambda: self.program.typed("/talk --switch claude aa"))
+        self.assertEqual((self.to_home(), self.reach.told, len(self.view.choices)), (["2"], [], 2))
+
+    def test_words_that_wait_for_a_tap_are_no_part_of_a_yes(self):
+        self.join()
+        self.ask()
+        self.program.pressed()
+        self.program.ended("keep")
+        self.program.finished(words.interpret("Something else."))
+        self.speak("Yes.")
+        self.assertEqual(([message["kind"] for message in self.reach.told], self.view.unsent), (["answer"], "Something else."))
+
+    def test_the_bridges_question_comes_first(self):
+        self.join()
+        self.ask()
+        self.program.saw({"state": "checking_with_user"})
+        self.speak("Yes.")
+        self.assertEqual((self.bridge.posts, self.reach.told), (["takeover"], []))
+
+    def test_at_home_a_yes_is_talk_and_a_question_is_only_shown(self):
+        self.hear("question", question={"id": "q", "text": "Bash: git push", "for": "show"})
+        self.assertEqual(self.view.question, "Unreal asks: Bash: git push")
+        self.speak("Yes.")
+        self.assertEqual((self.to_home(), self.reach.told), (["Yes."], []))
+
+    # ---- what the bar shows ------------------------------------------------------------------
+    def test_each_talk_keeps_its_reply_and_its_status(self):
+        self.program.told({"kind": "reply", "text": "From home."})
+        self.program.told({"kind": "work", "now": "began", "seconds": 0})
+        self.join()
+        self.assertEqual((self.view.reply, self.view.status_line(0)), ("", ""))
+        self.hear("reply", text="The arena is half built.", earlier=True)
+        self.hear("work", now="began", seconds=60)
+        self.hear("work", now="tool", name="Bash", count=1)
+        self.assertEqual((self.view.reply, self.view.status_line(0)), ("The arena is half built.", "Unreal runs Bash · 1:00"))
+        self.assertEqual(self.view.news, "")
+        self.program.told({"kind": "work", "now": "thinks"})
+        self.program.told({"kind": "reply", "text": "Home again."})
+        self.assertEqual((self.view.reply, self.view.news), ("The arena is half built.", "Admiral has a new reply"))
+        self.hear("work", now="answer")
+        self.assertEqual((self.view.status_line(1), self.view.work.faded(5.5)), ("The reply is complete, after 1:00", 0.5))
+        self.now = 2
+        self.program.typed("/talk --switch home")
+        self.assertEqual((self.view.reply, self.view.news, self.view.status_line(2)), ("Home again.", "", "Claude thinks · 0:02"))
+
+    def test_what_comes_from_an_agent_that_he_is_not_with_changes_nothing(self):
+        for kind, more in (("reply", {"text": "x"}), ("work", {"now": "began"}), ("joined", {}), ("left", {"why": "x"}), ("page_ready", {"path": "C:\\x.md"})):
+            self.hear(kind, **more)
+        self.assertEqual((self.view.reply, self.view.agent, self.view.status_line(0), self.opened), ("", "Admiral", "", []))
+
+
+if __name__ == "__main__":
+    unittest.main()

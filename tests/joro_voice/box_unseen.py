@@ -354,6 +354,41 @@ class ProgramTests(unittest.TestCase):
         self.assertEqual([each["text"] for each in self.said if each["kind"] == "problem" and "made-up" in each["text"]],
                          ["The connector made-up has stopped: it ended by itself"])
 
+    def test_a_talk_with_another_agent(self):
+        """From the key to the connector and back, with the real program: switch, speak to a busy agent, answer, read, stop, come home."""
+        self.end()
+        made_up = MadeUp(self.folder, first=({**READY, "can": ["stop", "questions", "talk", "page"]}, {"kind": "here", "agents": [UNREAL]}), on_stop={"ok": True})
+
+        def heard(kind, count=1):
+            self.until(lambda: len([each for each in made_up.heard() if each["kind"] == kind]) >= count)
+            return [each for each in made_up.heard() if each["kind"] == kind][count - 1]
+        self.begin()
+        self.tell("hello", session_id="s1", typed=True, name="Admiral")
+        self.until(lambda: made_up.heard())
+        time.sleep(0.3)
+        self.write("/talk --switch claude unreal")
+        self.assertEqual(heard("join")["agent"], UNREAL["id"])
+        made_up.say({"kind": "joined", "agent": UNREAL["id"]})
+        time.sleep(0.3)
+        self.write("Use the other map.")
+        made_up.say({"kind": "busy", "agent": UNREAL["id"], "id": heard("say")["id"], "state": "working", "task": "the arena"})
+        time.sleep(0.3)
+        self.write("interrupt")
+        self.assertEqual((heard("say", 2)["text"], heard("say", 2)["when"]), ("Use the other map.", "interrupt"))
+        made_up.say({"kind": "arrived", "agent": UNREAL["id"], "id": heard("say", 2)["id"]},
+                    {**ASKS, "question": {"id": "q1", "text": "Bash: git push", "for": "user"}})
+        self.until(lambda: self.questions()[-1:] == ["Unreal asks: Bash: git push · yes or no?"])
+        self.write("okay, go ahead")
+        self.assertEqual((heard("answer")["question"], heard("answer")["allow"]), ("q1", True))
+        self.write("stop")
+        self.assertEqual((heard("stop")["scope"], heard("stop")["agent"]), ("reply", UNREAL["id"]))
+        self.write("/talk --switch admiral")
+        self.assertEqual(heard("leave")["note"], False)
+        self.write("Home again.")
+        for message in made_up.heard():
+            contract.check(message)
+        self.assertEqual(self.finish(), [{"kind": "typed", "text": "Home again.", "session_id": "s1"}])
+
     def test_with_an_older_mod_nothing_is_lost(self):
         self.tell("hello", session_id="s1")
         self.write("Look at the map.")

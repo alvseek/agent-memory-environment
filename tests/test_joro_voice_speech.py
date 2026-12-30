@@ -11,6 +11,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 
 SPEECH = Path(__file__).resolve().parents[1] / "mods/joro-voice/speech"
@@ -1339,10 +1340,10 @@ class AgentsTests(unittest.TestCase):
         self.agents.heard(connector, {"kind": "question", "agent": agent, "question": text and {"id": text, "text": text, "for": "show"}})
 
     def test_he_is_at_home(self):
-        self.assertEqual((self.agents.current.name, self.agents.current.connector), ("", agents.HOME))
+        self.assertEqual((self.agents.home.name, self.agents.home.connector), ("", agents.HOME))
         self.agents.at_home("s1", "Admiral")
         self.here("some", "a")
-        self.assertEqual((self.agents.current.name, [agent.id for agent in self.agents.all()]), ("Admiral", ["s1", "a"]))
+        self.assertEqual((self.agents.home.name, [agent.id for agent in self.agents.all()]), ("Admiral", ["s1", "a"]))
 
     def test_one_question_at_a_time_the_longest_open_first(self):
         self.here("some", "a", "b")
@@ -1754,12 +1755,12 @@ class ProgramTests(unittest.TestCase):
 
     def test_only_stop_everything_reaches_the_workers(self):
         calls = []
-        self.program._stop_agents = lambda: (not calls.append("agents"), "")
+        self.program._reach = types.SimpleNamespace(stop_all=lambda: (not calls.append("agents"), ""))
         self.stop("reply", None)
         self.assertEqual(calls, [])
         self.stop("everything", {"state": "running"})
         self.assertEqual((calls, self.view.note), (["agents"], "Stopped everything."))
-        self.program._stop_agents = lambda: (False, "Look at the tray icon.")
+        self.program._reach = types.SimpleNamespace(stop_all=lambda: (False, "Look at the tray icon."))
         self.stop("everything", {"state": "running"})
         self.assertEqual(self.view.note, "Stopped, but not every agent answered. Look at the tray icon.")
 

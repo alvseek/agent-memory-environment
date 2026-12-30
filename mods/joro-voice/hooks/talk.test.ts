@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'claude-code/testing'
-import { agentIn, fitted, leftRunning, line, linesOf, NOTE, refusal, spoken, whyBack, whyNot, wishOf } from './talk'
+import { agentIn, fitted, leftRunning, line, linesOf, NOTE, refusal, spoken, switchTo, whyBack, whyNot, wishOf } from './talk'
 
 describe('lines from the speech program', () => {
   test('arrive in pieces of any size', async () => {
@@ -26,6 +26,8 @@ test('spoken words are marked and can never be a command', async () => {
 test('/talk switches, or does what it is told', async () => {
   expect(['', ' ', 'on', 'OFF', 'status', 'loud'].map(args => wishOf(args, false))).toEqual(['on', 'on', 'on', 'off', 'status', undefined])
   expect(wishOf('', true)).toBe('off')
+  expect(['--switch claude aa75', ' --SWITCH admiral ', '--switch', '--switcher', 'on --switch x'].map(args => wishOf(args, true))).toEqual(['switch', 'switch', 'switch', undefined, undefined])
+  expect([switchTo('--switch  claude   aa75 '), switchTo('--switch'), switchTo('off')]).toEqual(['claude   aa75', '', undefined])
 })
 
 test('voice starts only for a person', async () => {

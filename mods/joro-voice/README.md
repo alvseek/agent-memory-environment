@@ -22,7 +22,7 @@ Type `/talk` in the conversation that should hear you. `/talk` again, or `/talk 
 
 Your words appear in the bar while you speak.
 
-**Whom you talk to.** The first line of the bar names the agent of this conversation, once one has awakened in it.
+**Whom you talk to** stands at the right end of the bar's first line: the agent of this conversation, once one has awakened in it. At the left stands who has the PC, which is another matter. How to talk to another agent: [below](#talking-to-another-agent).
 
 **Another agent's question.** When this agent brings you a question of another one, such as a worker of Einherjar's, the bar shows it in pink until it is answered. Answer in the conversation, by voice or typed; the agent passes it on.
 
@@ -77,6 +77,17 @@ Alt + Caps Lock opens a text box below the bar, over whatever app you are in. Ty
 - **An agent that controls the PC** pauses when you type, as after any key you press. It goes on when you say so.
 
 You can speak while the box is open, and Caps Lock alone, held or tapped, works as ever.
+
+### Talking to another agent
+
+`/talk --switch claude aa75` takes you to an open agent, and `/talk --switch home`, or home's name, brings you back. Type it in the chat or in the box at the bar. The beginning of the id or the name is enough. When several match, the bar lists them with numbers; say or type one. `/talk --switch claude` lists all. It needs a connector that can do it, see [How it works](#how-it-works).
+
+While you are there, its name stands in violet in the first line, and everything is about that agent: your words, "stop", the reply, the line that tells how it goes on, and the page that Ctrl + Caps Lock opens.
+
+- **It is at work:** the bar asks "Say wait or interrupt". Wait: your words go in when it has finished. Interrupt: they go in at once, and what it did ends. If it finishes before you choose, they go in then. "Cancel" drops them.
+- **It asks for permission:** the question stands in pink with "yes or no?". Any word that agrees or refuses answers it, such as yes, go, proceed, allow, okay, or no, don't, deny. It has to be all you say. A longer sentence approves nothing and goes to the agent. Your answer counts only for the question that stood there when you began to speak or opened the box.
+- **At home something is said:** the last line tells "Admiral has a new reply", and it waits there for you.
+- **It closes:** you are at home again, and the bar says so. Words that did not get in come back to you, and never go to somebody else.
 
 ### While you wait for the answer
 
@@ -235,6 +246,8 @@ An accent is still harder than none: twelve such speakers reading 69 words each 
 
 ## Known limits
 
+- A long question of an agent is cut at 220 characters in the bar. Read its page before you say yes to something that you do not see whole.
+- A "yes" to somebody in the room, while it listens and an agent asks, answers that agent.
 - The microphone opens when you press the key, never before. Wait for "Listening", or the first word can be lost.
 - Windows does not show keys to other programs while a window running as administrator is in front. The talk key does nothing there, and that window gets it: Caps Lock switches capitals there.
 - Pressing Ctrl, Shift or Alt is a key press by hand for the Bridge, which knows only the talk key itself, and so is what you type in the box. If an agent is using the PC, any of these pauses it. When the bar asks "Did you mean to take over?", say no; typing it is a hand on the keyboard again.
@@ -256,7 +269,7 @@ An accent is still harder than none: twelve such speakers reading 69 words each 
 ```powershell
 claude plugin validate mods/joro-voice
 claude plugin test mods/joro-voice
-python -m unittest tests.test_joro_voice_speech tests.test_joro_voice_bar_drawing tests.test_joro_voice_box tests.test_joro_voice_connectors tests.test_joro_voice_installer
+python -m unittest tests.test_joro_voice_speech tests.test_joro_voice_bar_drawing tests.test_joro_voice_box tests.test_joro_voice_talks tests.test_joro_voice_connectors tests.test_joro_voice_installer
 python -m unittest tests.test_joro_voice_progress                          # real sessions against a made-up API, cost nothing
 $env:JORO_LIVE = "1"; python -m unittest tests.test_joro_voice_live -v     # real sessions, costs tokens
 
@@ -278,6 +291,7 @@ python tests/joro_voice/bar_check.py                                       # sho
 | `speech/listen.py`, `speech/words.py` | When to ask the engine, and where to cut; what the words mean |
 | `speech/sound.py`, `speech/talk_key.py` | Microphone and voice check; the key |
 | `speech/chime.py`, `speech/journal.py` | The sound at an end that was not yours; why each listening ended |
+| `speech/talks.py` | Whom he is with, and what goes back and forth there |
 | `speech/agents.py`, `speech/connectors.py`, `speech/workers.py` | Whom he can see, the programs that lead to them, and Einherjar's workers until it has a connector |
 | `speech/progress.py` | What is known about the running reply, in words |
 | `speech/box.py` | The text box at the bar, and handing the keyboard over and back |

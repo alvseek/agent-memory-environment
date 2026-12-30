@@ -609,6 +609,8 @@ def awakened(root):
     s = Session(root, "awakened", munnin=True, keep=True)
     try:
         s.voice_on()
+        s.type("/talk --switch claude aa75")
+        s.wait(lambda: [row["to"] for row in s.told("switch")] == ["claude aa75"], 10, "the switch")
         assert "name" not in s.told("hello")[0], s.told("hello")
         ask(s, AWAKENING)
         s.wait(lambda: s.told("hello")[-1].get("name") == "Tester", 10, "the name")

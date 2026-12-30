@@ -16,6 +16,7 @@ COLOURS = {"green": "#3fb950", "red": "#f85149", "yellow": "#e3b341", "grey": "#
 _LISTENING = "#58a6ff"
 _DOTS, _STEP = 8, 0.125   # of the ring that turns, and seconds for each step
 _BACK, _TEXT, _FAINT = "#161b22", "#f0f6fc", "#a5afba"
+_AWAY = "#d2a8ff"         # the name of an agent that is not the one at home
 _RING = "#58a6ff", "#3f77b5", "#2c5078", "#24384f"
 
 
@@ -88,6 +89,11 @@ class View:
         self._reply_until = 0.0  # he may still be reading it
         self.control, self.said, self.reply, self.note = None, "", "", ""
         self.agent = ""          # whom he talks to
+        self.is_away = False     # that is not the conversation where he typed /talk
+        self.who = "Claude"      # the same, for the status
+        self.choices = ()        # agents of which he has to choose one
+        self.held = ""           # his words wait for his choice, because the agent is at work
+        self.news = ""           # what happened at home meanwhile
         self.question = ""       # another agent waits for his answer
         self.listening = None    # "pressed", "hold" or "tap": see gesture.py
         self.is_open = False     # the microphone delivers sound
@@ -127,12 +133,12 @@ class View:
         return 0.05 if 0 < self.work.faded(now) < 1 else _STEP if self.ring(now) is not None else 0.25
 
     def _shown(self):
-        return bridge.describe(self.control), self.agent, self.said, self.reply, self.note, self.question, self.listening, self.is_open, self.to_box, self.unsent, self.waiting, self.is_writing, self.has_draft
+        return bridge.describe(self.control), self.agent, self.is_away, self.choices, self.held, self.news, self.said, self.reply, self.note, self.question, self.listening, self.is_open, self.to_box, self.unsent, self.waiting, self.is_writing, self.has_draft
 
     def is_small(self, now):
         is_asking = bool(self.control) and self.control.get("state") == "checking_with_user"
         is_awaited = self.work.is_running and self.work.is_his
-        return not self.listening and not is_awaited and not self.is_writing and not self.unsent and not self.waiting and not self.question and not is_asking \
+        return not self.listening and not is_awaited and not self.is_writing and not self.unsent and not self.waiting and not self.question and not self.choices and not self.held and not is_asking \
             and now - self._changed > self._idle and now >= self._reply_until
 
     def listening_line(self):
@@ -154,12 +160,14 @@ class View:
         """Only what is known. When they are in, this goes away; whether Claude read them, nobody can say."""
         if not self.waiting:
             return ""
+        if self.is_away:
+            return f"Not yet with {self.who}. Waits until it has finished" if self.waiting == 1 else f"{self.waiting} messages not yet with {self.who}"
         what = "Received" if self.waiting == 1 else f"{self.waiting} messages received"
         return f"{what}, not yet with Claude. Waits for the running step to end" if self.waiting == 1 else f"{what}, not yet with Claude"
 
     def status_line(self, now):
-        """One line for all of it: his words that wait stand in the place of what Claude does meanwhile."""
-        return self.waiting_line() or self.work.line(now)
+        """One line for all of it: his words that wait stand in the place of what the agent does meanwhile."""
+        return self.held or self.waiting_line() or self.work.line(now)
 
     def said_line(self):
         text = " ".join(f"{self.unsent} {self.said if self.listening or not self.unsent else ''}".split())
@@ -234,18 +242,20 @@ class Window:
         width = unit(WIDTH)
         signal = _LISTENING if view.listening else COLOURS["yellow"]
         top = unit(4)
-        # Whom he is with and who has the PC, on one line.
-        name = self._window.wide(f"{view.agent}   ", unit(13), True) if view.agent else 0
+        # Who has the PC stands with the dot, that means the same. Whom he is with is another matter, at the other end.
+        name = self._window.wide(view.agent, unit(13), True) if view.agent else 0
         if name:
-            shapes += self._window.flow(dot, top, width, ((view.agent, True),), _TEXT, unit(13))[0]
-        made, tall = self._window.flow(dot + name, top, width - dot - unit(12) - name, ((who, True),), COLOURS[colour], unit(13))
+            shapes += self._window.flow(width - unit(12) - name, top, name, ((view.agent, True),), _AWAY if view.is_away else _TEXT, unit(13))[0]
+        made, tall = self._window.flow(dot, top, width - dot - unit(12) - (name + unit(12) if name else 0), ((who, True),), COLOURS[colour], unit(13))
         shapes += made
         top += tall + unit(4)
-        for text, fill, size, weight in ((view.question, COLOURS["pink"], 15, True), (view.listening_line(), signal, 14, False),
+        for text, fill, size, weight in (*(((each, _AWAY if number else _TEXT, 13, False) for number, each in enumerate(("Which one? Say or type its number", *view.choices)))
+                                           if view.choices else ()), (view.question, COLOURS["pink"], 15, True), (view.listening_line(), signal, 14, False),
                                          (view.note, COLOURS["yellow"], 13, False), (view.said_line(), _TEXT, 15, False),
                                          (view.draft_line(), COLOURS["yellow"], 13, False),
                                          (view.status_line(now), self._colour_of_status(now), 13, "status"),
-                                         (view.reply_parts(), _FAINT, 14, None), (view.more_line(), _LISTENING, 13, False)):
+                                         (view.reply_parts(), _FAINT, 14, None), (view.more_line(), _LISTENING, 13, False),
+                                         (view.news, _TEXT, 13, False)):
             if text:
                 parts = text if weight is None else ((text, weight is True),)
                 made, tall = self._window.flow(dot, top, width - dot - unit(12), parts, fill, unit(size))
@@ -263,7 +273,7 @@ class Window:
 
     def _colour_of_status(self, now):
         work = self._view.work
-        if self._view.waiting:
+        if self._view.waiting or self._view.held:
             return COLOURS["yellow"]
         if work.is_running:
             return _LISTENING if work.is_well(now) else COLOURS["yellow"]

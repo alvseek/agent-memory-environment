@@ -73,6 +73,8 @@ class ContractTests(unittest.TestCase):
     def test_its_own_examples_fit_it(self):
         for line in contract.CONTRACT["examples"]["announcement"]:
             self.assertEqual(contract.faults(json.loads(line), contract.CONTRACT["$defs"]["announcement"]), [])
+        for line in contract.CONTRACT["conversation"]:
+            contract.check(json.loads(line[2:]))
         for line in (*contract.CONTRACT["examples"]["to_connector"], *contract.CONTRACT["examples"]["from_connector"]):
             contract.check(json.loads(line))
 
@@ -99,8 +101,9 @@ class ConnectorTests(unittest.TestCase):
         before = os.environ.get(connectors.VARIABLE)
         os.environ[connectors.VARIABLE] = own[connectors.VARIABLE]
         self.addCleanup(lambda: os.environ.__setitem__(connectors.VARIABLE, before) if before else os.environ.pop(connectors.VARIABLE))
-        self.built_in, self.messages, self.hidden, self.gone, self.problems = BuiltIn(), [], [], [], []
-        self.all = connectors.Connectors({"workers": self.built_in}, lambda name, message: self.messages.append((name, message["kind"])), self.hidden.append,
+        self.built_in, self.messages, self.hidden, self.gone, self.problems, self.ready = BuiltIn(), [], [], [], [], []
+        self.all = connectors.Connectors({"workers": self.built_in}, lambda name, message: self.messages.append((name, message["kind"])),
+                                         lambda name, can: self.ready.append((name, can)), self.hidden.append,
                                          self.gone.append, self.problems.append)
         self.addCleanup(self.end)
 
@@ -123,9 +126,14 @@ class ConnectorTests(unittest.TestCase):
         self.start()
         self.assertTrue(until(lambda: ("made-up", "new") in self.messages))
         self.assertEqual(self.messages, [("workers", "here"), ("made-up", "here"), ("made-up", "question"), ("made-up", "new")])
-        self.assertEqual(self.hidden, [{"workers"}])
+        self.assertEqual((self.hidden, self.ready), ([{"workers"}], [("made-up", {"stop", "questions"})]))
         self.assertEqual((self.all.stop_all(), self.built_in.stops), ((True, ""), 0))
         self.assertEqual([message["kind"] for message in made_up.heard()], ["hello", "stop"])
+        self.assertEqual((self.all.stop_one("made-up", "aa75"), self.all.stop_one("nobody", "aa75")[0]), ((True, ""), False))
+        self.assertEqual({name: made_up.heard()[-1][name] for name in ("kind", "scope", "agent")}, {"kind": "stop", "scope": "reply", "agent": "aa75"})
+        self.all.tell("made-up", {"kind": "join", "agent": "aa75"})
+        self.all.tell("nobody", {"kind": "join", "agent": "aa75"})
+        self.assertTrue(until(lambda: made_up.heard()[-1]["kind"] == "join"))
         for message in made_up.heard():
             contract.check(message)
         self.end()
@@ -213,7 +221,7 @@ class ConnectorTests(unittest.TestCase):
     def test_it_ends_with_us_however_that_happens(self):
         made_up = MadeUp(self.root)
         script = ("import sys, time; sys.path.insert(0, sys.argv[1]); import connectors; "
-                  "there = connectors.Connectors({}, lambda *_: None, lambda names: print('ready', there._running[0]._process.pid, flush=True), print, print); "
+                  "there = connectors.Connectors({}, lambda *_: None, lambda *_: None, lambda names: print('ready', there._running[0]._process.pid, flush=True), print, print); "
                   "there.start(); time.sleep(60)")
         ours = subprocess.Popen([sys.executable, "-B", "-c", script, str(HERE.parents[1] / "mods/joro-voice/speech")], stdout=subprocess.PIPE, text=True,
                                 env=apart.environment(self.root))

@@ -32,6 +32,7 @@ export type Work =
 export type ToSpeech =
   | { kind: 'hello'; session_id: string; typed: true; name?: string }
   | { kind: 'show'; path: string }
+  | { kind: 'switch'; to: string }
   | { kind: 'undrafted'; text: string; why: string; typed?: true }
   | { kind: 'waiting'; count: number }
   | { kind: 'work' } & Work
@@ -105,12 +106,16 @@ export function fitted(text: string, draft: string, cursor: number): string {
   return (/\S$/.test(before) ? ' ' : '') + text + (/^\S/.test(after) ? ' ' : '')
 }
 
-export type Wish = 'on' | 'off' | 'status'
+export type Wish = 'on' | 'off' | 'status' | 'switch'
+
+/** What stands after `/talk --switch`; the speech program knows the agents. */
+export const switchTo = (args: string): string | undefined => /^\s*--switch\b\s*([\s\S]*)$/i.exec(args)?.[1]?.trim()
 
 /** What `/talk <args>` asks for. Without an argument it switches. */
 export function wishOf(args: string, isOn: boolean): Wish | undefined {
   const word = args.trim().toLowerCase()
   if (word === '') return isOn ? 'off' : 'on'
+  if (switchTo(args) !== undefined) return 'switch'
   return word === 'on' || word === 'off' || word === 'status' ? word : undefined
 }
 

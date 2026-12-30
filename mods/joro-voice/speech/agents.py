@@ -16,6 +16,10 @@ def _one_line(text, most):
     return text if len(text) <= most else text[:most - 1] + "…"
 
 
+def _letters(name):
+    return "".join(letter for letter in name.casefold() if letter.isalnum())
+
+
 @dataclass(frozen=True)
 class Agent:
     connector: str
@@ -24,6 +28,14 @@ class Agent:
     platform: str = ""
     task: str = ""
     state: str = ""
+
+    @property
+    def key(self):
+        return self.connector, self.id
+
+    def is_called(self, who):
+        """By the beginning of its id, or by its name, however that is written."""
+        return self.id.casefold().startswith(who.casefold()) or bool(self.name) and _letters(self.name) == _letters(who)
 
     @property
     def title(self):
@@ -46,10 +58,16 @@ class Agents:
         self._questions = {}     # (connector, agent id): the open question; the longest open stands first
         self._hidden = set()
 
-    @property
-    def current(self):
-        """Whom he is with."""
-        return self.home
+    def get(self, key):
+        """The agent of this connector and id, while it is open."""
+        if key[0] == HOME:
+            return self.home
+        return None if key[0] in self._hidden else self._there.get(key[0], {}).get(key[1])
+
+    def asks_him(self, key):
+        """The id of the question that this agent asks him, and that he answers himself."""
+        question = self._questions.get(key, {})
+        return question.get("id") if question.get("for") == "user" else None
 
     def at_home(self, session, name):
         self.home = Agent(HOME, session, _one_line(name, _NAME_MOST), "claude")
@@ -78,9 +96,10 @@ class Agents:
     def all(self):
         return [self.home, *(agent for name, found in self._there.items() if name not in self._hidden for agent in found.values())]
 
-    def question(self):
-        """What an agent asks and he has to see, in one line, or nothing. One at a time."""
-        for (connector, agent), question in self._questions.items():
-            if connector not in self._hidden:
-                return _one_line(f"{self._there[connector][agent].title} asks: {question['text']}", MOST)
+    def question(self, first=None):
+        """What an agent asks and he has to see, in one line, or nothing. One at a time, and that of `first` before all."""
+        for key in sorted((key for key in self._questions if key[0] not in self._hidden), key=lambda key: key != first):
+            is_his = key == first and self.asks_him(key) is not None
+            line = f"{self.get(key).title} asks: {self._questions[key]['text']}"
+            return f"{_one_line(line, MOST)} · yes or no?" if is_his else _one_line(line, MOST)
         return ""

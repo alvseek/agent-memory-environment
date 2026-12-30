@@ -139,11 +139,15 @@ class Connector:
                 pass             # it has ended, and its thread tells that
 
     def stop_all(self):
-        """Interrupts all its agents. Answers whether it did, and otherwise why not."""
+        """Interrupts all its agents."""
+        return self.stop({"scope": "everything"})
+
+    def stop(self, what):
+        """Answers whether it did, and otherwise why not."""
         number, waits, answer = str(next(self._numbers)), threading.Event(), {}
         self._answers[number] = waits, answer
         if self.is_ready:
-            self.tell({"kind": "stop", "id": number, "scope": "everything"})
+            self.tell({"kind": "stop", "id": number, **what})
             waits.wait(STOPPED_IN)
         del self._answers[number]
         return answer.get("ok") is True, str(answer.get("why") or "")
@@ -174,12 +178,12 @@ class Connector:
 class Connectors:
     """All ways to agents but home. `built_in` are ways by name, each with `start(on_message)`, `stop_all()` and `close()`.
 
-    `on_message(name, message)`, `on_hidden(names)`, `on_gone(name)` and `on_problem(text)` come from other threads.
+    `on_message(name, message)`, `on_ready(name, can)`, `on_hidden(names)`, `on_gone(name)` and `on_problem(text)` come from other threads.
     """
 
-    def __init__(self, built_in, on_message, on_hidden, on_gone, on_problem):
+    def __init__(self, built_in, on_message, on_ready, on_hidden, on_gone, on_problem):
         self._built_in, self._on_message = dict(built_in), on_message
-        self._on_hidden, self._on_gone, self._on_problem = on_hidden, on_gone, on_problem
+        self._on_ready, self._on_hidden, self._on_gone, self._on_problem = on_ready, on_hidden, on_gone, on_problem
         self._running = []
 
     def start(self):
@@ -198,8 +202,25 @@ class Connectors:
 
     def _changed(self, name):
         self._on_hidden(self._replaced("questions"))
-        if not any(each.name == name and each.is_ready for each in list(self._running)):
+        there = self._ready(name)
+        if there:
+            self._on_ready(name, there.can)
+        else:
             self._on_gone(name)
+
+    def _ready(self, name):
+        return next((each for each in list(self._running) if each.name == name and each.is_ready), None)
+
+    def tell(self, name, message):
+        """For the connector of this name, if it still runs."""
+        there = self._ready(name)
+        if there:
+            there.tell(message)
+
+    def stop_one(self, name, agent):
+        """Ends what this agent does now. Answers whether it did, and otherwise why not."""
+        there = self._ready(name)
+        return there.stop({"scope": "reply", "agent": agent}) if there else (False, "It cannot be reached any more.")
 
     def stop_all(self):
         """Interrupts every agent of every way, side by side. Where a connector fails, the way that it replaced is used after all."""

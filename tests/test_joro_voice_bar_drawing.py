@@ -9,6 +9,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "joro_voice"))
 import bar_picture  # noqa: E402
 import bar  # noqa: E402
 import panel  # noqa: E402
+import progress  # noqa: E402
+import talks  # noqa: E402
 
 
 def wide(text, is_bold):
@@ -137,6 +139,53 @@ class DrawingTests(unittest.TestCase):
                 view.change(0, waiting=count)
                 self.assertEqual(self.look(view, window, 0, scale)[:2], one, (scale, view.waiting_line()))
             view.change(0, waiting=0)
+
+    def test_every_status_of_another_agent_fits_one_line_too(self):
+        view, window = self.bar()
+        names = "ReadMcpResourceDirTool", "AskUserQuestion"
+        view.change(0, agent="Software Architect Two", is_away=True)
+        for who, scale in itertools.product(("Unreal", "Software Architect Two"), (1.0, 1.25, 1.5, 1.75, 2.0)):
+            view.work = progress.Progress(progress.short(who, progress.WHO_MOST), is_home=False)
+            view.change(0, who=view.work.who)
+            one = self.look(view, window, 0, scale)[:2]
+            for state, tool, is_his in itertools.product(("asked", "thinks", "writes", "tool", "wants", "again", "answer", "aborted", "error", "refusal"), names, (False, True)):
+                view.worked(0, {"now": "began"})
+                if is_his:
+                    view.worked(0, {"now": "his"})
+                view.worked(36_000 - 700, {"now": state, "name": tool, "count": 12})
+                for at in (36_000 - 700, 36_000):
+                    self.assertEqual(self.look(view, window, at, scale)[:2], one, (scale, state, view.work.line(at)))
+            for state, task in (("asking", ""), ("working", ""), ("working", "build the whole arena anew")):
+                view.change(0, held=talks.held_line(view.work.who, state, task))
+                self.assertEqual(self.look(view, window, 0, scale)[:2], one, (scale, view.held))
+            view.change(0, held="")
+            for count in (1, 12):
+                view.change(0, waiting=count)
+                self.assertEqual(self.look(view, window, 0, scale)[:2], one, (scale, view.waiting_line()))
+            view.change(0, waiting=0)
+
+    def test_whom_he_is_with_and_who_has_the_pc_stand_apart(self):
+        for scale, agent, is_away in itertools.product((1.0, 1.5, 2.0), ("Admiral", "Software Architect Two"), (False, True)):
+            view, window = self.bar()
+            view.change(0, agent=agent, is_away=is_away)
+            texts = {}
+            for control in ({"state": "running"}, {"state": "running", "owner": "Unreal test"}, {"state": "checking_with_user"}, {"state": "stopped"}, None):
+                view.change(0, control=control)
+                width, _, shapes = window._layout(scale, False, 0)
+                name, pc = [shape for shape in shapes if isinstance(shape, panel.Text)][:2]
+                self.assertEqual((name.text, name.colour), (agent, bar._AWAY if is_away else bar._TEXT))
+                self.assertEqual(name.left + name.width, width - round(12 * scale))        # always at the same place
+                self.assertLess(pc.left + pc.width, name.left)
+                texts[pc.colour] = pc.text
+            self.assertNotIn(bar._AWAY, texts)                                             # its colour means nothing about the PC
+
+    def test_news_from_home_stand_last_and_move_nothing(self):
+        view, window = self.bar()
+        height, top, _ = self.look(view, window, 0)
+        view.change(0, news="Admiral has a new reply")
+        after = self.look(view, window, 0)
+        self.assertEqual(after[1], top)
+        self.assertGreater(after[0], height)
 
     def test_a_bar_that_opens_again_has_the_empty_spot(self):
         view, window = self.bar()
