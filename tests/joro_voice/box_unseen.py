@@ -1,0 +1,320 @@
+"""The text box at the bar, with real windows and keys. Started by test_joro_voice_box on a desktop that nobody sees."""
+
+import ctypes
+from ctypes import wintypes
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE.parents[1] / "mods/joro-voice/speech"), str(HERE)]
+import apart  # noqa: E402
+import bar  # noqa: E402
+import box  # noqa: E402
+import panel  # noqa: E402
+import talk_key  # noqa: E402
+import unseen  # noqa: E402
+import windows  # noqa: E402
+
+user = ctypes.WinDLL("user32", use_last_error=True)
+user.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+user.GetActiveWindow.restype = user.GetFocus.restype = wintypes.HWND
+user.SetActiveWindow.argtypes = user.IsWindowVisible.argtypes = [wintypes.HWND]
+user.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+ENTER, ESC, SHIFT, CTRL, ALT = 0x0D, 0x1B, 0x10, 0x11, 0x12
+
+
+def setUpModule():
+    unseen.check()
+    windows.use_real_pixels()
+
+
+class App(panel.Panel):
+    """The window he works in. Notes the keys it gets."""
+
+    _traits, _style = panel._TRAITS["layered"], 0x10CF0000  # WS_VISIBLE, WS_OVERLAPPEDWINDOW
+
+    def __init__(self):
+        self.keys = []
+        super().__init__("#303030")
+
+    def _answer(self, window, message, first, second):
+        if message in (0x100, 0x101, 0x102, 0x104, 0x105):
+            self.keys.append((message, first))
+        return super()._answer(window, message, first, second)
+
+
+class BoxTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app, cls.other = App(), App()        # once, because Windows needs up to seconds to make such a window here
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.app.close()
+        cls.other.close()
+
+    def setUp(self):
+        self.pressed, self.sent, self.closed = [], [], []
+        # A desktop that nobody sees has no window in front, only an active one for each thread.
+        for name, stand_in in (("in_front", user.GetActiveWindow), ("_send_the_last_input", lambda: None),
+                               ("send_key", lambda *values: self.pressed.append(values)), ("is_down", lambda code: True)):
+            self.addCleanup(setattr, windows, name, getattr(windows, name))
+            setattr(windows, name, stand_in)
+        user.SetActiveWindow(self.app.handle)
+        self.app.keys.clear()
+        self.view = bar.View(write_key="Alt + Caps Lock")
+        self.window = bar.Window(self.view, lambda: 0)
+        self.addCleanup(self.window.close)
+        self.window.draw()
+        self.box = box.Box(self.sent.append, lambda: self.closed.append(self.box.text))
+        self.addCleanup(self.box.close)
+
+    def open(self):
+        self.assertTrue(self.box.open(self.window.below()))
+
+    def turn(self):
+        self.window.draw()
+        self.box.turn(self.window.below())
+
+    def write(self, text):
+        for letter in text:
+            user.PostMessageW(self.box._edit, 0x102, 0x0D if letter == "\n" else ord(letter), 1)
+        self.turn()
+
+    def key(self, code, *messages, held=(), repeat=False):
+        keys = (ctypes.c_ubyte * 256)()
+        for each in held:
+            keys[each] = 0x80
+        user.SetKeyboardState(keys)
+        for message in messages or (0x100, 0x101):
+            is_up = message in (0x101, 0x105)    # Windows tells it in the message, and makes no letter of a release
+            user.PostMessageW(self.box._edit, message, code, 0xC0000001 if is_up else 1 | repeat << 30)
+        self.turn()
+        user.SetKeyboardState((ctypes.c_ubyte * 256)())
+
+    def place(self, handle=None):
+        found = wintypes.RECT()
+        user.GetWindowRect(handle or self.box.handle, ctypes.byref(found))
+        return found.left, found.top, found.right, found.bottom
+
+    def test_it_takes_the_keyboard_and_gives_it_back(self):
+        self.assertEqual(user.GetActiveWindow(), self.app.handle)
+        self.open()
+        self.assertEqual((user.GetActiveWindow(), user.GetFocus()), (self.box.handle, self.box._edit))
+        self.key(ord("H"))                       # a key, not a letter: Windows makes the letter
+        self.write("i.")
+        self.key(ENTER)
+        self.assertEqual((self.sent, self.closed, self.box.is_open), (["hi."], [""], False))
+        self.assertEqual((user.GetActiveWindow(), user.IsWindowVisible(self.box.handle)), (self.app.handle, 0))
+        self.assertEqual(self.app.keys, [])
+
+    def test_the_app_gets_nothing_of_a_held_enter(self):
+        """It keeps the keyboard until he lets go, and sends once."""
+        self.open()
+        self.write("Go.")
+        self.key(ENTER, 0x100)
+        for _ in range(5):
+            self.key(ENTER, 0x100, repeat=True)
+        self.assertEqual((self.sent, self.box.is_open, user.GetActiveWindow()), (["Go."], True, self.box.handle))
+        self.key(ENTER, 0x101)
+        self.assertEqual((self.sent, self.box.is_open, self.app.keys), (["Go."], False, []))
+
+    def test_an_enter_that_was_held_before_does_nothing(self):
+        self.open()
+        self.key(ENTER, 0x100, repeat=True)
+        self.key(ENTER, 0x101)
+        self.assertTrue(self.box.is_open)
+
+    def test_esc_keeps_the_words_for_the_next_time(self):
+        self.open()
+        self.write("Half a thou")
+        self.key(ESC)
+        self.assertEqual((self.sent, self.closed, user.GetActiveWindow()), ([], ["Half a thou"], self.app.handle))
+        self.open()
+        self.write("ght")                        # the caret stands at the end
+        self.key(ENTER)
+        self.assertEqual(self.sent, ["Half a thought"])
+
+    def test_another_window_that_comes_to_the_front_closes_it_and_keeps_the_words(self):
+        self.open()
+        self.write("Half a thought")
+        user.SetActiveWindow(self.other.handle)
+        self.turn()
+        self.assertEqual((self.box.is_open, self.closed, user.GetActiveWindow()), (False, ["Half a thought"], self.other.handle))
+
+    def test_its_key_and_alt_f4_close_it_too(self):
+        for close in (self.box.dismiss, lambda: user.PostMessageW(self.box.handle, 0x0010, 0, 0)):
+            self.open()
+            close()
+            self.turn()
+            self.assertEqual((self.box.is_open, user.GetActiveWindow()), (False, self.app.handle))
+
+    def test_shift_enter_makes_a_line_and_the_other_keys_edit(self):
+        self.open()
+        self.write("one")
+        self.key(ENTER, held=(SHIFT,))
+        self.write("two three")
+        self.assertEqual(self.box.text, "one\ntwo three")
+        self.key(0x08, 0x100, held=(CTRL,))
+        self.assertEqual(self.box.text, "one\ntwo ")
+        self.key(ord("A"), 0x100, held=(CTRL,))
+        self.write("x")
+        self.assertEqual(self.box.text, "x")
+        self.key(ALT, 0x104, 0x105)              # he still holds Alt when it opens
+        self.assertTrue(self.box.is_open)
+
+    def test_letters_of_other_alphabets_and_an_empty_box(self):
+        self.open()
+        self.write("é, 漢 and … “so”")
+        self.key(ENTER)
+        self.open()
+        self.write("  \n ")
+        self.key(ENTER)
+        self.assertEqual((self.sent, self.closed), (["é, 漢 and … “so”"], ["", ""]))
+
+    def test_a_long_text_makes_it_taller_until_it_scrolls_and_all_of_it_is_sent(self):
+        self.open()
+        one = self.place()
+        self.write("a word " * 14)
+        some = self.place()
+        self.assertGreater(some[3], one[3])
+        self.assertEqual((some[:3], self.box._tell(0xCE)), (one[:3], 0))  # EM_GETFIRSTVISIBLELINE
+        long = "\n".join(f"line {number}" for number in range(60))
+        self.box._fill("")
+        self.write(long)
+        most = self.place()
+        line = self.place(self.box._edit)
+        self.assertEqual((line[3] - line[1]) % box.MOST_LINES, 0)
+        self.assertGreater(self.box._tell(0xCE), 0)
+        self.assertLess(most[3], self.window.below()[3][3])
+        self.key(ENTER)
+        self.assertEqual(self.sent, [long])
+
+    def test_it_stands_below_the_bar_and_follows_it(self):
+        self.open()
+        self.view.change(0, is_writing=True)
+        self.turn()
+        before = self.place()
+        self.view.change(1, reply="**Done**. " + "It works. " * 30)
+        self.turn()
+        after, above = self.place(), self.place(self.window.handle)
+        self.assertGreater(after[1], before[1])
+        self.assertEqual((after[0], after[2]), (above[0], above[2]))
+        self.assertGreater(after[1], above[3])
+
+    def test_words_that_come_back_stand_before_what_he_types(self):
+        self.open()
+        self.write("newer")
+        self.box.put_back("older")
+        self.write("!")
+        self.assertEqual(self.box.text, "older\nnewer!")
+        self.key(ESC)
+        self.box._fill("")
+        self.box.put_back("older")
+        self.assertEqual(self.box.text, "older")
+
+    def test_windows_that_refuse_leave_everything_as_it_was(self):
+        windows.in_front = lambda: self.app.handle
+        self.assertFalse(self.box.open(self.window.below()))
+        self.assertEqual((self.box.is_open, user.IsWindowVisible(self.box.handle)), (False, 0))
+
+    def test_alt_is_hidden_from_the_app_with_the_bridges_mark(self):
+        self.open()
+        self.assertEqual(self.pressed, [(0xE8, False, talk_key.BRIDGE_TAG), (0xE8, True, talk_key.BRIDGE_TAG)])
+        self.box.dismiss()
+        windows.is_down = lambda code: False
+        self.open()
+        self.assertEqual(len(self.pressed), 2)
+
+    def test_it_is_not_in_screen_pictures_and_the_bar_still_takes_nothing(self):
+        found = wintypes.DWORD()
+        user.GetWindowDisplayAffinity(wintypes.HWND(self.box.handle), ctypes.byref(found))
+        self.assertEqual(found.value, 0x11)
+        traits = panel.user.GetWindowLongPtrW(self.window.handle, -20)
+        self.assertEqual(traits & sum(panel._TRAITS.values()), sum(panel._TRAITS.values()))
+
+
+class ProgramTests(unittest.TestCase):
+    """The whole program with its real box: only the key, the microphone and the engine are missing."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        config = self.folder / "config.json"
+        config.write_text(json.dumps({"bridge_url": apart.NOWHERE, "engine_folder": str(self.folder), "words_file": str(self.folder / "words.txt"),
+                                      "journal_file": str(self.folder / "listening.log")}), encoding="utf-8")
+        self.errors = open(self.folder / "errors.txt", "w+", encoding="utf-8")
+        self.addCleanup(self.errors.close)
+        self.process = subprocess.Popen([sys.executable, "-B", str(HERE / "driven.py"), str(config)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                        stderr=self.errors, text=True, encoding="utf-8",
+                                        env={**apart.environment(self.folder), "JORO_VOICE_NAME": f"joro-voice-box-{os.getpid()}"})
+        self.addCleanup(self.end)
+        self.said = []
+        self.reader = threading.Thread(target=lambda: self.said.extend(map(json.loads, self.process.stdout)), daemon=True)
+        self.reader.start()
+
+    def end(self):
+        self.process.kill()
+        self.process.wait()
+        self.reader.join(5)
+        self.process.stdin.close()
+        self.process.stdout.close()
+
+    def tell(self, *kinds, **more):
+        for kind in kinds:
+            self.process.stdin.write(json.dumps({"kind": kind, **more}) + "\n")
+        self.process.stdin.flush()
+
+    def write(self, text, end="enter"):
+        self.tell("write")
+        self.tell("type", text=text)
+        self.tell(end)
+
+    def finish(self):
+        """Everything it said, after its input closed, but for the missing engine."""
+        self.process.stdin.close()
+        self.assertEqual(self.process.wait(15), 0, (self.folder / "errors.txt").read_text(encoding="utf-8"))
+        self.reader.join(5)
+        return [each for each in self.said if each["kind"] != "problem"]
+
+    def test_from_the_key_to_the_conversation(self):
+        self.tell("hello", session_id="s1", typed=True)
+        self.write("Look at the map.")
+        self.write("stop")
+        self.write("cancel")
+        self.assertEqual(apart.asked(self.folder), [])
+        self.write("Stop everything!")
+        self.write("Don't stop the server", end="esc")
+        self.write(", please.")
+        self.tell("write", "write")                                  # opened, and closed by its key
+        self.tell("undrafted", text="It came back.", typed=True, why="Claude was stopped.")
+        self.tell("write")
+        self.tell("type", text=" Now go.")
+        self.tell("esc")
+        said = self.finish()
+        self.assertEqual(said, [{"kind": "typed", "text": "Look at the map.", "session_id": "s1"},
+                                {"kind": "stop", "scope": "reply", "session_id": "s1"},
+                                {"kind": "stop", "scope": "everything", "session_id": "s1"},
+                                {"kind": "typed", "text": "Don't stop the server, please.", "session_id": "s1"},
+                                {"kind": "unsent", "text": "It came back. Now go.", "typed": True}])
+        end = time.monotonic() + 5
+        while not apart.asked(self.folder) and time.monotonic() < end:
+            time.sleep(0.05)
+        self.assertEqual(apart.asked(self.folder), ["stop --all"])   # the made-up workers
+
+    def test_with_an_older_mod_nothing_is_lost(self):
+        self.tell("hello", session_id="s1")
+        self.write("Look at the map.")
+        self.assertEqual(self.finish(), [{"kind": "unsent", "text": "Look at the map.", "typed": True}])
+
+
+if __name__ == "__main__":
+    unittest.main()

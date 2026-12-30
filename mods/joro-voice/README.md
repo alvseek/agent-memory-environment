@@ -1,6 +1,6 @@
 # joro-voice
 
-A Claude Code mod to talk to a conversation while you work in another app. Hold Caps Lock, speak, let go; or tap it, speak, and tap again. A small bar at the top right shows who has the PC, what you said and the latest reply. Windows only.
+A Claude Code mod to talk to a conversation, or type to it, while you work in another app. Hold Caps Lock, speak, let go; or tap it, speak, and tap again. Alt + Caps Lock opens a small box to type in. A small bar at the top right shows who has the PC, what you said and the latest reply. Windows only.
 
 Speech is recognized on this PC. Nothing you say leaves it as sound, and no sound is written to disk; the recognized text goes to your conversation like typed text. A conversation is written to a file only if you open it [for reading](#reading-the-whole-reply).
 
@@ -14,6 +14,7 @@ Type `/talk` in the conversation that should hear you. `/talk` again, or `/talk 
 | Tap it, speak, tap again | The same, with your hand free meanwhile. For longer talk. |
 | The same with Shift | The words go into Claude's text box, where you can change them, and are not sent. |
 | Ctrl + Caps Lock | Opens the conversation for reading. |
+| Alt + Caps Lock | Opens a box below the bar [to type in](#typing-instead-of-speaking). |
 | Say "cancel" | What you said before it is dropped. |
 | Say "stop" | The running command and the reply end. Background work and Einherjar's workers go on. The Bridge halts too if an agent has reserved the PC, or if that is not known. |
 | Say "stop everything" | The same, and the background commands and agents of this conversation end too. The Bridge always halts, and every worker of Einherjar's on this PC is interrupted; they stay open. |
@@ -38,7 +39,7 @@ Your words join the running reply when its running step ends, and that can take 
 - A press shorter than 0.35 seconds is a tap, a longer one a hold. Recording begins at the press either way, so no word is lost while that is still open.
 - While voice is on, Caps Lock never switches capitals or its light, and no app sees it. If capitals are on when voice starts, they are switched off first. When voice ends, also by a crash, the key works as usual.
 
-- Shift counts at the first press or at the last one, or at any moment while you hold the key, and you may let go of it at once. Ctrl and Shift themselves reach the app in front as usual; only Caps Lock is caught.
+- Shift counts at the first press or at the last one, or at any moment while you hold the key, and you may let go of it at once. Ctrl, Shift and Alt themselves reach the app in front as usual; only Caps Lock is caught.
 
 ### After a tap
 
@@ -62,6 +63,18 @@ A very short press, silence or noise sends nothing.
 With Shift, the words land in the text box of this conversation, at the cursor. What you typed there stays. The focus does not move: click the box when you want to change something, then press Enter as usual. Words sent that way are your typing and carry no `[spoken]`.
 
 If the box cannot take them, because the conversation is not visible or Claude shows a question, they wait in the bar as "Not sent".
+
+### Typing instead of speaking
+
+Alt + Caps Lock opens a text box below the bar, over whatever app you are in. Type, press Enter, and you are back in that app; the answer comes in the bar.
+
+- **Enter** sends, **Shift + Enter** makes a new line. The box grows up to ten lines and then scrolls.
+- **Esc,** the same key again, or a click into another window closes it. Your words stay in it for the next time, and the bar says so. They are kept only while voice is on: when it ends, they go to the chat as a notice, which the agent does not read.
+- **"stop", "stop everything" and "cancel"** do the same as spoken, when they are all you typed. Spoken words that wait as "Not sent" go on waiting, except after "cancel".
+- **The message is your typed text** and carries no `[spoken]`. If the conversation does not take it, it comes back into the box and the bar says why. Claude's own commands, such as `/compact`, work only in Claude's text box.
+- **An agent that controls the PC** pauses when you type, as after any key you press. It goes on when you say so.
+
+You can speak while the box is open, and Caps Lock alone, held or tapped, works as ever.
 
 ### Reading the whole reply
 
@@ -180,6 +193,7 @@ An accent is still harder than none: twelve such speakers reading 69 words each 
 - **A lone short word** gets a second look with a hint that names the commands and the words that sound like them, because a "stop" whose beginning is lost can come out as "then". Only a command can come of it. It adds up to a second to such a word. With it, three synthetic voices under hard conditions and a hundred real people gave no "stop", "stop everything" or "cancel" that the engine missed. The price: 14 of 228 other synthetic short words became a "stop", most of them "stock", "shop" and "stopped", but none of 190 from real people.
 - **A quick "stop"** often has a vowel that changes too fast for a sure pitch. So a short sound that is only perhaps a voice goes to the engine too, while there are no words yet, and nothing but "stop", "stop everything" or "cancel" counts. Of 411 recordings of real people saying "stop", the check for a voice dropped 64; 61 of these now count. None of 480 single noises, such as a key, a click, a knock, a cough or a breath, became a command this way, and no other word of real people did. Synthetic words whose beginning was cut off did: "stopped" three times and "top" twice.
 - **Stop** goes to the conversation at once. Beside that, the program asks the Bridge whether a task has the PC, and halts it if so; a slow Bridge delays nothing. In the conversation, the running tool is answered with "Stopped by the user" and then the turn is ended; ending only the turn would leave the command running.
+- **The text box** is a window of its own, because the bar never takes the keyboard. Windows lets a program come to the front only after input of its own, so it first sends a mouse move of no distance. It gives the keyboard back when you let go of Enter or Esc: a held key repeats, and the app would get the rest. The app has seen Alt go down, and would open its menu if nothing came before Alt goes up; so it gets a key code that belongs to no key.
 - **The bar** is drawn with Windows' own functions. Tk activates its first window by itself, and that took the keyboard from the app in front.
 - **Waiting** is known from the client's answer to the mod's own call: it comes at the moment the words enter the conversation, and it is a refusal when they are dropped. Words without an answer after 0.4 seconds are shown as waiting.
 - **After a trim** the client puts every row that was kept into the conversation again: first a boundary row, then these. A real reply comes only from a model request, and none runs meanwhile. So from the boundary until the next request, replies are old ones and go neither to the bar nor to the page. No texts are compared for that.
@@ -201,7 +215,9 @@ An accent is still harder than none: twelve such speakers reading 69 words each 
 
 - The microphone opens when you press the key, never before. Wait for "Listening", or the first word can be lost.
 - Windows does not show keys to other programs while a window running as administrator is in front. The talk key does nothing there, and that window gets it: Caps Lock switches capitals there.
-- Pressing Ctrl or Shift is a key press by hand for the Bridge, which knows only the talk key itself. If an agent is using the PC, either combination pauses it.
+- Pressing Ctrl, Shift or Alt is a key press by hand for the Bridge, which knows only the talk key itself, and so is what you type in the box. If an agent is using the PC, any of these pauses it. When the bar asks "Did you mean to take over?", say no; typing it is a hand on the keyboard again.
+- Over a game that owns the screen exclusively the text box is not for use: the game may minimize, or cover it. Use borderless window mode.
+- On a keyboard whose right Alt is AltGr, use the left one: Windows takes the other for Ctrl + Alt, and that opens the page.
 - What the client does with waiting words was measured with Claude Code 2.1.357, and the reasons it gives are recognized by their wording. With another wording the words still come back, only the advice is missing.
 - When a typed and a spoken message wait together, the client may let the typed one in first and give the spoken one a reply of its own.
 - When several VS Code windows are open, the page opens in the one used last.
@@ -218,7 +234,7 @@ An accent is still harder than none: twelve such speakers reading 69 words each 
 ```powershell
 claude plugin validate mods/joro-voice
 claude plugin test mods/joro-voice
-python -m unittest tests.test_joro_voice_speech tests.test_joro_voice_bar_drawing tests.test_joro_voice_installer
+python -m unittest tests.test_joro_voice_speech tests.test_joro_voice_bar_drawing tests.test_joro_voice_box tests.test_joro_voice_installer
 $env:JORO_LIVE = "1"; python -m unittest tests.test_joro_voice_live -v     # real sessions, costs tokens
 
 # With the real engine and synthetic speech; none of these opens the microphone or catches a key
@@ -227,6 +243,7 @@ python tests/joro_voice/measure.py $env:TEMP\joro-speech
 $env:JORO_VOICE_WAV = "$env:TEMP\joro-speech"; python -m unittest tests.test_joro_voice_whole -v
 # To try another engine folder or model first: JORO_VOICE_ENGINE, JORO_VOICE_MODEL
 python tests/joro_voice/bar_picture.py bar.png 1.75 "**Done**. It works."   # draws the bar into a file and shows nothing
+python tests/joro_voice/box_check.py                                       # opens the text box ten times and takes the keyboard meanwhile
 python tests/joro_voice/bar_check.py                                       # shows the bar for a second; do not switch windows meanwhile
 ```
 
@@ -238,6 +255,7 @@ python tests/joro_voice/bar_check.py                                       # sho
 | `speech/listen.py`, `speech/words.py` | When to ask the engine, and where to cut; what the words mean |
 | `speech/sound.py`, `speech/talk_key.py` | Microphone and voice check; the key |
 | `speech/chime.py`, `speech/journal.py` | The sound at an end that was not yours; why each listening ended |
+| `speech/box.py` | The text box at the bar, and handing the keyboard over and back |
 | `speech/engine.py`, `speech/bridge.py`, `speech/bar.py`, `speech/panel.py`, `speech/editor.py`, `speech/windows.py` | The engine's process, the Bridge, the bar and its window, opening the page, and other calls to Windows |
 
 It needs Python 3.12 or newer and no packages: Windows itself records, catches the key and shows the window.

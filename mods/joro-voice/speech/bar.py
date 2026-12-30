@@ -72,8 +72,8 @@ def shortened(parts, most):
 class View:
     """What the bar shows. Knows nothing of windows."""
 
-    def __init__(self, idle_seconds=12, read_key="", reply_seconds=60):
-        self._idle, self._read_key, self._reply_seconds = idle_seconds, read_key, reply_seconds
+    def __init__(self, idle_seconds=12, read_key="", reply_seconds=60, write_key=""):
+        self._idle, self._read_key, self._reply_seconds, self._write_key = idle_seconds, read_key, reply_seconds, write_key
         self._changed = 0.0
         self._reply_until = 0.0  # he may still be reading it
         self.control, self.said, self.reply, self.note = None, "", "", ""
@@ -82,6 +82,8 @@ class View:
         self.is_open = False     # the microphone delivers sound
         self.to_box = False      # the words go into the text box
         self.unsent = ""         # words that wait for a tap
+        self.is_writing = False  # the text box is open
+        self.has_draft = False   # it is closed, and there are words in it
         self.waiting = 0         # sentences that are sent and not in the conversation yet
 
     def change(self, now, **values):
@@ -96,11 +98,11 @@ class View:
             self._reply_until = 0.0  # he goes on, so he has read it
 
     def _shown(self):
-        return bridge.describe(self.control), self.said, self.reply, self.note, self.question, self.listening, self.is_open, self.to_box, self.unsent, self.waiting
+        return bridge.describe(self.control), self.said, self.reply, self.note, self.question, self.listening, self.is_open, self.to_box, self.unsent, self.waiting, self.is_writing, self.has_draft
 
     def is_small(self, now):
         is_asking = bool(self.control) and self.control.get("state") == "checking_with_user"
-        return not self.listening and not self.unsent and not self.waiting and not self.question and not is_asking \
+        return not self.listening and not self.is_writing and not self.unsent and not self.waiting and not self.question and not is_asking \
             and now - self._changed > self._idle and now >= self._reply_until
 
     def listening_line(self):
@@ -114,6 +116,9 @@ class View:
             return {"pressed": "Listening", "hold": "Listening while you hold. Let go to send",
                     "tap": "Listening until you tap again. That sends it"}[self.listening]
         return "Not sent. Tap to send, or hold to add more or to say cancel" if self.unsent else ""
+
+    def draft_line(self):
+        return f"You typed something and did not send it. {self._write_key} opens it" if self.has_draft and not self.is_writing else ""
 
     def waiting_line(self):
         """Only what is known. When they are in, this goes away; whether Claude read them, nobody can say."""
@@ -150,6 +155,7 @@ class Window:
         import panel
         self._panel, self._windows, self._view, self._clock, self._which = panel, windows, view, clock, which
         self._window, self._drawn = panel.Panel(_BACK), None
+        self._height = 0
         self.handle = self._window.handle
 
     def draw(self):
@@ -163,6 +169,14 @@ class Window:
         self._drawn = state
         width, height, shapes = self._layout(scale, is_small)
         self._window.show(*place(work, scale, width, height), width, height, shapes)
+        self._height = height
+
+    def below(self):
+        """Where the text box goes: left, top and width, and the monitor's free area and scale."""
+        work, scale = self._windows.monitor(self._which)
+        width = round(WIDTH * scale)
+        left, top = place(work, scale, width, self._height)
+        return left, top + self._height + round(4 * scale), width, work, scale
 
     def _layout(self, scale, is_small):
         view, panel = self._view, self._panel
@@ -181,6 +195,7 @@ class Window:
         top = unit(4)
         for text, fill, size, weight in ((who, COLOURS[colour], 13, True), (view.question, COLOURS["pink"], 15, True), (view.listening_line(), signal, 14, False),
                                          (view.note, COLOURS["yellow"], 13, False), (view.said_line(), _TEXT, 15, False),
+                                         (view.draft_line(), COLOURS["yellow"], 13, False),
                                          (view.waiting_line(), COLOURS["yellow"], 13, False),
                                          (view.reply_parts(), _FAINT, 14, None), (view.more_line(), _LISTENING, 13, False)):
             if text:

@@ -80,6 +80,7 @@ user = _library("user32", {
     "InvalidateRect": (_I, _W, _POINTER, _I), "UpdateWindow": (_I, _W),
     "BeginPaint": (_H, _W, ctypes.POINTER(_Paint)), "EndPaint": (_I, _W, ctypes.POINTER(_Paint)),
     "FillRect": (_I, _H, ctypes.POINTER(wintypes.RECT), _H), "DrawTextW": (_I, _H, wintypes.LPCWSTR, _I, ctypes.POINTER(wintypes.RECT), _U),
+    "TranslateMessage": (_I, ctypes.POINTER(wintypes.MSG)), "LoadCursorW": (_H, _H, _POINTER),
     "PeekMessageW": (_I, ctypes.POINTER(wintypes.MSG), _W, _U, _U, _U), "DispatchMessageW": (ctypes.c_ssize_t, ctypes.POINTER(wintypes.MSG)),
 })
 gdi = _library("gdi32", {
@@ -142,24 +143,29 @@ def broken(parts, width, wide):
 class Panel:
     """Belongs to the thread that makes it, which must call `pump` often."""
 
+    _traits, _style = sum(_TRAITS.values()), 0x80000000  # WS_POPUP
+    _all = []                    # that are open; one pump serves all windows of a thread
+
     def __init__(self, ground):
         self._ground, self._shapes, self._size, self._fonts = ground, [], (1, 1), {}
         self._procedure = _PROCEDURE(self._answer)  # must live as long as the window
         self._module = kernel.GetModuleHandleW(None)
         self._name = f"joro-voice-{id(self)}"
-        if not user.RegisterClassW(ctypes.byref(_Class(procedure=self._procedure, instance=self._module, name=self._name))):
+        if not user.RegisterClassW(ctypes.byref(_Class(procedure=self._procedure, instance=self._module, name=self._name,
+                                                         cursor=user.LoadCursorW(None, 32512)))):
             raise ctypes.WinError(ctypes.get_last_error())
-        style = sum(_TRAITS.values())
-        self.handle = user.CreateWindowExW(style, self._name, "joro-voice", 0x80000000, 0, 0, 1, 1, None, None, self._module, None)  # WS_POPUP
+        traits = self._traits
+        self.handle = user.CreateWindowExW(traits, self._name, "joro-voice", self._style, 0, 0, 1, 1, None, None, self._module, None)
         if not self.handle:
             raise ctypes.WinError(ctypes.get_last_error())
         # All before it is shown for the first time.
-        if user.GetWindowLongPtrW(self.handle, -20) & style != style or \
+        if user.GetWindowLongPtrW(self.handle, -20) & traits != traits or \
                 not user.SetLayeredWindowAttributes(self.handle, 0, _ALPHA, 2) or \
                 not user.SetWindowDisplayAffinity(self.handle, _NOT_IN_PICTURES):
             error = ctypes.WinError(ctypes.get_last_error())
             self.close()
             raise error
+        self._all.append(self)
 
     def _answer(self, window, message, first, second):
         if message == 0x000F:    # WM_PAINT
@@ -252,13 +258,21 @@ class Panel:
         user.InvalidateRect(self.handle, None, False)
         user.UpdateWindow(self.handle)
 
-    @staticmethod
-    def pump():
+    def takes(self, message):
+        """Whether this message goes no further. The bar gets no keys."""
+        return False
+
+    @classmethod
+    def pump(cls):
         message = wintypes.MSG()
         while user.PeekMessageW(ctypes.byref(message), None, 0, 0, 1):
-            user.DispatchMessageW(ctypes.byref(message))
+            if not any(each.takes(message) for each in tuple(cls._all)):
+                user.TranslateMessage(ctypes.byref(message))
+                user.DispatchMessageW(ctypes.byref(message))
 
     def close(self):
+        if self in self._all:
+            self._all.remove(self)
         if self.handle:
             user.DestroyWindow(self.handle)
             self.handle = None

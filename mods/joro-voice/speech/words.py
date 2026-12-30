@@ -73,6 +73,11 @@ def interpret(text, is_last_alone=False):
     return Meaning("".join(kept).strip(), stop, is_cancelled, stops, last_stop, has_cancel, "".join(dropped).strip())
 
 
+def command(text):
+    """What a typed text means when it is nothing but a command: "reply" or "everything" to stop, "cancel", or None."""
+    return "everything" if _is(_EVERYTHING, text) else "reply" if _is(_STOP, text) else "cancel" if _is(_CANCEL, text) else None
+
+
 # ---- a second look at one short word ---------------------------------------------------------
 # Whisper guesses at a lone short word: a "stop" whose beginning is lost becomes "then" or "job".
 # Its server knows no list of allowed words, but it leans towards the words of its hint.

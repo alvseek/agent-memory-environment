@@ -224,6 +224,32 @@ class KeyTests(unittest.TestCase):
                 self.press(UP, 6)
                 self.assertEqual(self.seen[1:], [("down", 5), ("up", 6)])
 
+    def test_with_alt_he_types_and_starts_no_listening(self):
+        written = []
+        key = talk_key.KeyRule(CAPS_LOCK, lambda at, to_box: self.seen.append("down"), lambda at: self.seen.append("up"), lambda: self.seen.append("read"),
+                               clock=lambda: self.now, is_down=lambda code: self.is_down(code), on_write=lambda: written.append(1),
+                               on_shift=lambda: self.seen.append("shift"))
+        for alt in (0xA4, 0xA5):
+            self.assertFalse(key.handle(alt, 0x0104, 0))            # Alt itself is the app's, whole
+            caught = [key.handle(CAPS_LOCK, message, 0) for message in (0x0104, 0x0104, 0x0105)]
+            self.assertFalse(key.handle(0xA0, DOWN, 0) or key.handle(0xA0, UP, 0) or key.handle(alt, UP, 0))
+            self.assertEqual(caught, [True] * 3)
+        self.assertEqual((written, self.seen), ([1, 1], []))
+        key.handle(CAPS_LOCK, DOWN, 0)                              # alone it talks, as always
+        key.handle(CAPS_LOCK, UP, 0)
+        self.assertEqual((written, self.seen), ([1, 1], ["down", "up"]))
+        key.handle(0xA4, 0x0104, 0)
+        self.is_down = lambda code: False                           # Alt was let go while Windows showed a secure screen
+        key.handle(CAPS_LOCK, DOWN, 0)
+        self.assertEqual((len(written), self.seen[-1]), (2, "down"))
+
+    def test_ctrl_and_alt_together_read(self):
+        """Right Alt is both on some keyboards."""
+        self.press(DOWN, key=0xA2)
+        self.press(0x0104, key=0xA5)
+        self.press(DOWN, 1)
+        self.assertEqual(self.seen, ["read"])
+
     def test_with_shift_the_words_go_into_the_text_box(self):
         self.press(DOWN, key=0xA0)
         self.assertTrue(self.press(DOWN, 1))
@@ -1309,10 +1335,10 @@ class BarTests(unittest.TestCase):
                 self.assertEqual(self.parts(text), parts)
 
     def test_asterisks_that_are_no_pair_make_nothing_bold_and_are_not_shown(self):
-        for text, words in (("**Done. It works.", "Done. It works."), ("2 ** 3 ** 4", "2 3 4"), ("Give it `**options` and `**more`.", "Give it options and more."),
+        for text, plain in (("**Done. It works.", "Done. It works."), ("2 ** 3 ** 4", "2 3 4"), ("Give it `**options` and `**more`.", "Give it options and more."),
                             ("Nothing **** here", "Nothing here"), ("******Done", "Done")):
             with self.subTest(text=text):
-                self.assertEqual(self.parts(text), ((words, False),))
+                self.assertEqual(self.parts(text), ((plain, False),))
 
     def test_the_limit_inside_a_bold_part_leaves_no_asterisks(self):
         for before in range(bar.REPLY_MOST - 12, bar.REPLY_MOST + 3):  # the cut wanders through the whole bold part
@@ -1570,6 +1596,55 @@ class ProgramTests(unittest.TestCase):
         slow.set()
         self.program.wait()
         self.assertEqual(self.posts, ["stop"])
+
+    # ---- what he types -----------------------------------------------------------------------
+    def type(self, text):
+        self.program.told({"kind": "hello", "session_id": "s1", "typed": True})
+        self.program.typed(text)
+        self.program.wait()
+
+    def test_typed_words_go_out_as_typed(self):
+        self.type("Yes.\nLook at a_b.py")
+        self.assertEqual(self.sent, [{"kind": "typed", "text": "Yes.\nLook at a_b.py", "session_id": "s1"}])
+        self.assertEqual(self.view.said_line(), "Yes. Look at a_b.py")
+
+    def test_typed_commands_do_the_same_as_spoken_ones(self):
+        for text, kinds in (("stop", ["stop"]), ("Stop.", ["stop"]), ("STOP EVERYTHING", ["stop"]), ("cancel", []), ("Cancel!", []),
+                            ("Stop. Use the other file.", ["typed"]), ("Don't stop", ["typed"]), ("press cancel", ["typed"]), ("stop\nthe server", ["typed"])):
+            with self.subTest(text):
+                self.sent.clear()
+                self.type(text)
+                self.assertEqual([each["kind"] for each in self.sent], kinds)
+        self.sent.clear()
+        self.type("stop everything")
+        self.assertEqual(self.sent[0]["scope"], "everything")
+
+    def test_spoken_words_that_wait_go_on_waiting_unless_he_types_cancel(self):
+        self.finish(words.Meaning("Open the map."), purpose="keep")
+        self.type("Something else.")
+        self.type("stop")
+        self.assertEqual(([each["kind"] for each in self.sent], self.view.unsent), (["typed", "stop"], "Open the map."))
+        self.type("cancel")
+        self.assertEqual((self.view.unsent, self.told()), ("", []))
+        self.assertIn("Cancelled", self.view.said)
+
+    def test_typed_words_that_come_back_go_into_the_box_and_never_become_spoken(self):
+        back = []
+        self.program.put_back = back.append
+        self.program.told({"kind": "undrafted", "text": "Open the map.", "typed": True, "why": "Claude was stopped."})
+        self.assertEqual((back, self.view.unsent, self.view.note, self.view.has_draft), (["Open the map."], "", "Claude was stopped.", True))
+
+    def test_the_bar_tells_of_words_in_the_closed_box(self):
+        view = bar.View(idle_seconds=12, write_key="Alt + Caps Lock")
+        view.change(0, is_writing=True)
+        self.assertEqual((view.is_small(9999), view.draft_line()), (False, ""))
+        view.change(10_000, is_writing=False, has_draft=True)
+        self.assertIn("Alt + Caps Lock", view.draft_line())
+        self.assertTrue(view.is_small(10_013))      # they wait without holding the bar open
+
+    def test_when_voice_ends_the_typed_words_are_told(self):
+        self.program.leave(" Half a thought\n")
+        self.assertEqual(self.sent, [{"kind": "unsent", "text": "Half a thought", "typed": True}])
 
     # ---- the takeover question -------------------------------------------------------------
     def test_yes_and_no_answer_the_takeover_question_only_while_it_is_asked(self):

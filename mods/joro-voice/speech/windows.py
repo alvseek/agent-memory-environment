@@ -5,6 +5,9 @@ from ctypes import wintypes
 import os
 import struct
 import threading
+import time
+
+import talk_key
 
 
 def _kernel():
@@ -124,11 +127,53 @@ def let_another_come_forward():
     Windows gives that right to whoever sent the last input. A mouse move of no distance is
     enough, and no listener ever sees it.
     """
-    user = ctypes.WinDLL("user32")
+    _send_the_last_input()
+    ctypes.WinDLL("user32").AllowSetForegroundWindow(wintypes.DWORD(0xFFFFFFFF))
+
+
+def _send_the_last_input():
     event = (ctypes.c_byte * ctypes.sizeof(_KeyInput))()   # INPUT_MOUSE is 0, and so is its distance
     event[20] = 1                                          # dwFlags: MOUSEEVENTF_MOVE
-    user.SendInput(1, event, ctypes.sizeof(event))
-    user.AllowSetForegroundWindow(wintypes.DWORD(0xFFFFFFFF))
+    ctypes.WinDLL("user32").SendInput(1, event, ctypes.sizeof(event))
+
+
+# ---- the keyboard, from one window to another ----------------------------------------------------
+_ALT, _NO_KEY = 0x12, 0xE8       # Windows gives this second code to no key
+
+
+def in_front():
+    """The window he works in, or None."""
+    user = ctypes.WinDLL("user32")
+    user.GetForegroundWindow.restype = wintypes.HWND
+    return user.GetForegroundWindow()
+
+
+def hide_alt_from_the_app():
+    """An app that sees Alt go down and up with nothing between opens its menu, and it does not see the
+    caught talk key. So it gets a key that means nothing, with the Bridge's own mark: no hand pressed it."""
+    if is_down(_ALT):
+        for is_up in (False, True):
+            send_key(_NO_KEY, is_up, talk_key.BRIDGE_TAG)
+
+
+def bring_forward(window, pump, seconds=0.3):
+    """Gives our own window the keyboard. False when Windows did not do it in time."""
+    _send_the_last_input()
+    ctypes.WinDLL("user32").SetForegroundWindow(wintypes.HWND(window))
+    end = time.monotonic() + seconds
+    while in_front() != window:
+        if time.monotonic() > end:
+            return False
+        pump()
+        time.sleep(0.005)
+    return True
+
+
+def give_back(window):
+    """Only the window in front may do this. One that is gone or minimized stays so, and Windows chooses."""
+    user = ctypes.WinDLL("user32")
+    if user.IsWindow(wintypes.HWND(window)) and not user.IsIconic(wintypes.HWND(window)):
+        user.SetForegroundWindow(wintypes.HWND(window))
 
 
 # ---- monitors --------------------------------------------------------------------------------

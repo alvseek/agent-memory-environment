@@ -1,4 +1,4 @@
-"""The talk key: caught before any app sees it. Of other keys only Ctrl and Shift matter, and only while held."""
+"""The talk key: caught before any app sees it. Of other keys only Ctrl, Shift and Alt matter, and only while held."""
 
 import ctypes
 from ctypes import wintypes
@@ -17,7 +17,7 @@ _LOST_AFTER = 2.0            # seconds without a repeat, after which another pre
 
 _NAMES = {"capslock": "Caps Lock", "ctrlleft": "left Ctrl", "ctrlright": "right Ctrl", "shiftleft": "left Shift",
           "shiftright": "right Shift", "altleft": "left Alt", "altright": "right Alt"}
-_CTRL, _SHIFT = {0xA2, 0xA3}, {0xA0, 0xA1}
+_CTRL, _SHIFT, _ALT = {0xA2, 0xA3}, {0xA0, 0xA1}, {0xA4, 0xA5}
 
 
 def spoken_name(name):
@@ -57,21 +57,22 @@ class KeyRule:
     The press, its repeats and the release are all caught, so Caps Lock never switches capitals.
     `on_down(time, to_box)` and `on_up(time)` begin and end a press; with Shift held, `to_box` is
     True. `on_shift()` tells of a Shift that comes while the key is held, because two keys pressed
-    together arrive in either order. With Ctrl held there is only `on_read()`.
+    together arrive in either order. With Ctrl held there is only `on_read()`,
+    and with Alt only `on_write()`.
 
-    Ctrl and Shift themselves always pass whole, so none can be left hanging in an app. This rule
-    only remembers which of the four are held by hand, and asks Windows (`is_down`) again before
+    Ctrl, Shift and Alt themselves always pass whole, so none can be left hanging in an app. This rule
+    only remembers which of the six are held by hand, and asks Windows (`is_down`) again before
     it relies on one, because a release can be missed.
     """
 
     def __init__(self, code, on_down, on_up, on_read, clock=time.monotonic, is_down=lambda code: True,
-                 on_shift=lambda: None):
+                 on_shift=lambda: None, on_write=lambda: None):
         self._code, self._on_down, self._on_up, self._on_read = code, on_down, on_up, on_read
-        self._on_shift = on_shift
+        self._on_shift, self._on_write = on_shift, on_write
         self._clock, self._is_down = clock, is_down
         self._last = 0.0
         self._modifiers = set()
-        self._is_reading = False
+        self._is_other = False   # this press reads or writes, and does not talk
         self.is_held = False
 
     def _has(self, modifiers):
@@ -81,24 +82,27 @@ class KeyRule:
         if tag == BRIDGE_TAG:
             return False
         if code != self._code:
-            if code in _CTRL or code in _SHIFT:
+            if code in _CTRL | _SHIFT | _ALT:
                 (self._modifiers.add if message in _DOWN else self._modifiers.discard)(code)
-                if code in _SHIFT and message in _DOWN and self.is_held and not self._is_reading:
+                if code in _SHIFT and message in _DOWN and self.is_held and not self._is_other:
                     self._on_shift()
             return False
         now = self._clock()
         if message in _DOWN:
             if not self.is_held or now - self._last > _LOST_AFTER:
-                self.is_held, self._is_reading = True, self._has(_CTRL)
-                if self._is_reading:
+                self.is_held, self._is_other = True, True
+                if self._has(_CTRL):
                     self._on_read()
+                elif self._has(_ALT):
+                    self._on_write()
                 else:
+                    self._is_other = False
                     self._on_down(now, self._has(_SHIFT))
             self._last = now
             return True
         if message in _UP and self.is_held:
             self.is_held = False
-            if not self._is_reading:
+            if not self._is_other:
                 self._on_up(now)
             return True
         return False

@@ -1,18 +1,19 @@
-"""joro-voice's speech program: hold a key and speak, or tap it, speak and tap again.
+"""joro-voice's speech program: hold a key and speak, or tap it, speak and tap again. Or type, in a box at the bar.
 
 The Claude Code mod starts it and talks to it over its input and output, one JSON object a line.
 
-  in   {kind: "hello", session_id}                 whose voice this is; again when the id changes
+  in   {kind: "hello", session_id, typed}           whose voice this is; again when the id changes. `typed`: it takes typed words
        {kind: "show", path}                         open this file for reading
-       {kind: "undrafted", text, why}               the text box or the conversation did not take these words
+       {kind: "undrafted", text, why, typed?}       the text box or the conversation did not take these words
        {kind: "waiting", count}                     so many sentences are sent and not in the conversation yet
        {kind: "reply"|"status"|"question"|"warning", text, from?}   shown in the bar
   out  {kind: "ready"}                              the engine is loaded
        {kind: "heard", text, session_id}            a sentence for the conversation
+       {kind: "typed", text, session_id}            what he typed in the box at the bar, without mistakes of recognition
        {kind: "draft", text, session_id}            a sentence for Claude's text box
        {kind: "open"}                               he wants to read the conversation
        {kind: "stop", scope: "reply"|"everything", session_id}
-       {kind: "unsent", text}                       he said it and it is not sent; shown to the person
+       {kind: "unsent", text, typed?}               he said or typed it and it is not sent; shown to the person
        {kind: "problem", text}                      shown to the person
        {kind: "moved"}                              another conversation took voice; this ends
 
@@ -30,6 +31,7 @@ import threading
 import time
 
 import bar
+import box
 import bridge
 import chime
 import editor
@@ -60,6 +62,8 @@ class Conversation:
         self._purposes = deque()          # of the listenings that ended and whose text is still to come
         self._live, self._unsent_since = "", 0.0
         self.open_file = lambda path: editor.open_file(options.editor, path)
+        self.put_back = lambda text: None  # into the box where he types
+        self._takes_typed = False
 
     def _show(self, **values):
         self._view.change(self._clock(), **values)
@@ -78,7 +82,7 @@ class Conversation:
         """A line from the mod."""
         kind, text = message.get("kind"), str(message.get("text", ""))
         if kind == "hello":
-            self._session = str(message["session_id"])
+            self._session, self._takes_typed = str(message["session_id"]), message.get("typed") is True
         elif kind == "reply":
             self._show(reply=text)
         elif kind in ("status", "question", "warning"):
@@ -86,7 +90,10 @@ class Conversation:
         elif kind == "waiting":
             self._show(waiting=int(message["count"]))
         elif kind == "undrafted":
-            self._keep(text)
+            if message.get("typed"):
+                self._return_typed(text)
+            else:
+                self._keep(text)
             self._show(note=str(message.get("why", "")))
         elif kind == "show":
             try:
@@ -172,6 +179,29 @@ class Conversation:
         else:
             self._show(said="That question is no longer open, so nothing was done.")
 
+    # ---- what he types -------------------------------------------------------------------------
+    def writes(self, is_open, text=""):
+        """The box opened, or closed with this text in it."""
+        self._show(is_writing=is_open, has_draft=bool(text.strip()))
+
+    def typed(self, text):
+        """A command only when it is all he typed. Words he spoke and did not send go on waiting, except after "cancel"."""
+        command = words.command(text)
+        if command == "cancel":
+            self._show(unsent="", said="Cancelled. Nothing was sent.", note="")
+        elif command:
+            self.stopped(command)
+        elif not self._takes_typed:
+            self._return_typed(text)
+            self._show(note="Not sent: this window still runs the older voice mod. Reload it, then switch voice on again.")
+        else:
+            self._show(said=text, note="")
+            self._send({"kind": "typed", "text": text, "session_id": self._session})
+
+    def _return_typed(self, text):
+        self.put_back(text)
+        self._show(has_draft=True)
+
     # ---- words that are not sent ---------------------------------------------------------------
     def _keep(self, text):
         if text:
@@ -203,14 +233,16 @@ class Conversation:
             self._tell_unsent(self._view.unsent)
             self._show(unsent="", note="What you had not sent is in the chat now.")
 
-    def leave(self):
-        """Voice ends."""
+    def leave(self, draft=""):
+        """Voice ends. `draft` is what he typed and did not send."""
         is_open = self._view.listening or any(purpose != "drop" for purpose in self._purposes)
         text = f"{self._view.unsent} {self._live if is_open else ''}".strip()
         self._purposes.clear()
         self._show(unsent="", listening=None, is_open=False)
         if text:
             self._tell_unsent(text)
+        if draft.strip():
+            self._send({"kind": "unsent", "text": draft.strip(), "typed": True})
 
     # ---- stop and problems ---------------------------------------------------------------------
     def stopped(self, scope):
@@ -291,6 +323,17 @@ class Program:
             self._is_open = True
             self.on_main(self._conversation.opened)()
 
+    # ---- the box where he types ----------------------------------------------------------------
+    def _write(self):
+        """Its key opens it, and closes it again."""
+        if self._box.is_open:
+            self._box.dismiss()
+            return
+        self._conversation.writes(True)
+        self._window.draw()              # the box stands below what the bar shows now
+        if not self._box.open(self._window.below()):
+            self._conversation.told({"kind": "warning", "text": "Windows did not let the text box come to the front. Press its key again."})
+
     # ---- other threads -----------------------------------------------------------------------
     def _read(self, lines):
         for line in lines:
@@ -339,7 +382,8 @@ class Program:
         refused = taken.get()
         if refused:
             raise refused
-        view = bar.View(self._options.idle_seconds, f"Ctrl + {talk_key.spoken_name(self._options.talk_key)}", self._options.reply_seconds)
+        view = bar.View(self._options.idle_seconds, f"Ctrl + {talk_key.spoken_name(self._options.talk_key)}", self._options.reply_seconds,
+                        f"Alt + {talk_key.spoken_name(self._options.talk_key)}")
         those = workers.Workers()
         self._conversation = Conversation(self.send, there, view, self._options, stop_workers=those.stop_all)
         self._gesture = gesture.Gesture(self, self._options, self._conversation.has_unsent, self._conversation.send_unsent)
@@ -349,11 +393,13 @@ class Program:
                                          self.on_main(lambda: self._gesture.fail(gesture.ENGINE)))
         rule = talk_key.KeyRule(code, self.on_main(self._gesture.down), self.on_main(self._gesture.up),
                                 self.on_main(self._conversation.read), is_down=windows.is_down,
-                                on_shift=self.on_main(self._gesture.shift))
+                                on_shift=self.on_main(self._gesture.shift), on_write=self.on_main(self._write))
         key = talk_key.Listener(rule)
-        watch = watch_workers = self._window = None
+        watch = watch_workers = self._window = self._box = None
         try:
             self._window = bar.Window(view, time.monotonic, self._options.monitor)
+            self._box = box.Box(self._conversation.typed, lambda: self._conversation.writes(False, self._box.text))
+            self._conversation.put_back = self._box.put_back
             watch = bridge.Watch(there, self.on_main(self._conversation.saw))
             watch_workers = workers.Watch(those, self.on_main(self._conversation.asked_by_worker))
             threading.Thread(target=self._read, args=(lines,), name="input", daemon=True).start()
@@ -363,12 +409,16 @@ class Program:
                 self._conversation.told({"kind": "warning", "text": "Capitals are still on. Switch voice off, press Caps Lock, and switch it on."})
             while not self._is_over:
                 self._turn()
-                time.sleep(0.02)
+                time.sleep(0.005 if self._box.is_open else 0.02)
         finally:
             self._is_over = True
             if self._recording:
                 self._note_end("keep", "voice ended")
-            self._conversation.leave()
+            if self._box:
+                self._box.dismiss()
+            self._conversation.leave(self._box.text if self._box else "")
+            if self._box:
+                self._box.close()
             if self._window:
                 self._window.close()
             if key.is_running:
@@ -405,6 +455,8 @@ class Program:
         self._conversation.tick()
         if warning:
             self._conversation.told({"kind": "warning", "text": warning})
+        if self._box.is_open:
+            self._box.turn(self._window.below())
         if is_news or warning or now >= self._next_draw:
             self._window.draw()
             self._next_draw = now + 0.25

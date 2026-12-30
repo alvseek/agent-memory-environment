@@ -1,6 +1,6 @@
 import type { EngineInterface, Register } from 'claude-code'
 import { fromRows, his, joined, MOST, onPage, page, withDelivered, type Exchange, type Part } from './reading'
-import { fitted, FROM_PERSON, leftRunning, line, linesOf, NOTE, refusal, spoken, whyBack, whyNot, wishOf, type FromSpeech, type ToSpeech } from './talk'
+import { fitted, FROM_PERSON, leftRunning, line, linesOf, NO_COMMAND, NOTE, refusal, spoken, whyBack, whyNot, wishOf, type FromSpeech, type ToSpeech } from './talk'
 
 // joro-voice connects one Claude Code conversation to the speech program, which
 // it starts as its own child process. Nothing listens for other programs.
@@ -202,9 +202,9 @@ const showWaiting = ($: Engine) => tell($, { kind: 'waiting', count: waiting.siz
  * moment they are in, and rejects it when it drops them; that is all that is
  * known, and nothing more is claimed.
  */
-async function say($: Engine, text: string) {
+async function say($: Engine, text: string, isSpoken: boolean) {
   await gather($)
-  const part: Part = { who: 'you', text, isSpoken: true }
+  const part: Part = { who: 'you', text, ...(isSpoken && { isSpoken }) }
   let isSettled = false
   $.clock.after(WAITING_MS, () => {
     if (isSettled) return
@@ -215,13 +215,13 @@ async function say($: Engine, text: string) {
   })
   void note($, part, true)
   try {
-    const sent = await $.prompt.submit({ text: spoken(text), asUser: true, ...(turn !== undefined && { wait: false }) })
+    const sent = await $.prompt.submit({ text: isSpoken ? spoken(text) : text, asUser: true, ...(turn !== undefined && { wait: false }) })
     if (sent.drop !== undefined) throw new Error(sent.drop)
     delete part.state
     isUnanswered = true
   } catch (error) {
     part.state = 'unsent'
-    await tell($, { kind: 'undrafted', text, why: whyBack(errorText(error)) })
+    await tell($, { kind: 'undrafted', text, why: whyBack(errorText(error), isSpoken), ...(!isSpoken && { typed: true }) })
   }
   isSettled = true
   if (waiting.delete(part)) await showWaiting($)
@@ -234,7 +234,11 @@ async function act($: Engine, message: FromSpeech) {
       if (voice) voice.isReady = true
       return
     case 'heard':
-      void say($, message.text) // not awaited: it may resolve only when the turn does
+      void say($, message.text, true) // not awaited: it may resolve only when the turn does
+      return
+    case 'typed':
+      if (message.text.startsWith('/')) return tell($, { kind: 'undrafted', text: message.text, typed: true, why: NO_COMMAND })
+      void say($, message.text, false)
       return
     case 'draft':
       return draft($, message.text)
@@ -243,7 +247,7 @@ async function act($: Engine, message: FromSpeech) {
     case 'stop':
       return stop($, message.scope)
     case 'unsent':
-      $.ui.log(`You said this, and it was not sent: ${message.text}`)
+      $.ui.log(`You ${message.typed ? 'typed' : 'said'} this, and it was not sent: ${message.text}`)
       return
     case 'problem':
       $.ui.log(`Voice: ${message.text}`)
@@ -299,12 +303,12 @@ async function switchOn($: Engine, origin: string): Promise<{ text: string; cont
   const mine: Voice = { child: token, session, isReady: false, isLeaving: false }
   voice = mine
   await gather($)
-  await tell($, { kind: 'hello', session_id: session })
+  await tell($, { kind: 'hello', session_id: session, typed: true })
   void goOn($, session).then(() => removeOld($)).catch(error => debug($, errorText(error)))
   $.clock.after(0, () => { void listen($, mine) }) // a timer, because this command must not wait for it
   return {
     text: 'Voice is on. The talk key is Caps Lock unless you changed it. Hold it, speak, and let go to send. ' +
-      'Or tap it, speak, and tap again to send; between the two taps you can pause as long as you like. With Shift the words go into the text box instead; Ctrl with the key opens the conversation for reading. Say "cancel" to send nothing, "stop" to end the reply, "stop everything" to end background work too.',
+      'Or tap it, speak, and tap again to send; between the two taps you can pause as long as you like. With Shift the words go into the text box instead; Ctrl with the key opens the conversation for reading, and Alt with the key a small box to type in. Say "cancel" to send nothing, "stop" to end the reply, "stop everything" to end background work too.',
     context: [NOTE],
   }
 }
@@ -352,7 +356,7 @@ export const register: Register = on => {
       const id = await $.session.id()
       if (voice && id !== voice.session) {
         voice.session = id
-        await tell($, { kind: 'hello', session_id: id })
+        await tell($, { kind: 'hello', session_id: id, typed: true })
       }
     }
     return next(e)

@@ -63,4 +63,8 @@ test('why words came back is told with what to do', async () => {
   expect(whyBack('the session was stopped and nobody has sent input since')).toContain('until you type')
   for (const each of ['removed from the queue', 'the session was stopped']) expect(whyBack(each)).toContain('Shift')
   expect(whyBack('odd')).toContain('odd')
+  for (const each of ['removed from the queue', 'the session was stopped', 'odd']) {
+    expect(whyBack(each, false)).toContain('back in the box')
+    expect(whyBack(each, false).includes('Shift')).toBe(false)
+  }
 })

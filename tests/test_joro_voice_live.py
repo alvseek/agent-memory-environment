@@ -209,6 +209,29 @@ def speak(root):
         s.close()
 
 
+def typed(root):
+    """Words typed in the box at the bar arrive without a mark. One that begins with a slash comes back and runs no command."""
+    s = Session(root, "typed", keep=True)
+    try:
+        s.voice_on()
+        s.speech(kind="open")
+        s.speech(kind="typed", text="Reply with just the word MELON.\nNothing else.")
+        s.wait(lambda: s.replies("MELON"), what="the reply in the bar")
+        s.wait(lambda: s.results(), 10, "the end of the turn")
+        s.speech(kind="typed", text="/talk off")
+        back = s.wait(lambda: s.told("undrafted"), 10, "the command that came back")[0]
+        assert back["text"] == "/talk off" and back["typed"] and "slash" in back["why"], back
+        s.speech(kind="typed", text="Did any message of mine in this conversation begin with [spoken]? Reply with just YES or NO.")
+        s.wait(lambda: s.replies("NO") or s.replies("YES"), what="the second reply")
+        page = Path(s.told("show")[0]["path"]).read_text(encoding="utf-8")
+        assert s.replies("NO") and not s.replies("YES"), s.told("reply")
+        assert "**You typed**" in page and "**You said**" not in page, page
+        assert not (s.folder / "ended.txt").exists(), "a typed slash ran a command"
+        return "no mark; '/talk off' came back and ran nothing"
+    finally:
+        s.close()
+
+
 def stop_bash(root):
     s = Session(root, "stop_bash")
     try:
@@ -647,7 +670,7 @@ def nobody_there(root):
         s.close()
 
 
-SCENARIOS = {each.__name__: each for each in (speak, stop_bash, stop_powershell, stop_mcp, stop_agent, stop_everything, join_turn, waits, stop_button, stop_while_waiting, turn_ends_first, compacted, trimmed, during_compaction,
+SCENARIOS = {each.__name__: each for each in (speak, typed, stop_bash, stop_powershell, stop_mcp, stop_agent, stop_everything, join_turn, waits, stop_button, stop_while_waiting, turn_ends_first, compacted, trimmed, during_compaction,
                                           trim_plain, trim_typed, trim_by_mod,
                                           off_and_on, text_box, read_page, first_paragraph, nobody_there)}
 

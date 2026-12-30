@@ -2,8 +2,13 @@
 
 An input line {"kind": "speak", "wav": path} holds the key while that file is "said". With "way": "tap" the key
 is tapped, the file is said, and silence follows until {"kind": "tap"} or the program ends the listening.
+
+Only on a desktop that nobody sees (unseen.py): {"kind": "write"} presses Alt and the key, {"kind": "type", "text"} writes
+into the box, and {"kind": "enter"} and {"kind": "esc"} press and release those keys there.
 """
 
+import ctypes
+from ctypes import wintypes
 import json
 import os
 from pathlib import Path
@@ -14,16 +19,21 @@ import time
 sys.path[:0] = [str(Path(__file__).resolve().parents[2] / "mods/joro-voice/speech"), str(Path(__file__).parent)]
 import apart  # noqa: E402
 import bar  # noqa: E402
+import box  # noqa: E402
 import chime  # noqa: E402
 import measure  # noqa: E402
 import sound  # noqa: E402
 import talk_key  # noqa: E402
+import unseen  # noqa: E402
 import voice  # noqa: E402
+import windows  # noqa: E402
 
 # Before anything starts: "stop everything" must not reach the real workers of this PC.
 apart.check(os.environ, json.loads(Path(sys.argv[1]).read_text(encoding="utf-8")).get("bridge_url"))
 os.environ["PYTHONUTF8"] = "1"
-rule, wav, said = None, None, threading.Event()
+rule, wav, said, typing = None, None, threading.Event(), None
+post = ctypes.WinDLL("user32").PostMessageW
+post.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
 
 
 class Key:
@@ -88,6 +98,55 @@ def speak(path, way="hold"):
     print(json.dumps({"kind": "released", "at": time.time()}), flush=True)
 
 
+class Box(box.Box):
+    """There is no window in front on such a desktop, but an active one for each thread."""
+
+    def __init__(self, *arguments):
+        global typing
+        super().__init__(*arguments)
+        typing = self
+
+    def open(self, area):
+        unseen.check()
+        windows._send_the_last_input = lambda: None
+        windows.send_key = lambda *_: None
+        windows.in_front = ctypes.WinDLL("user32").GetActiveWindow
+        windows.in_front.restype = wintypes.HWND
+        return super().open(area)
+
+
+def until(ready):
+    end = time.monotonic() + 5
+    while not ready():
+        assert time.monotonic() < end, "the box did not follow"
+        time.sleep(0.01)
+
+
+def write():
+    unseen.check()
+    was_open = typing.is_open
+    windows.is_down = lambda code: True
+    rule._is_down = windows.is_down
+    for code, message in ((0xA4, 0x104), (talk_key.CAPS_LOCK, 0x104), (talk_key.CAPS_LOCK, 0x105), (0xA4, 0x101)):
+        assert rule.handle(code, message, 0) == (code == talk_key.CAPS_LOCK)
+    until(lambda: typing.is_open != was_open)
+    time.sleep(0.05)
+
+
+def type_text(text):
+    unseen.check()
+    for letter in text:
+        post(typing._edit, 0x102, ord(letter), 0)
+    time.sleep(0.1)
+
+
+def press_there(code):
+    unseen.check()
+    post(typing._edit, 0x100, code, 1)
+    post(typing._edit, 0x101, code, 0xC0000001)
+    until(lambda: not typing.is_open)
+
+
 def lines():
     for line in real_input:
         message = json.loads(line)
@@ -95,11 +154,17 @@ def lines():
             speak(message["wav"], message.get("way", "hold"))
         elif message["kind"] == "tap":
             tap()
+        elif message["kind"] == "write":
+            write()
+        elif message["kind"] == "type":
+            type_text(message["text"])
+        elif message["kind"] in ("enter", "esc"):
+            press_there({"enter": 0x0D, "esc": 0x1B}[message["kind"]])
         else:
             yield line
 
 
-talk_key.Listener, sound.Recording = Key, Recording
+talk_key.Listener, sound.Recording, box.Box = Key, Recording, Box
 bar.place = lambda *_: (-6000, -6000)  # beside every monitor: a real bar may stand at the usual place
 talk_key.switch_capitals_off = lambda *_: True  # sends no real key
 chime.play = lambda: print(json.dumps({"kind": "sound"}), flush=True)  # plays nothing

@@ -6,17 +6,18 @@ export type FromSpeech =
   | { kind: 'ready' }
   | { kind: 'heard'; text: string; session_id: string }
   | { kind: 'stop'; scope: 'reply' | 'everything'; session_id: string }
+  | { kind: 'typed'; text: string; session_id: string }
   | { kind: 'draft'; text: string; session_id: string }
   | { kind: 'open' }
-  | { kind: 'unsent'; text: string }
+  | { kind: 'unsent'; text: string; typed?: boolean }
   | { kind: 'problem'; text: string }
   | { kind: 'moved' }
 
 /** A line to the speech program. */
 export type ToSpeech =
-  | { kind: 'hello'; session_id: string }
+  | { kind: 'hello'; session_id: string; typed: true }
   | { kind: 'show'; path: string }
-  | { kind: 'undrafted'; text: string; why: string }
+  | { kind: 'undrafted'; text: string; why: string; typed?: true }
   | { kind: 'waiting'; count: number }
   | { kind: 'reply' | 'status' | 'question' | 'warning'; text: string; from?: string }
 
@@ -35,7 +36,7 @@ function parse(text: string): FromSpeech | undefined {
   const isKnown =
     kind === 'ready' || kind === 'moved' || kind === 'open' ||
     ((kind === 'problem' || kind === 'unsent') && isText(value.text)) ||
-    ((kind === 'heard' || kind === 'draft') && isText(value.text) && value.text.trim() !== '' && isText(value.session_id)) ||
+    ((kind === 'heard' || kind === 'typed' || kind === 'draft') && isText(value.text) && value.text.trim() !== '' && isText(value.session_id)) ||
     (kind === 'stop' && (value.scope === 'reply' || value.scope === 'everything') && isText(value.session_id))
   return isKnown ? (value as FromSpeech) : undefined
 }
@@ -82,8 +83,17 @@ export const whyNot = (refusal: string | undefined): string =>
       : refusal === 'no_composer' ? 'The conversation is not visible, so its text box could not take your words.'
         : 'The text box could not take your words.'
 
-/** Why the conversation did not take spoken words, from the client's own reason (2.1.357), and what he can do. */
-export function whyBack(reason: string): string {
+/** The client refuses it from a mod (2.1.357), because it would run a command. */
+export const NO_COMMAND = "Claude takes nothing from here that begins with a slash. Type commands in Claude's own text box. Your words are back in the box where you typed them."
+
+/** Why the conversation did not take his words, from the client's own reason (2.1.357), and what he can do. */
+export function whyBack(reason: string, isSpoken = true): string {
+  if (!isSpoken) {
+    const why = reason.includes('removed from the queue') ? 'Claude was stopped before it got these words.'
+      : reason.includes('session was stopped') ? 'Claude was stopped in its panel and takes no words from here until you type something there.'
+        : `Your words did not reach the conversation: ${reason}.`
+    return `${why} They are back in the box where you typed them.`
+  }
   if (reason.includes('removed from the queue')) {
     return 'Claude was stopped before it got these words. Tap with Shift to put them into its text box, or type something there first.'
   }
