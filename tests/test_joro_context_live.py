@@ -478,10 +478,10 @@ def backstop(root):
                 "forks": lab.forks(), "bodies": " ".join(c["arguments"]["body"] for c in lab.saves())}
 
 
-def backstop_saved_later(root):
+def backstop_saved_later(root, name="backstop_saved_later", env=BACKSTOP, settings=GUARD):
     """The forks of the backstop fail, so the part is saved from its file after a later message."""
-    lab = Lab(root, "backstop_saved_later", trim_at=60, keep=0.9)
-    with lab.session(env=BACKSTOP, settings=GUARD) as s:
+    lab = Lab(root, name, trim_at=60, keep=0.9)
+    with lab.session(env=env, settings=settings) as s:
         write_parts(s)
         s.ask(AWAKEN)
         lab.fill("L1")
@@ -496,6 +496,30 @@ def backstop_saved_later(root):
         time.sleep(1)
         return {"result": result, "failed": failed, "left": sorted(p.name for p in lab.file("").iterdir()),
                 "body": lab.saves()[0]["arguments"]["body"]}
+
+
+# Einherjar starts its workers with ask rules for every file tool, to hear of each use.
+ASK_ABOUT_FILES = {**GUARD, "permissions": {"ask": ["Read", "Edit", "Write", "NotebookEdit", "Glob", "Grep"]}}
+
+
+def saved_later_in_a_worker(root):
+    """The same in a worker of Einherjar's: its own rule must not make the save ask for its own file."""
+    return backstop_saved_later(root, "saved_later_in_a_worker", {**BACKSTOP, "EINHERJAR_WORKER": "ask"}, ASK_ABOUT_FILES)
+
+
+def saved_later_under_the_users_rule(root):
+    """The same rules in a normal conversation are the user's: the save asks, is refused here, and the file stays."""
+    lab = Lab(root, "saved_later_under_the_users_rule", trim_at=60, keep=0.9)
+    with lab.session(env=BACKSTOP, settings=ASK_ABOUT_FILES) as s:
+        write_parts(s)
+        s.ask(AWAKEN)
+        lab.fill("U1")
+        (s.folder / "crash-forks").touch()
+        s.ask(JOB, 90)
+        (s.folder / "crash-forks").unlink()
+        s.ask("Say OK.")
+        s.wait(lambda: any(fork for _, _, fork in asked_by(s)), 45, "the question of the save")
+        return {"asked": sorted({name for name, _, fork in asked_by(s) if fork})}
 
 
 def backstop_without_disk(root):
@@ -558,7 +582,7 @@ def worker_without_memory(root):
 
 SCENARIOS = {f.__name__: f for f in (
     awakened_in_parts, read_again, long_list, only_what_a_save_needs, rules_of_the_user, three_trims, backstop, typed_and_resumed, failed_save, ended_before_checkpoint, backstop_without_disk,
-    skipped_save, guard_alone, crashed_fork, without_forks, backstop_saved_later, lessons_to_file, spoken_retry, wrapped_up, worker_without_memory)}
+    skipped_save, guard_alone, crashed_fork, without_forks, backstop_saved_later, saved_later_in_a_worker, saved_later_under_the_users_rule, lessons_to_file, spoken_retry, wrapped_up, worker_without_memory)}
 
 
 @unittest.skipUnless(WANTED, "set JORO_LIVE=1 to run sessions that cost model tokens")
@@ -721,6 +745,14 @@ class LiveTests(unittest.TestCase):
         self.assertEqual(r["failed"], (1, 0, ["part-1.json", "part-1.md"]))
         self.assertEqual(r["left"], ["memory.json", "state.json"])
         self.assertIn(number_of("L1"), r["body"])
+
+    def test_a_save_in_a_worker_reads_its_own_file_without_a_question(self):
+        r = self.outcome("saved_later_in_a_worker")
+        self.assertEqual(r["left"], ["memory.json", "state.json"])
+        self.assertIn(number_of("L1"), r["body"])
+
+    def test_the_users_own_rule_on_files_still_asks(self):
+        self.assertEqual(self.outcome("saved_later_under_the_users_rule", may_ask=True), {"asked": ["Read"]})
 
     def test_typed_compact_saves_first_and_a_resume_keeps_the_count(self):
         r = self.outcome("typed_and_resumed")

@@ -13,7 +13,7 @@ The saving is done by a fork: a background copy of the conversation, with everyt
 | The save fails, or the fork crashes or skips it | Removes nothing, says so, and tries again after your next message, typed or spoken through joro-voice. |
 | A wrap-up has just finished | Starts no save and removes nothing, because the wrap-up saved it all. It goes by the calls: the wrap-up procedure was loaded and an episode saved after it. Your next message ends this. A part that still waits in a file is saved all the same. |
 | You type `/compact` | Does the same save and trim. Below 50% it trims about half of the conversation. Text after `/compact` is not used. |
-| Claude wants to compact by itself, near 90% | Writes the older part to a file, checks the file, starts a fork that still holds that part, and trims. The job goes on. If that fork fails, another one saves the part from the file when the job ends. |
+| Claude wants to compact by itself, near 85% | Writes the older part to a file, checks the file, starts a fork that still holds that part, and trims. The job goes on. If that fork fails, another one saves the part from the file when the job ends. |
 | No fork can be started | Asks the agent in the conversation itself, in a turn of its own. |
 | A session ends before that save | The file stays. The next conversation of the same agent in the same project saves it. Another agent only gets a notice. |
 
@@ -62,9 +62,9 @@ You approve the saves by installing the mod, so a save does not stop to ask for 
 | `get_memory`, `prepend_episode_entry` | The episode of the last checkpoint, or one that this save listed or created itself |
 | `edit_memory_metadata` | The same episodes, and only their tags |
 
-The agent may also read a raw part that is not in Munnin yet. Everything else asks as usual: other tools in the fork, the same tools in the conversation, and other subagents.
+A save may also use `Read`, `Write` and `Edit` on the mod's own files of its own conversation: the ones listed under [Files it keeps](#files-it-keeps), by their direct path. A path with `..`, a link that leads elsewhere, and another conversation's files still ask. Outside a save, the agent may read a raw part that is not in Munnin yet. Everything else asks as usual: other tools in the fork, the same tools in the conversation, and other subagents.
 
-The mod only answers a plain permission question. If you have a rule that denies a tool or wants to be asked, or a hook that decides, yours wins; the save then fails or waits, and nothing is removed.
+The mod only answers a plain permission question. If you have a rule that denies a tool or wants to be asked, or a hook that decides, yours wins; the save then fails or waits, and nothing is removed. Einherjar starts its workers with a rule of its own that asks about every use of a file tool. For the files above the mod answers that question too, unless your settings, the project's or an administrator's also hold an ask rule on a file tool.
 
 ## Install
 
@@ -88,7 +88,7 @@ Edit `config.json` in the installed mod folder; new sessions use it.
 | `keep_percent` | 50 | What a trim aims to leave |
 | `data_folder` | `~/.joro/context` | Where the files below are kept |
 
-The backstop's level is `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` in Claude's settings.
+The backstop's level is `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` in Claude's settings. The installer sets it to 85; keep `trim_at_percent` below it.
 
 ## Files it keeps
 

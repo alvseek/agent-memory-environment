@@ -43,7 +43,7 @@ class Session:
                    *(["--settings", json.dumps(settings)] if settings else [])]
         for mod in mods:
             command += ["--plugin-dir", str(mod)]
-        clean = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ANTHROPIC", "DISABLE_"))}
+        clean = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ANTHROPIC", "DISABLE_", "EINHERJAR_"))}
         self.events = []
         self.asked = []  # every permission question, as the client put it
         self._writing = threading.Lock()

@@ -46,7 +46,7 @@ class InstallerTests(unittest.TestCase):
         guard = json.loads((REPO / "mods/joro-context/guard/precompact.json").read_text(encoding="utf-8"))
         self.assertEqual(value["env"], {
             "CLAUDE_CODE_PLUGIN_DIRS": OTHER_MOD + os.pathsep + str(self.tool.mod), "MY_KEY": "é",
-            "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "90", "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "1000000"})
+            "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "85", "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "1000000"})
         self.assertIs(value["autoCompactEnabled"], True)
         self.assertEqual(value["hooks"], {"PreCompact": [guard, *SETTINGS["hooks"]["PreCompact"]], "Stop": SETTINGS["hooks"]["Stop"]})
         self.assertEqual(value["model"], "opus")
@@ -71,6 +71,34 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(self.read(), SETTINGS)
         self.assertEqual(report["changed_files_kept"], [str(config)])
         self.assertEqual([p for p in self.tool.mod.rglob("*")], [config])
+
+    def installed_by_an_older_version(self):
+        """An installation from when the backstop stood at 90 and the manifest did not say what was written."""
+        value = json.loads(json.dumps(SETTINGS))
+        value["env"]["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"] = "70"  # the user's own, before any installation
+        self.write(value)
+        self.tool.install()
+        older = self.read()
+        older["env"]["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"] = "90"
+        self.write(older)
+        manifest = json.loads(self.tool.manifest.read_text(encoding="utf-8"))
+        del manifest["written"]
+        self.tool.manifest.write_text(json.dumps(manifest), encoding="utf-8")
+        return value
+
+    def test_an_update_moves_the_backstop_and_uninstall_restores_the_users_own(self):
+        before = self.installed_by_an_older_version()
+        self.assertFalse(self.tool.status()["ok"])
+        self.assertTrue(self.tool.install()["settings_changed"])
+        self.assertEqual(self.read()["env"]["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"], "85")
+        self.assertTrue(self.tool.status()["ok"])
+        self.assertEqual(self.tool.uninstall()["settings_changed_by_someone_else_and_kept"], [])
+        self.assertEqual(self.read(), before)
+
+    def test_uninstall_without_an_update_restores_the_users_own_too(self):
+        before = self.installed_by_an_older_version()
+        self.assertEqual(self.tool.uninstall()["settings_changed_by_someone_else_and_kept"], [])
+        self.assertEqual(self.read(), before)
 
     def test_restores_settings_that_were_absent_or_empty(self):
         for value in ({}, {"model": "opus"}):

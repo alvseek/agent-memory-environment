@@ -2,7 +2,7 @@ import type { EngineInterface, Register, SessionCompactInput, SessionCompactResu
 import {
   awakenings, awakeningsWithin, beginning, chooseCut, cutAt, cutRows, isFromUser, isWrappedUp, LIMITS, maySave, shouldSave, trimmed, turnStarts, type Choice, type Cut, type Limits,
 } from './rule'
-import { episodesIn, isNeeded, savedAnswer, settled } from './allow'
+import { askRules, episodesIn, isEinherjarsRule, isNeeded, ownFile, place, savedAnswer, settled } from './allow'
 import { argumentsOf, bounded, isMcp, removedSources, type Removed } from './sources'
 import { argumentLine, askForCheckpoint, CHECKPOINT, NOTE, nothingToTrim, pointerText, rawText, replyNumber, shortText, type Arrival, type Part, type Request } from './words'
 
@@ -265,6 +265,30 @@ const savingIn = (s: Session, agentId: string | undefined): Save | undefined =>
   agentId === undefined
     ? s.isCheckpointTurn ? s.saves.find(save => save.isMainTurn) : undefined
     : s.ended.has(agentId) ? undefined : s.saves.find(save => save.fork === agentId)
+
+/** Whether a path is one of the mod's files of this session, and no link leads from it to somewhere else. */
+async function isOwnFile($: Engine, s: Session, path: unknown): Promise<boolean> {
+  const { folder } = await settings($)
+  const name = ownFile(path, `${folder}/${s.id}`)
+  if (name === undefined) return false
+  const real = async (each: string) => (await $.fs.stat(each, { resolve: true })).realPath
+  const [root, own] = [await real(folder), await real(`${folder}/${s.id}`)]
+  if (root === undefined || own === undefined || place(own) !== place(`${root}/${s.id}`)) return false
+  // A file that is not there yet is written into the folder that was just looked at.
+  const file = await real(path as string).catch(error => {
+    if (/ENOENT$/.test(errorText(error))) return `${own}/${name}`
+    throw error
+  })
+  return file !== undefined && place(file) === `${place(own)}/${name}`
+}
+
+/** Whether only Einherjar's own rule asks about this use of a file tool. */
+async function isAskedByEinherjar($: Engine, tool: string, rule: string | undefined): Promise<boolean> {
+  if (rule === undefined) return false
+  const rules = async (source: 'user' | 'project' | 'local' | 'policy' | 'flag') => askRules(await $.settings.read({ source, key: 'permissions' }))
+  const others = [...(await rules('user')), ...(await rules('project')), ...(await rules('local')), ...(await rules('policy'))]
+  return isEinherjarsRule(rule, tool, await $.env.get('EINHERJAR_WORKER'), await rules('flag'), others)
+}
 
 const unsaved = (memory: Memory) => memory.parts.filter(part => part.episode === undefined)
 
@@ -673,11 +697,19 @@ export const register: Register = on => {
     return answer
   }).catch(($, e, next) => next(e))
 
-  // The agent may read its own shortened copies without a question to the user.
-  on('tool.check', { tool: 'Read' }, async ($, e, next) => {
-    const path = normal(String((e.input as { file_path?: unknown }).file_path ?? ''))
-    const files = (session?.memory ? unsaved(session.memory) : []).map(part => normal(part.file!))
-    return settled(await next(e), files.includes(path))
+  // A running save may read and write the mod's own files of this session without a question
+  // to the user. The agent itself may read the shortened copies that are not in Munnin yet.
+  on('tool.check', { tool: /^(Read|Write|Edit)$/ }, async ($, e, next) => {
+    const verdict = await next(e)
+    if (verdict.decision !== 'ask') return verdict
+    const s = await current($)
+    if (!s.memory) return verdict
+    const path = (e.input as { file_path?: unknown }).file_path
+    const isUnsavedPart = e.tool === 'Read' && unsaved(s.memory).some(part => normal(part.file!) === normal(String(path)))
+    if (!isUnsavedPart && !savingIn(s, e.agentId)) return verdict
+    if (!(await isOwnFile($, s, path))) return verdict
+    const question = (await isAskedByEinherjar($, e.tool, verdict.rule)) ? { ...verdict, rule: undefined } : verdict
+    return settled(question, true).decision === 'allow' ? { decision: 'allow' } : verdict
   }).catch(($, e, next) => next(e))
 
   // The user approved the saves in advance, so what a running save needs of Munnin is not asked about.

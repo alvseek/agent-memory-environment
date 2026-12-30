@@ -41,6 +41,46 @@ const NEEDED: Record<string, (input: Input, save: Scope) => boolean> = {
 export const isNeeded = (tool: string, input: Input, save: Scope): boolean =>
   Object.hasOwn(NEEDED, tool) && NEEDED[tool]!(input, save)
 
+// The files that the mod keeps for one session.
+const OWN_FILE = /^(state\.json|memory\.json|part-[1-9]\d*\.(json|md))$/
+
+/** One spelling for a path. Only a Windows path may be written with either slash and in any case. */
+export const place = (path: string): string => (/^[a-z]:[\\/]/i.test(path) ? path.replace(/\\/g, '/').toLowerCase() : path)
+
+/**
+ * The name of one of the mod's own files directly in this session's folder.
+ * Undefined for every other path, also for one that takes a detour. Whether a
+ * link stands there is for the caller to find out.
+ */
+export function ownFile(path: unknown, folder: string): string | undefined {
+  if (typeof path !== 'string') return undefined
+  const start = `${place(folder)}/`
+  const name = place(path).startsWith(start) ? place(path).slice(start.length) : ''
+  return OWN_FILE.test(name) ? name : undefined
+}
+
+const FILE_TOOLS = ['Read', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Glob', 'Grep']
+const toolOf = (rule: string) => rule.split('(')[0]!.trim()
+const isOnFiles = (rule: string) => FILE_TOOLS.includes(toolOf(rule)) || toolOf(rule).includes('*')
+
+/** The ask rules in one source of settings. */
+export const askRules = (permissions: unknown): string[] => {
+  const rules = (permissions as { ask?: unknown } | null | undefined)?.ask
+  return Array.isArray(rules) ? rules.filter(rule => typeof rule === 'string') : []
+}
+
+/**
+ * Whether a question comes from Einherjar's rule and from nobody else's. It
+ * starts a worker with ask rules for the bare names of the file tools, to hear
+ * of every use. The client names one rule only, so any rule on files that the
+ * user, the project or an administrator has keeps the question.
+ */
+export const isEinherjarsRule = (
+  rule: string | undefined, tool: string, worker: string | undefined, started: readonly string[], others: readonly string[],
+): boolean =>
+  worker === 'ask' && rule === tool && started.includes(tool) &&
+  started.filter(isOnFiles).every(each => FILE_TOOLS.includes(each)) && !others.some(isOnFiles)
+
 /** Every complete JSON object in a text, also when the text around it is cut short. */
 function objectsIn(text: string): unknown[] {
   const found: unknown[] = []

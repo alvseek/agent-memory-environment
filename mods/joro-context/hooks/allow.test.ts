@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'claude-code/testing'
-import { episodesIn, isNeeded, savedAnswer, settled } from './allow'
+import { askRules, episodesIn, isEinherjarsRule, isNeeded, ownFile, savedAnswer, settled } from './allow'
 
 const E1 = '11111111-2222-4333-8444-555555555555'
 const E2 = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
@@ -67,6 +67,49 @@ test('the file of an answer that was too long is found in both wordings of the c
   expect(savedAnswer(`Error: result (123,535 characters) exceeds maximum allowed tokens. Output has been saved to ${path}.\nFormat: x`)).toBe(path)
   expect(savedAnswer(`<persisted-output>\nOutput too large (92.1KB). Full output saved to: ${path}\n\nPreview:`)).toBe(path)
   expect(savedAnswer(JSON.stringify([{ uuid: 'x', title: 'nothing of the kind' }]))).toBeUndefined()
+})
+
+describe("the mod's own files", () => {
+  const folder = 'C:\\Users\\x/.joro/context/S1'
+  test('the files it keeps for this session, in both ways to write a Windows path', async () => {
+    for (const name of ['part-1.md', 'part-12.json', 'state.json', 'memory.json']) {
+      expect(ownFile(`C:\\Users\\x\\.joro\\context\\S1\\${name}`, folder)).toBe(name)
+      expect(ownFile(`c:/users/x/.joro/context/s1/${name}`, folder)).toBe(name)
+    }
+    expect(ownFile('/home/x/.joro/context/S1/part-1.md', '/home/x/.joro/context/S1')).toBe('part-1.md')
+  })
+  test('no other session, no detour, no other name', async () => {
+    const base = 'C:/Users/x/.joro/context'
+    for (const path of [
+      `${base}/S2/part-1.md`, `${base}/S1/../S2/part-1.md`, `${base}/S1/../S1/part-1.md`, `${base}/S1/sub/part-1.md`, `${base}/S1`, `${base}/S1/`,
+      `${base}/S1/notes.md`, `${base}/S1/part-0.md`, `${base}/S1/part-1.md.exe`, `${base}/S1/part-1.md:hidden`, `${base}/S1/part-1.md.`,
+      `${base}/S10/part-1.md`, `${base}/README.txt`, '~/.joro/context/S1/part-1.md', 'part-1.md', '', undefined, 7,
+    ]) expect(ownFile(path, folder)).toBeUndefined()
+    expect(ownFile('/home/x/.JORO/context/S1/part-1.md', '/home/x/.joro/context/S1')).toBeUndefined()
+  })
+})
+
+describe("Einherjar's rule on file tools", () => {
+  const started = ['Bash(git push *)', 'Read', 'Edit', 'Write', 'NotebookEdit', 'Glob', 'Grep']
+  test('is known in its worker only', async () => {
+    expect(isEinherjarsRule('Read', 'Read', 'ask', started, [])).toBe(true)
+    expect(isEinherjarsRule('Write', 'Write', 'ask', started, ['Bash(rm *)'])).toBe(true)
+    expect(isEinherjarsRule('Read', 'Read', undefined, started, [])).toBe(false)
+    expect(isEinherjarsRule('Read', 'Read', 'spawn', started, [])).toBe(false)
+    expect(isEinherjarsRule(undefined, 'Read', 'ask', started, [])).toBe(false)
+  })
+  test("never stands for the user's own rule on files", async () => {
+    for (const own of ['Read', 'Read(~/.joro/**)', 'Edit(/x/**)', 'Write', '*']) {
+      expect(isEinherjarsRule('Read', 'Read', 'ask', started, [own])).toBe(false)
+    }
+    expect(isEinherjarsRule('Read(~/.joro/**)', 'Read', 'ask', started, [])).toBe(false)
+    expect(isEinherjarsRule('Read', 'Read', 'ask', [...started, 'Read(~/.joro/**)'], [])).toBe(false)
+    expect(isEinherjarsRule('Read', 'Read', 'ask', ['Bash(git push *)'], [])).toBe(false)
+  })
+  test('rules are read from settings of any shape', async () => {
+    expect(askRules({ ask: ['Read', 3] })).toEqual(['Read'])
+    for (const odd of [undefined, null, {}, { ask: 'Read' }]) expect(askRules(odd)).toEqual([])
+  })
 })
 
 describe('whose word counts', () => {
