@@ -108,6 +108,30 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual((now["editor"], now["talk_key"]), (installer.vs_code(), "f13"))
         self.assertEqual(self.tool.uninstall()["changed_files_kept"], [str(self.tool.config)])  # it holds his change
 
+    def test_an_update_ends_the_old_silence_once_and_keeps_his_other_settings(self):
+        for old, new in ((10, 0), (25, 25)):
+            with self.subTest(old):
+                self.tool.install()
+                config = json.loads(self.tool.config.read_text(encoding="utf-8"))
+                config.pop("tap_silence_seconds", None)
+                config.update(silence_seconds=old, idle_seconds=30, monitor="front")
+                self.tool.config.write_text(json.dumps(config), encoding="utf-8")
+                self.tool.install()
+                now = json.loads(self.tool.config.read_text(encoding="utf-8"))
+                del config["silence_seconds"]
+                self.assertEqual(now, {**config, "tap_silence_seconds": new})
+        now["tap_silence_seconds"] = 10  # from now on that is his own wish
+        self.tool.config.write_text(json.dumps(now), encoding="utf-8")
+        self.tool.install()
+        self.assertEqual(json.loads(self.tool.config.read_text(encoding="utf-8")), now)
+
+    def test_uninstall_removes_the_log_of_why_a_listening_ended(self):
+        self.tool.install()
+        log = self.tool.folder / "listening.log"
+        log.write_text("{}", encoding="utf-8")
+        self.tool.uninstall()
+        self.assertFalse(log.exists())
+
     def test_uninstall_removes_the_pages_for_reading_and_nothing_else_there(self):
         self.tool.install()
         pages = self.tool.folder / "reading"

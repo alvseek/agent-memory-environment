@@ -18,6 +18,10 @@ _LOOK_EVERY = int(0.7 * sound.RATE)  # new sound between two looks
 _BREATH = 0.25                       # seconds of silence after which a look may be the final text
 _SHORT = 1.5                         # seconds of sound that can be one short command
 STOP_REST = 0.6                      # seconds of silence after "stop" before it acts
+_SETTLED = 4.0                       # seconds without a voice after which what was said is a finished piece
+_AFTER_VOICE = int(0.6 * sound.RATE)  # a last "s" or "t" is not a voice
+_BEFORE_VOICE = sound.RATE           # this much stays before the next voice when a pause is skipped
+_WORTH_SKIPPING = 3 * sound.RATE
 # What Whisper writes when it hears next to nothing.
 _INVENTED = {"you", "thank you", "thanks", "thanks for watching", "thank you for watching", "bye", "amen", "so", "uh", "oh", "hmm", "i"}
 _FEW_VOICED = 12
@@ -63,6 +67,7 @@ class _Hold:
         self.take = sound.Take()
         self.is_over = False
         self.start, self.text, self.is_overlap = 0, "", False  # the pieces that are finished
+        self.is_first = True                                   # no words before the piece that is spoken now
         self.looked, self.last_text = 0, None                  # the last look, and its text if it may be final
         self.stop, self.stops = None, 0                        # what was stopped already, and how often
         self.is_command = False                                # "stop" or "cancel", and nothing after it
@@ -80,7 +85,7 @@ class Listener:
     def __init__(self, engine, get_words, on_live, on_stop, on_result, on_fail=lambda: None):
         self._engine, self._get_words = engine, get_words
         self._on_live, self._on_stop, self._on_result, self._on_fail = on_live, on_stop, on_result, on_fail
-        self._holds, self._news, self._is_closed = deque(), threading.Condition(), False
+        self._holds, self._news, self._is_closed = deque(), threading.Condition(threading.RLock()), False
         self._is_looking = self._is_mid_word = False
         self._thread = threading.Thread(target=self._run, name="listener", daemon=True)
         self._thread.start()
@@ -107,6 +112,11 @@ class Listener:
                 return 0.0, False
             hold = self._holds[-1]
             return hold.take.silence() + time.monotonic() - hold.heard_at, hold.is_command
+
+    def since_voice(self):
+        """Seconds since the last voice, or None when there was none."""
+        with self._news:
+            return None if not self._holds or not self._holds[-1].take.last_voice else self.silence()[0]
 
     def release(self, is_wanted=True):
         """`is_wanted=False` drops what was said."""
@@ -164,16 +174,28 @@ class Listener:
         take = hold.take
         if not take.has_speech():
             return self._finish if hold.is_over else None
+        self._skip_pause(hold)
         if next_cut(take, hold.start):
             return self._piece
         if hold.is_over:
             return self._finish
         if self._is_a_stop(hold):
             return self._act_on_stop
+        if take.voiced_from(hold.start) < sound.MIN_VOICED:
+            return None  # a click or a fan during a pause: the engine would invent words for it
+        if take.silence() >= _SETTLED:
+            return self._settle
         fresh = take.last_sound - hold.looked
         if fresh > 0 and (take.rest() >= _BREATH or take.last_sound - take.sound_after(hold.looked) >= _LOOK_EVERY):
             return self._look
         return None
+
+    @staticmethod
+    def _skip_pause(hold):
+        """The next piece begins shortly before the next voice, however long he thinks. Nothing of a pause is recognized."""
+        begin = hold.take.next_voice(hold.start) - _BEFORE_VOICE
+        if begin >= hold.start + _WORTH_SKIPPING:
+            hold.start, hold.is_overlap = begin, False
 
     # ---- steps, on the listener's thread ---------------------------------------------------
     def _ask(self, hold, end, is_quick=False, seconds=30):
@@ -182,17 +204,40 @@ class Listener:
     def _whole(self, hold, text):
         return self._get_words().correct(words.join(hold.text, text, hold.is_overlap))
 
+    @staticmethod
+    def _believed(hold, end, text):
+        """The text of the piece that is spoken now, unless the engine invented it."""
+        is_little = hold.take.voiced_from(hold.start, end) < _FEW_VOICED
+        return "" if is_little and text.strip(" .,!?\u2026").lower() in _INVENTED else text
+
     def _piece(self, hold):
         with self._news:
             cut = next_cut(hold.take, hold.start)
+            is_spoken = cut is not None and hold.take.voiced_from(hold.start, cut.end) >= sound.MIN_VOICED
         if cut is None:  # new sound has changed what counts as a pause
             return
-        text = self._ask(hold, cut.end)
+        text = self._ask(hold, cut.end) if is_spoken else ""
         with self._news:
+            text = self._believed(hold, cut.end, text)
+            hold.is_first = hold.is_first and not text
             hold.text = words.join(hold.text, text, hold.is_overlap)
             hold.start, hold.is_overlap, hold.last_text = cut.next_start, cut.is_overlap, None
             hold.looked = min(hold.looked, cut.next_start)
-            hold.is_command = False
+            hold.is_command = hold.is_command and not text
+        self._on_live(self._get_words().correct(hold.text))
+
+    def _settle(self, hold):
+        """He has paused for long, so what he said until then is a piece of its own. Most often its text is known already."""
+        with self._news:
+            end = min(len(hold.take.pcm) // 2, hold.take.last_voice + _AFTER_VOICE)
+            text = hold.last_text if hold.looked >= hold.take.last_voice else None
+        if text is None:
+            text = self._checked(hold, end, self._ask(hold, end))
+        with self._news:
+            text = self._believed(hold, end, text)
+            hold.is_first = hold.is_first and not text
+            hold.text = words.join(hold.text, text, hold.is_overlap)
+            hold.start, hold.is_overlap, hold.last_text, hold.looked = end, False, None, max(hold.looked, end)
         self._on_live(self._get_words().correct(hold.text))
 
     def _look(self, hold):
@@ -221,9 +266,9 @@ class Listener:
     def _checked(self, hold, end, text):
         """A lone short word gets a second look, because a "stop" must not be missed."""
         with self._news:
-            first, last = hold.take.sound_after(0), min(hold.take.last_sound, end)
+            first, last = hold.take.sound_after(hold.start), min(hold.take.last_sound, end)
             seconds = (last - first) / sound.RATE
-        if hold.start or seconds > _SHORT or not words.needs_second_look(text):
+        if not hold.is_first or seconds > _SHORT or not words.needs_second_look(text):
             return text
         margin = sound.RATE // 5
         pcm = bytes(hold.take.pcm[max(0, first - margin) * 2:min(end, last + margin) * 2])
@@ -261,10 +306,8 @@ class Listener:
         text = hold.last_text
         if text is None or not self._may_be_final(hold):
             end = len(take.pcm) // 2
-            text = self._checked(hold, end, self._ask(hold, end)) if take.last_sound > hold.start else ""
-        text = self._whole(hold, text)
-        if take.voiced < _FEW_VOICED and text.strip(" .,!?\u2026").lower() in _INVENTED:
-            return words.Meaning()
+            text = self._checked(hold, end, self._ask(hold, end)) if take.voiced_from(hold.start) >= sound.MIN_VOICED else ""
+        text = self._whole(hold, self._believed(hold, None, text))
         meaning = words.interpret(text, take.is_last_alone())
         self._act_on_stop(hold, meaning)
         return meaning

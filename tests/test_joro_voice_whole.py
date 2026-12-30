@@ -20,6 +20,9 @@ import time
 import unittest
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE / "joro_voice"))
+import apart  # noqa: E402
+
 WAV = os.environ.get("JORO_VOICE_WAV", "")
 NAME = f"joro-voice-test-{os.getpid()}"  # so that voice in a real conversation is left alone
 
@@ -50,13 +53,15 @@ class Bridge:
 
 
 class Speech:
-    def __init__(self, folder, bridge):
+    def __init__(self, folder, bridge, silence=3):
         config = Path(folder) / "config.json"
         config.write_text(json.dumps({"bridge_url": f"http://127.0.0.1:{bridge.server.server_port}",
-                                      "words_file": str(HERE.parent / "mods/joro-voice/words.txt"), "silence_seconds": 3}), encoding="utf-8")
+                                      "words_file": str(HERE.parent / "mods/joro-voice/words.txt"), "tap_silence_seconds": silence,
+                                      "journal_file": str(Path(folder) / "listening.log")}), encoding="utf-8")
+        self.errors = tempfile.TemporaryFile("w+", encoding="utf-8")
         self.process = subprocess.Popen([sys.executable, str(HERE / "joro_voice/driven.py"), str(config)], stdin=subprocess.PIPE,
-                                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8",
-                                        env={**os.environ, "JORO_VOICE_NAME": NAME})
+                                        stdout=subprocess.PIPE, stderr=self.errors, text=True, encoding="utf-8",
+                                        env={**apart.environment(folder), "JORO_VOICE_NAME": NAME})
         self.said = []
         self._reader = threading.Thread(target=self._read, daemon=True)
         self._reader.start()
@@ -77,13 +82,14 @@ class Speech:
             if len(found) >= count:
                 return found[count - 1]
             time.sleep(0.01)
-        raise AssertionError(f"no {kind}: {self.said}")
+        self.errors.seek(0)
+        raise AssertionError(f"no {kind}: {self.said} {self.errors.read()[-600:]}")
 
     def end(self):
         self.process.kill()
         self.process.wait()
         self._reader.join(5)
-        for pipe in (self.process.stdout, self.process.stdin):
+        for pipe in (self.process.stdout, self.process.stdin, self.errors):
             with contextlib.suppress(OSError):
                 pipe.close()
 
@@ -153,7 +159,14 @@ class WholeTests(unittest.TestCase):
             second.tell(kind="tap")
             self.assertEqual(second.wait("heard", 2)["text"], "Open the Unreal editor and run the skill test.")
             second.tell(kind="speak", way="tap", wav=str(Path(WAV) / "David-stopall.wav"))
+            self.assertEqual(apart.asked(folder), [])    # the plain stops before left the workers alone
+            bridge.posts.clear()
             self.assertEqual(second.wait("stop")["scope"], "everything")  # without another tap
+            end = time.time() + 5
+            while not apart.asked(folder) and time.time() < end:
+                time.sleep(0.05)
+            self.assertEqual(apart.asked(folder), ["stop --all"])  # it reached the made-up workers, once
+            self.assertEqual([path for path, _ in bridge.posts], ["/stop"])
             time.sleep(3.5)
             second.tell(kind="speak", way="tap", wav=str(Path(WAV) / "David-short.wav"))
             time.sleep(4.5)
@@ -169,6 +182,23 @@ class WholeTests(unittest.TestCase):
             third.process.kill()
             time.sleep(1)
             self.assertFalse(lives(engine))
+
+    def test_a_long_pause_ends_nothing_and_adds_nothing(self):
+        bridge = Bridge()
+        self.addCleanup(bridge.server.server_close)
+        self.addCleanup(bridge.server.shutdown)
+        with tempfile.TemporaryDirectory() as folder:
+            speech = Speech(folder, bridge, silence=0)
+            self.addCleanup(speech.end)
+            speech.wait("ready")
+            speech.tell(kind="speak", way="tap", wav=str(Path(WAV) / "Zira-short.wav"))
+            time.sleep(35)
+            speech.tell(kind="tap")
+            self.assertEqual(speech.wait("heard")["text"], "Open the Unreal editor and run the skill test.")
+            self.assertEqual([each["kind"] for each in speech.said if each["kind"] == "sound"], [])
+            line = json.loads((Path(folder) / "listening.log").read_text(encoding="utf-8"))
+            self.assertEqual((line["why"], line["words"]), ("tap", "send"))
+            self.assertAlmostEqual(line["since_voice"], 32.5, delta=1.5)  # the 35 seconds without the 3.3 that he speaks
 
 
 if __name__ == "__main__":

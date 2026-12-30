@@ -8,7 +8,7 @@ It copies the mod to the install folder and changes one Claude setting, after a 
 
 Beside the mod it writes, once, two files that belong to the person: mod/config.json, the
 settings, and words.txt, the names to recognize. Uninstall also removes the pages that joro-voice
-wrote for reading. The speech engine is not part of this; it is
+wrote for reading and its short log of why each listening ended. The speech engine is not part of this; it is
 built by setup-scripts/build_voice_engine.ps1, and uninstall leaves it where it is.
 
 It uses the Python that runs it, from then on.
@@ -27,7 +27,7 @@ from install_joro_context import PLUGIN_DIRS, as_json, digest, read, replace, sa
 
 SOURCE = Path(__file__).resolve().parents[1] / "mods/joro-voice"
 FILES = (".claude-plugin/plugin.json", "hooks/hooks.json", "hooks/reading.ts", "hooks/register.ts", "hooks/talk.ts", "README.md",
-         *(f"speech/{name}.py" for name in ("bar", "bridge", "editor", "engine", "gesture", "listen", "panel", "settings", "sound", "talk_key", "voice", "windows", "words", "workers")))
+         *(f"speech/{name}.py" for name in ("bar", "bridge", "chime", "editor", "engine", "gesture", "journal", "listen", "panel", "settings", "sound", "talk_key", "voice", "windows", "words", "workers")))
 ENGINE_FILES = ("whisper-server.exe", "whisper.dll", "ggml.dll", "ggml-base.dll", "ggml-cpu.dll", "ggml-vulkan.dll", "ggml-large-v3-turbo-q5_0.bin")
 
 
@@ -52,7 +52,17 @@ PREVIEW = '"workbench.editorAssociations": { "joro-talk-*.md": "vscode.markdown.
 
 def usual_settings(python):
     return {"python": windowless(python), "editor": vs_code(), "talk_key": "capslock", "bridge_url": "http://127.0.0.1:8110", "monitor": "primary",
-            "idle_seconds": 12, "reply_seconds": 60, "tap_seconds": 0.35, "silence_seconds": 10}
+            "idle_seconds": 12, "reply_seconds": 60, "tap_seconds": 0.35, "tap_silence_seconds": 0}
+
+
+def without_old_silence(config):
+    """Until 2026-12-30 every installation got silence_seconds: 10, which ended a listening after a tap. Now a pause ends
+    nothing. Another number than that 10 was his own wish, and goes on under the new name."""
+    if "silence_seconds" not in config:
+        return config
+    wanted = {name: value for name, value in config.items() if name != "silence_seconds"}
+    wanted.setdefault("tap_silence_seconds", 0 if config["silence_seconds"] == 10 else config["silence_seconds"])
+    return wanted
 
 
 class Installer(ContextInstaller):
@@ -78,7 +88,8 @@ class Installer(ContextInstaller):
             files[name] = data
         written = previous.get("written", {})
         config = json.loads(self.config.read_text(encoding="utf-8-sig")) if self.config.exists() else usual_settings(self.python)
-        if not self.config.exists() or not Path(str(config.get("python"))).exists() or "editor" not in config:
+        if not self.config.exists() or not Path(str(config.get("python"))).exists() or "editor" not in config or "silence_seconds" in config:
+            config = without_old_silence(config)
             if not Path(str(config.get("python"))).exists():
                 config["python"] = windowless(self.python)
             config.setdefault("editor", vs_code())
@@ -155,6 +166,7 @@ class Installer(ContextInstaller):
             page.unlink()
         if pages.exists() and not any(pages.iterdir()):
             pages.rmdir()
+        (self.folder / "listening.log").unlink(missing_ok=True)  # why each listening ended; no words
         for folder in sorted((path for path in [self.mod, *self.mod.rglob("*")] if path.is_dir()), reverse=True):
             if folder.name == "__pycache__":  # Python's own, made from our files
                 for path in folder.iterdir():

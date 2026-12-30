@@ -21,10 +21,14 @@ class Settings:
     idle_seconds: float = 12         # until the bar shrinks to a dot
     reply_seconds: float = 60        # that a new reply keeps the bar open, unless he speaks
     tap_seconds: float = 0.35        # a shorter press is a tap, a longer one a hold
-    silence_seconds: float = 10      # without a voice, until a listening after a tap ends
+    tap_silence_seconds: float = 0   # without a voice, until a listening after a tap ends; 0: a pause never ends it
+    end_sound: bool = True           # when listening ends and he did not end it himself
     unsent_seconds: float = 300      # that words wait in the bar, until they go to the chat as a notice
     longest_seconds: float = 180     # a key held longer is taken to be stuck
     longest_tap_seconds: float = 1800
+    journal_file: str = str(_HOME / "listening.log")  # why each listening ended, without any words
+
+_MAY_BE_ZERO = {"tap_silence_seconds"}
 
 
 def load(path):
@@ -35,8 +39,13 @@ def load(path):
         if field.name not in given:
             continue
         value = given[field.name]
-        wanted = (int, float) if isinstance(field.default, (int, float)) else str
-        if not isinstance(value, wanted) or isinstance(value, bool) or (wanted is not str and value <= 0):
+        if isinstance(field.default, bool):
+            is_good = isinstance(value, bool)
+        elif isinstance(field.default, str):
+            is_good = isinstance(value, str)
+        else:
+            is_good = isinstance(value, (int, float)) and not isinstance(value, bool) and (value > 0 or value == 0 and field.name in _MAY_BE_ZERO)
+        if not is_good:
             raise ValueError(f"{field.name}: {value!r} cannot be used in {path}")
         values[field.name] = value
     if values.get("monitor", "primary") not in ("primary", "front"):

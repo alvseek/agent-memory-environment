@@ -21,6 +21,9 @@ import unittest
 import uuid
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE / "joro_voice"))
+import apart  # noqa: E402
+
 MODS = HERE.parent / "mods"
 AWAKE = HERE.parent / "joro-awake/integrations/claude/joro-keep-awake"
 CLAUDE = Path(os.environ.get(
@@ -40,7 +43,7 @@ class Session:
         shutil.copytree(MODS / "joro-voice", mod, dirs_exist_ok=resume is not None)
         shutil.copy(HERE / "joro_voice/fake_speech.py", mod / "speech/voice.py")
         (mod / "config.json").write_text(json.dumps(
-            {"python": sys.executable, "allow_unattended": unattended, "test_folder": str(self.folder)}), encoding="utf-8")
+            {"python": sys.executable, "allow_unattended": unattended, "test_folder": str(self.folder), "bridge_url": apart.NOWHERE}), encoding="utf-8")
         servers = {"slow": {"command": sys.executable, "args": [str(HERE / "joro_voice/slow_server.py"), str(self.slow)]}}
         if munnin:  # the made-up one of joro-context's tests
             (self.folder / "munnin").mkdir(exist_ok=True)
@@ -54,6 +57,8 @@ class Session:
         for each in (mod, *beside):
             command += ["--plugin-dir", str(each)]
         clean = {key: value for key, value in os.environ.items() if not key.startswith(("CLAUDE", "ANTHROPIC", "DISABLE_"))}
+        clean = apart.environment(self.folder, clean)  # Claude and all it starts, the speech program too
+        apart.check(clean, apart.NOWHERE)
         self.events = []
         self.box = None  # the text box of the panel, as {"text", "cursor"}, once there is one
         self._errors = open(self.folder / "stderr.txt", "w", encoding="utf-8")

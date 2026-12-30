@@ -12,12 +12,16 @@ import threading
 import time
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[2] / "mods/joro-voice/speech"), str(Path(__file__).parent)]
+import apart  # noqa: E402
 import bar  # noqa: E402
+import chime  # noqa: E402
 import measure  # noqa: E402
 import sound  # noqa: E402
 import talk_key  # noqa: E402
 import voice  # noqa: E402
 
+# Before anything starts: "stop everything" must not reach the real workers of this PC.
+apart.check(os.environ, json.loads(Path(sys.argv[1]).read_text(encoding="utf-8")).get("bridge_url"))
 os.environ["PYTHONUTF8"] = "1"
 rule, wav, said = None, None, threading.Event()
 
@@ -48,8 +52,10 @@ class Recording:
             self._on_sound(self._sound[at:at + sound.BUFFER])
             time.sleep(max(0, begin + number * sound.BUFFER / 2 / sound.RATE - time.perf_counter()))
         said.set()
-        while not self._stop.wait(0.04):
-            self._on_sound(bytes(sound.BUFFER))
+        number = len(self._sound) // sound.BUFFER + 1
+        while not self._stop.wait(max(0, begin + number * sound.BUFFER / 2 / sound.RATE - time.perf_counter())):
+            self._on_sound(bytes(sound.BUFFER))  # silence, at the speed of a real microphone
+            number += 1
 
     def stop(self):
         self._stop.set()
@@ -96,6 +102,7 @@ def lines():
 talk_key.Listener, sound.Recording = Key, Recording
 bar.place = lambda *_: (-6000, -6000)  # beside every monitor: a real bar may stand at the usual place
 talk_key.switch_capitals_off = lambda *_: True  # sends no real key
+chime.play = lambda: print(json.dumps({"kind": "sound"}), flush=True)  # plays nothing
 real_input = sys.stdin
 real_run = voice.Program.run
 voice.Program.run = lambda self, _: real_run(self, lines())

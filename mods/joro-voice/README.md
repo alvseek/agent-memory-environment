@@ -42,12 +42,14 @@ Your words join the running reply when its running step ends, and that can take 
 
 ### After a tap
 
-- **Silence:** ten seconds without a voice end the listening. Nothing is sent then. The bar keeps your words, marked "Not sent".
+- **Pauses:** think as long as you like. It listens until you tap again, and everything you said arrives as one message. The bar stays open meanwhile, with its blue edge and "Listening until you tap again".
+- **Half an hour** after the first tap the listening ends by itself. Nothing is sent then. The bar keeps your words, marked "Not sent".
     - **Tap** to send them, or tap with Shift to put them into the text box.
     - **Hold** and speak to add to them; letting go sends both together. Hold and say "cancel" to drop them.
     - After five minutes they move to the chat as a notice, so that a later tap does not send old words by surprise.
 - **Commands** work without another tap: "stop" and "stop everything" act after you pause for 0.6 seconds. After "stop" or "cancel" alone, three seconds of silence end the listening. If you go on speaking instead, it is ordinary text again.
-- **Long talk** is not cut off. After half an hour the listening ends, and the words are kept as after a silence.
+- **A short sound,** two soft knocks, tells you that listening ended and you did not end it: at that limit, after a stuck key, or when the microphone or the engine failed. The words are kept as "Not sent". There is no sound when you end it.
+- **If you want a pause to end it,** set `tap_silence_seconds`. The words are then kept as after the half hour, with the same sound.
 
 What you said is sent, or cancelled by you, or shown as "Not sent". When voice ends before that, or the engine fails, or "stop" came after it in the same breath, it goes to the chat as a notice, which the agent does not read. Only a crash of the speech program can lose words.
 
@@ -131,7 +133,8 @@ Every name is given to the engine as a hint. What stands after the colon is repl
 |---|---|---|
 | `talk_key` | `capslock` | Also `ctrlleft`, `ctrlright`, `shiftleft`, `shiftright`, `altleft`, `altright`, `f1` to `f24`. Set `BRYES_TALK_KEY` for the Bridge to the same word, or it takes each sentence for your hand on the keyboard. |
 | `tap_seconds` | 0.35 | A shorter press is a tap |
-| `silence_seconds` | 10 | Without a voice, until a listening after a tap ends |
+| `tap_silence_seconds` | 0 | Without a voice, until a listening after a tap ends. 0: a pause never ends it |
+| `end_sound` | `true` | The sound when listening ends and you did not end it |
 | `unsent_seconds` | 300 | Until words that wait in the bar go to the chat |
 | `bridge_url` | `http://127.0.0.1:8110` | Only an address on this PC |
 | `editor` | VS Code, if found | The program that opens the page. Empty: the one Windows uses for `.md` files |
@@ -141,7 +144,7 @@ Every name is given to the engine as a hint. What stands after the colon is repl
 | `longest_seconds` | 180 | A key held longer is taken to be stuck: the words are kept, not sent |
 | `longest_tap_seconds` | 1800 | The same limit after a tap |
 | `python` | the one that installed it | Runs the speech program |
-| `engine_folder`, `words_file` | beside the mod | Only if you moved them |
+| `engine_folder`, `words_file`, `journal_file` | beside the mod | Only if you moved them |
 | `allow_unattended` | not set | `true` lets voice start where the client says that nobody is at the session |
 
 ## How it works
@@ -149,6 +152,7 @@ Every name is given to the engine as a hint. What stands after the colon is repl
 `/talk` makes the mod start the speech program as its own child process, and the two talk over its input and output. The program catches the key, records, asks the engine and draws the bar. If it ends for whatever reason, the key works normally again, the bar is gone and the engine ends with it. For Caps Lock it catches the press, its repeats and the release, so Windows never learns of them.
 
 - **Long speech** is recognized in pieces of at most 14.5 seconds. A piece ends in the middle of a pause. Where there is none, two pieces overlap by 2.5 seconds, and their texts are joined inside the stretch where they agree.
+- **A pause is not recognized.** Four seconds after your last word, what you said becomes a finished piece, and the next one begins shortly before your next word. While you think, the engine does nothing. Clicks or a fan do not wake it, because there is no voice in them.
 - **While you speak** the engine looks at the sound so far about once a second. If you paused before letting go, the last look already is the final text.
 - **Silence**: Whisper writes "Amen" or "you" when it hears noise, and is sure of it. So the program itself checks for a voice, by pitch, before it asks the engine.
 - **A lone short word** gets a second look with a hint that names the commands and the words that sound like them, because a "stop" whose beginning is lost can come out as "then". Only a command can come of it. In a test with three synthetic voices under hard conditions it halved the missed stops, from 6 to 3 of 36, and made 13 of 228 other short words a "stop", against 2 without it; most were "stuff", "stopped", "shop" and "stock". It adds up to a second to such a word.
@@ -158,6 +162,8 @@ Every name is given to the engine as a hint. What stands after the colon is repl
 - **After a trim** the client puts every row that was kept into the conversation again: first a boundary row, then these. A real reply comes only from a model request, and none runs meanwhile. So from the boundary until the next request, replies are old ones and go neither to the bar nor to the page. No texts are compared for that.
 - **Spoken text** is sent as your own words and begins with `[spoken]`, so that the agent asks about an odd sentence instead of guessing.
 
+**Why a listening ended** is written to `%LOCALAPPDATA%\Joro\voice\listening.log`, one line each: the time, the reason (such as `tap`, `let go`, `command`, `limit`, `stuck key` or `microphone failed`), whether the words were sent or kept, how long it lasted, and the seconds since your last word. No words and no sound. It keeps the last few hundred lines, stays on this PC, and uninstall removes it.
+
 ## What another program on this PC could do
 
 | Way in | What stops it | What remains |
@@ -165,7 +171,7 @@ Every name is given to the engine as a hint. What stands after the colon is repl
 | The engine's port | It listens on 127.0.0.1, on a free port, and answers only under a random path. Before sound is sent, the program checks that the port belongs to the engine it started. | A program under your own account can read the path from the engine's command line. It could then use the engine, swap its model or slow it down. It cannot read your sound or your words there. |
 | The page for reading | Your Windows profile keeps other accounts out. | A program under your account can read it, and change it: do not take its text for Claude's word if you do not trust what runs on your PC. |
 | Commands to the conversation | Nothing listens: only the child process can send. | A program under your account that can change the installed files, `config.json` included, can change what runs. The same is true of Claude's own settings. |
-| The key | A program can send Caps Lock, and so open the microphone, after a tap for as long as it hears a voice. The bar shows that it listens. | It would need to be heard as well to say something. Sound from a loudspeaker is heard like a voice. |
+| The key | A program can send Caps Lock, and so open the microphone, after a tap for up to half an hour. The bar shows that it listens. | It would need to be heard as well to say something. Sound from a loudspeaker is heard like a voice. |
 | The Bridge's address | Only this PC is accepted. | A program that takes the Bridge's port first can show wrong colours and ignore a stop. The stop of the reply does not depend on it. |
 
 ## Known limits
@@ -176,8 +182,9 @@ Every name is given to the engine as a hint. What stands after the colon is repl
 - What the client does with waiting words was measured with Claude Code 2.1.357, and the reasons it gives are recognized by their wording. With another wording the words still come back, only the advice is missing.
 - When a typed and a spoken message wait together, the client may let the typed one in first and give the spoken one a reply of its own.
 - When several VS Code windows are open, the page opens in the one used last.
-- "Stop everything" ends what this conversation started through Claude Code. Agents that run on their own, such as Einherjar workers, go on; the Bridge is halted for them as well.
-- Voices from a loudspeaker or another person count as yours while it listens. After a tap they also keep it listening, and a "stop" from them counts.
+- "Stop everything" ends what this conversation started through Claude Code, and interrupts Einherjar's workers, which stay open. Any other agent or program that runs on its own goes on; the Bridge is halted for it as well.
+- Voices from a loudspeaker or another person count as yours while it listens. After a tap that can be for a long time: they are written down with your words, and a "stop" from them counts.
+- If you forget the second tap, it goes on listening for up to half an hour. The bar shows it all the time.
 - After voice has ended, press Caps Lock once if capitals should be on.
 - The dot is green for an agent that uses the Bridge without reserving it.
 - The engine uses the graphics chip for up to a second at a time while you speak, which a game can feel.
@@ -205,6 +212,7 @@ python tests/joro_voice/bar_check.py                                       # sho
 | `speech/voice.py` | The program: connects the parts, and describes the messages |
 | `speech/listen.py`, `speech/words.py` | When to ask the engine, and where to cut; what the words mean |
 | `speech/sound.py`, `speech/talk_key.py` | Microphone and voice check; the key |
+| `speech/chime.py`, `speech/journal.py` | The sound at an end that was not yours; why each listening ended |
 | `speech/engine.py`, `speech/bridge.py`, `speech/bar.py`, `speech/panel.py`, `speech/editor.py`, `speech/windows.py` | The engine's process, the Bridge, the bar and its window, opening the page, and other calls to Windows |
 
 It needs Python 3.12 or newer and no packages: Windows itself records, catches the key and shows the window.

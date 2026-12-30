@@ -17,7 +17,7 @@ _FAINT = 60                  # below this level nothing counts as sound
 _ABOVE_ROOM = 2.5            # times the level of the room
 _LOUD = 1200                 # above this level everything counts as sound, however loud the room is
 _WINDOW = 1500               # frames, 30 s, from which the level of the room is taken
-_MIN_VOICED = 4              # frames, 80 ms: a short "stop" has six
+MIN_VOICED = 4               # frames, 80 ms: a short "stop" has six
 _MIN_HOLD = 0.25             # seconds
 PAUSE = 15                   # frames, 300 ms: shorter gaps lie inside words
 _ALONE_PAUSE = 20            # frames before a last word that stands alone
@@ -54,6 +54,7 @@ class Take:
         self.active = []
         self._levels, self._sorted, self._voiced = [], [], []
         self._bound = self._voiced_before = 0
+        self._sound_before = self._voice_before = 0  # frames up to the last sound and the last voice before that half minute
 
     def add(self, data):
         self.pcm += data
@@ -67,7 +68,10 @@ class Take:
             if len(self._sorted) > _WINDOW:
                 left = len(self._levels) - _WINDOW - 1
                 del self._sorted[bisect.bisect_left(self._sorted, self._levels[left])]
-                self._voiced_before += self.active[left] and self._voiced[left]
+                if self.active[left]:
+                    self._sound_before = left + 1
+                    if self._voiced[left]:
+                        self._voice_before, self._voiced_before = left + 1, self._voiced_before + 1
             bound = max(_FAINT, min(_LOUD, self._sorted[len(self._sorted) // 10] * _ABOVE_ROOM))
             self.active.append(level > bound)
             if bound != self._bound:
@@ -79,12 +83,30 @@ class Take:
         """How many frames hold a voice."""
         return self._voiced_before + sum(map(bool.__and__, self.active[-_WINDOW:], self._voiced[-_WINDOW:]))
 
+    def voiced_from(self, start, end=None):
+        """How many frames between two samples hold a voice."""
+        first, last = start // FRAME, None if end is None else end // FRAME
+        return sum(map(bool.__and__, self.active[first:last], self._voiced[first:last]))
+
+    def next_voice(self, start):
+        """The sample from `start` on where a voice begins, or may turn out to have begun: what is quiet
+        now can still prove to be one, for half a minute. The end when there is none.
+        """
+        settled = len(self.active) - _WINDOW
+        return next((n for n in range(start // FRAME, len(self.active)) if self._voiced[n] and (self.active[n] or n >= settled)),
+                    len(self.active)) * FRAME
+
+    @property
+    def last_voice(self):
+        """The sample after the last voice. Other noise does not count as one."""
+        for n in range(len(self.active) - 1, max(-1, len(self.active) - 1 - _WINDOW), -1):
+            if self.active[n] and self._voiced[n]:
+                return (n + 1) * FRAME
+        return self._voice_before * FRAME
+
     def silence(self):
-        """Seconds since the last voice, or since the beginning. Other noise does not count as one."""
-        number = len(self.active)
-        while number and not (self.active[number - 1] and self._voiced[number - 1]):
-            number -= 1
-        return (len(self.active) - number) * FRAME / RATE
+        """Seconds since the last voice, or since the beginning."""
+        return (len(self.active) * FRAME - self.last_voice) / RATE
 
     @property
     def seconds(self):
@@ -93,7 +115,10 @@ class Take:
     @property
     def last_sound(self):
         """The sample after the last sound."""
-        return next((n + 1 for n in range(len(self.active) - 1, -1, -1) if self.active[n]), 0) * FRAME
+        for n in range(len(self.active) - 1, max(-1, len(self.active) - 1 - _WINDOW), -1):
+            if self.active[n]:
+                return (n + 1) * FRAME
+        return self._sound_before * FRAME
 
     def sound_after(self, start):
         """The sample where the first sound from `start` on begins; the end when there is none."""
@@ -105,7 +130,7 @@ class Take:
         return (len(self.active) * FRAME - self.last_sound) / RATE
 
     def has_speech(self):
-        return self.seconds >= _MIN_HOLD and self.voiced >= _MIN_VOICED
+        return self.seconds >= _MIN_HOLD and self.voiced >= MIN_VOICED
 
     def pauses(self, start=0):
         """The silent stretches between sounds from a sample on, as (first, last) samples."""

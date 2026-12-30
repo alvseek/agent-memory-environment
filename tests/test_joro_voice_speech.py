@@ -3,8 +3,10 @@
 import array
 import json
 import math
+import os
 from pathlib import Path
 import random
+import subprocess
 import sys
 import tempfile
 import threading
@@ -12,10 +14,14 @@ import time
 import unittest
 
 SPEECH = Path(__file__).resolve().parents[1] / "mods/joro-voice/speech"
-sys.path.insert(0, str(SPEECH))
+DRIVEN = Path(__file__).resolve().parent / "joro_voice/driven.py"
+sys.path[:0] = [str(SPEECH), str(DRIVEN.parent)]
+import apart  # noqa: E402
 import bar  # noqa: E402
 import bridge  # noqa: E402
+import chime  # noqa: E402
 import gesture  # noqa: E402
+import journal  # noqa: E402
 import listen  # noqa: E402
 import settings  # noqa: E402
 import sound  # noqa: E402
@@ -277,13 +283,14 @@ class KeyTests(unittest.TestCase):
 
 class FakeTake:
     def __init__(self):
-        self.calls, self.quiet, self.is_command = [], 0.0, False
+        self.calls, self.quiet, self.is_command, self.why = [], 0.0, False, None
 
     def start(self):
         self.calls.append("start")
 
-    def end(self, purpose):
+    def end(self, purpose, why):
         self.calls.append(purpose)
+        self.why = why
 
     def silence(self):
         return self.quiet, self.is_command
@@ -370,13 +377,22 @@ class GestureTests(unittest.TestCase):
         self.press(1, 0.5)
         self.assertEqual(self.talk.mode, "tap")
 
-    def test_silence_after_a_tap_ends_it_and_sends_nothing(self):
+    def test_a_pause_after_a_tap_ends_nothing_however_long(self):
+        self.press(1, 0.1)
+        self.take.quiet = 1500
+        self.assertIsNone(self.talk.tick(1501))
+        self.assertEqual(self.talk.mode, "tap")
+        self.talk.down(1600)
+        self.assertEqual((self.take.calls, self.take.why), (["start", "send"], gesture.TAP))
+
+    def test_a_silence_ends_it_and_sends_nothing_when_he_set_one(self):
+        self.talk = gesture.Gesture(self.take, settings.Settings(tap_silence_seconds=10), lambda: False, lambda to_box: None)
         self.press(1, 0.1)
         self.take.quiet = 9.9
         self.assertIsNone(self.talk.tick(20))
         self.take.quiet = 10
         self.talk.tick(21)
-        self.assertEqual((self.take.calls, self.talk.mode), (["start", "keep"], None))
+        self.assertEqual((self.take.calls, self.talk.mode, self.take.why), (["start", "keep"], None, gesture.SILENCE))
 
     def test_silence_does_not_end_a_hold(self):
         self.talk.down(1)
@@ -388,17 +404,17 @@ class GestureTests(unittest.TestCase):
         self.press(1, 0.1)
         self.take.quiet, self.take.is_command = gesture.AFTER_COMMAND, True
         self.talk.tick(9)
-        self.assertEqual(self.take.calls, ["start", "keep"])
+        self.assertEqual((self.take.calls, self.take.why), (["start", "keep"], gesture.COMMAND))
 
     def test_long_talk_after_a_tap_goes_on_where_a_held_key_counts_as_stuck(self):
         self.press(1, 0.1)
         self.talk.tick(1700)
         self.assertEqual(self.talk.mode, "tap")
-        self.talk.tick(1900)  # half an hour: ended, but kept
-        self.assertEqual(self.take.calls, ["start", "keep"])
+        self.assertIn("30 minutes", self.talk.tick(1900))  # half an hour: ended, but kept
+        self.assertEqual((self.take.calls, self.take.why), (["start", "keep"], gesture.LIMIT))
         self.talk.down(2000)
         self.assertIn("stuck", self.talk.tick(2181))
-        self.assertEqual(self.take.calls, ["start", "keep", "start", "keep"])
+        self.assertEqual((self.take.calls, self.take.why), (["start", "keep", "start", "keep"], gesture.STUCK))
         self.talk.up(2200)  # the late release does nothing
         self.assertIsNone(self.talk.mode)
 
@@ -417,9 +433,99 @@ class GestureTests(unittest.TestCase):
 
     def test_a_microphone_that_fails_ends_it_and_keeps_what_was_heard(self):
         self.press(1, 0.1)
-        self.talk.fail()
-        self.talk.fail()
-        self.assertEqual((self.take.calls, self.talk.mode), (["start", "keep"], None))
+        self.talk.fail(gesture.MICROPHONE)
+        self.talk.fail(gesture.ENGINE)
+        self.assertEqual((self.take.calls, self.talk.mode, self.take.why), (["start", "keep"], None, gesture.MICROPHONE))
+
+    def test_what_he_did_himself_is_told_apart_from_what_he_did_not(self):
+        self.press(1, 1)
+        self.assertEqual(self.take.why, gesture.LET_GO)
+        self.unsent = True
+        self.press(5, 0.1)
+        self.assertEqual(self.take.why, gesture.FOR_KEPT)
+        self.assertFalse({gesture.LET_GO, gesture.FOR_KEPT, gesture.TAP, gesture.COMMAND} & gesture.NOT_HIS)
+        self.talk.down(9)
+        self.talk.down(20)  # the release was lost; he means to begin, and it ends
+        self.assertIn(self.take.why, gesture.NOT_HIS)
+
+
+class EndTests(unittest.TestCase):
+    """What happens when a listening ends: the sound and the line in the file."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.file = Path(folder.name) / "voice/listening.log"
+
+    def lines(self):
+        return [json.loads(line) for line in self.file.read_text(encoding="utf-8").splitlines()]
+
+    def test_it_is_not_heard_as_a_voice_also_with_an_echo_and_in_any_loudness(self):
+        said = chime.samples()
+        self.assertLess(len(said) / sound.RATE, 0.4)
+        for loudness in (1, 0.2, 0.05):
+            for echo in (0, 60, 133):
+                heard = array.array("h", (int(loudness * (each + (said[n - echo] / 2 if echo and n >= echo else 0))) for n, each in enumerate(said)))
+                with self.subTest(loudness=loudness, echo=echo):
+                    self.assertFalse(recorded(quiet(0.2, 20), heard.tobytes(), quiet(0.5, 20)).has_speech())
+
+    def test_a_tone_would_have_been(self):
+        self.assertTrue(recorded(quiet(0.2, 20), tone(0.2, 3000, 880), quiet(0.5, 20)).has_speech())
+
+    def end(self, why, **options):
+        """Runs the program's own end of a listening; answers whether it made a sound."""
+        played, before = [], chime.play
+        chime.play = lambda: played.append(self.is_open)
+        self.addCleanup(setattr, chime, "play", before)
+        program = voice.Program(settings.Settings(journal_file=str(self.file), **options), None)
+        program._conversation = type("Conversation", (), {"ended": lambda *_: None})()
+        program._listener = type("Listener", (), {"since_voice": lambda _: 12.34, "release": lambda *_, **__: None})()
+        self.is_open = True
+        program._recording = type("Recording", (), {"stop": lambda _: setattr(self, "is_open", False)})()
+        program._began = time.monotonic() - 60
+        program.end("keep", why)
+        return played
+
+    def test_a_sound_only_when_he_did_not_end_it_and_after_the_microphone_has_closed(self):
+        for why in (gesture.LIMIT, gesture.STUCK, gesture.MICROPHONE, gesture.ENGINE, gesture.SILENCE):
+            self.assertEqual(self.end(why), [False])
+            self.assertEqual(self.end(why, end_sound=False), [])
+        for why in (gesture.TAP, gesture.LET_GO, gesture.COMMAND, gesture.FOR_KEPT):
+            self.assertEqual(self.end(why), [])
+
+    def test_why_and_when_is_written_down_and_nothing_else(self):
+        self.end(gesture.LIMIT)
+        line, = self.lines()
+        self.assertRegex(line.pop("at"), r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]")
+        self.assertEqual(line, {"why": "limit", "words": "keep", "lasted": 60.0, "since_voice": 12.3})
+
+    def test_the_file_stays_small_and_one_that_cannot_be_written_disturbs_nothing(self):
+        book = journal.Journal(self.file)
+        for number in range(2000):
+            book.ended(f"tap {number}", "send", 1, None)
+        self.assertLess(self.file.stat().st_size, 110_000)
+        self.assertEqual((self.lines()[-1]["why"], self.lines()[-1]["since_voice"]), ("tap 1999", None))
+        journal.Journal(self.file.parent).ended("tap", "send", 1, 1)
+
+
+class SettingsTests(unittest.TestCase):
+    def load(self, **given):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "config.json"
+            path.write_text(json.dumps(given), encoding="utf-8")
+            return settings.load(path)
+
+    def test_a_pause_ends_nothing_unless_he_wants_it_and_the_old_name_is_ignored(self):
+        self.assertEqual(self.load().tap_silence_seconds, 0)
+        self.assertEqual(self.load(silence_seconds=10).tap_silence_seconds, 0)
+        self.assertEqual(self.load(tap_silence_seconds=0).tap_silence_seconds, 0)
+        self.assertEqual(self.load(tap_silence_seconds=8).tap_silence_seconds, 8)
+
+    def test_values_that_cannot_be_used(self):
+        self.assertFalse(self.load(end_sound=False).end_sound)
+        for bad in ({"tap_silence_seconds": -1}, {"tap_silence_seconds": True}, {"idle_seconds": 0}, {"end_sound": 1}, {"end_sound": "no"}, {"talk_key": 3}):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                self.load(**bad)
 
 
 class SoundTests(unittest.TestCase):
@@ -467,6 +573,13 @@ class SoundTests(unittest.TestCase):
             setattr(old, name, getattr(old, name) * 60)
         self.assertEqual(len(old.active), frames * 60)
         self.assertLess(min(cost(old) for _ in range(3)), 4 * min(cost(young) for _ in range(3)) + 0.01)
+
+    def test_the_last_sound_and_voice_are_still_known_after_a_long_pause(self):
+        take = recorded(tone(1), quiet(0.5), quiet(0.02, 9000), quiet(70))
+        self.assertAlmostEqual(take.last_voice / sound.RATE, 1.0, delta=0.05)
+        self.assertAlmostEqual(take.last_sound / sound.RATE, 1.52, delta=0.05)
+        self.assertAlmostEqual(take.silence(), 70.5, delta=0.1)
+        self.assertEqual(recorded(quiet(40)).last_voice, 0)
 
     def test_a_last_word_alone_after_a_pause(self):
         self.assertTrue(recorded(tone(1), quiet(0.6), tone(0.5), quiet(0.1)).is_last_alone())
@@ -639,6 +752,84 @@ class ListenerTests(unittest.TestCase):
         self.hold(engine, tone(40))
         self.assertTrue(engine.asked and all(end - start <= 15 for start, end, _ in engine.asked))
 
+    # ---- long pauses ---------------------------------------------------------------------------
+    def think(self, *parts, script, invents="Thank you."):
+        """Says the parts, long pauses among them. Answers the result and what the engine was asked for.
+        Where none of the script was said, the engine invents words, as the real one does."""
+        class Inventing(FakeEngine):
+            def recognize(self, pcm, hint, is_quick, seconds):
+                start = listener._holds[0].start / sound.RATE
+                end = start + len(pcm) / 2 / sound.RATE
+                self.asked.append((round(start, 1), round(end, 1)))
+                return " ".join(word for begin, stop, word in self.script if begin >= start - 0.01 and stop <= end + 0.01) or invents
+        engine = Inventing(script)
+        listener = self.listener(engine)
+        listener.press()
+        for part in parts:
+            for at in range(0, len(part), sound.RATE * 2):  # a second at a time
+                listener.hear(part[at:at + sound.RATE * 2])
+                time.sleep(0.004)
+            time.sleep(0.08)
+        self.silent_for = listener.since_voice()
+        listener.release()
+        end = time.time() + 5
+        while not self.results and time.time() < end:
+            time.sleep(0.005)
+        return self.results.pop(), engine.asked
+
+    def test_a_pause_of_minutes_adds_no_words_and_asks_the_engine_nothing(self):
+        for room in (0, 40, 300):
+            with self.subTest(room):
+                result, asked = self.think(quiet(1, room), tone(2), quiet(120, room), tone(2), quiet(60, room),
+                                           script=[(1, 3, "Open the map."), (123, 125, "Then start.")])
+                self.assertEqual(result.text, "Open the map. Then start.")
+                self.assertAlmostEqual(self.silent_for, 60, delta=1)
+                self.assertTrue(all(start < 4 or 121 <= start < 126 for start, _ in asked), asked)
+                self.assertLess(len(asked), 9)
+
+    def test_clicks_and_a_fan_during_a_pause_add_no_words(self):
+        clicks = b"".join(quiet(1.9, 40, n) + quiet(0.03, 7000, n) for n in range(20))
+        result, asked = self.think(tone(2), quiet(5, 40), clicks, quiet(20, 700), quiet(5, 40), tone(2), quiet(1, 40), clicks,
+                                   script=[(0, 2, "Open the map."), (70.6, 72.6, "Then start.")])
+        self.assertEqual(result.text, "Open the map. Then start.")
+        self.assertTrue(all(start < 1 or start > 67 for start, _ in asked), asked)
+
+    def test_he_may_think_before_the_first_word(self):
+        result, asked = self.think(quiet(90, 40), tone(2), quiet(1, 40), script=[(90, 92, "Open the map.")])
+        self.assertEqual(result.text, "Open the map.")
+        self.assertTrue(all(88 < start and end - start < 15 for start, end in asked), asked)
+
+    def test_a_stop_after_a_long_pause_still_acts(self):
+        result, _ = self.think(tone(2), quiet(30), tone(0.5), quiet(1), script=[(0, 2, "Open the map."), (32, 32.5, "Stop.")])
+        self.assertEqual((self.stops, result.stop, result.dropped), (["reply"], "reply", "Open the map."))
+
+    def test_a_cancel_after_a_long_pause_drops_all(self):
+        result, _ = self.think(tone(2), quiet(30), tone(0.5), quiet(1), script=[(0, 2, "Open the map"), (32, 32.5, "cancel")])
+        self.assertTrue(result.is_cancelled)
+        self.assertEqual(result.text, "")
+
+    def test_a_quiet_voice_after_a_long_pause_is_not_lost(self):
+        syllables = b"".join(tone(0.18, 500, 120 + 5 * n) + quiet(0.04, 60, n) for n in range(8))
+        result, _ = self.think(tone(2), quiet(60, 60), syllables, quiet(1, 60), script=[(0, 2, "Open the map."), (62, 63.7, "Then start.")])
+        self.assertEqual(result.text, "Open the map. Then start.")
+
+    def test_long_talk_with_long_pauses_keeps_every_word_once(self):
+        said, parts, at = [], [], 0
+        for block, (talk, rest) in enumerate(((9, 6), (13.5, 3), (3, 25), (20, 5), (11, 12), (1, 40), (16, 1))):
+            said += [(at + n * 0.45, at + n * 0.45 + 0.4, f"b{block}w{n}") for n in range(int(talk / 0.45))]
+            parts += [tone(talk), quiet(rest)]
+            at += talk + rest
+        result, asked = self.think(*parts, script=said, invents="")
+        self.assertEqual(result.text.split(), [word for _, _, word in said])
+        self.assertTrue(all(end - start <= 15.4 for start, end in asked), asked)
+
+    def test_it_knows_that_there_was_no_voice_yet(self):
+        listener = self.listener(FakeEngine([]))
+        self.assertIsNone(listener.since_voice())
+        listener.press()
+        listener.hear(quiet(5, 40))
+        self.assertIsNone(listener.since_voice())
+
     def test_stop_acts_while_the_key_is_still_held(self):
         engine = FakeEngine([(0.1, 0.5, "Stop.")])
         listener = self.listener(engine)
@@ -780,6 +971,41 @@ class ListenerTests(unittest.TestCase):
         self.assertEqual([result.text for result in self.results], ["One."] * 3)
 
 
+class ApartTests(unittest.TestCase):
+    """The tests that start the whole program can reach neither the real workers nor the real Bridge."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.own = apart.environment(self.folder)
+
+    def test_a_program_of_a_test_sees_only_made_up_workers(self):
+        apart.check(self.own, apart.NOWHERE)
+        script = ("import sys; sys.path.insert(0, sys.argv[1]); import workers; there = workers.Workers(); "
+                  "print(workers.usual_folder(), there.stop_all())")
+        done = subprocess.run([sys.executable, "-B", "-c", script, str(SPEECH)], env=self.own, capture_output=True, text=True)
+        self.assertEqual(done.stdout.strip(), f"{self.folder / 'einherjar'} True")
+        self.assertEqual(apart.asked(self.folder), ["stop --all"])
+
+    def test_it_refuses_the_real_folder_command_and_bridge(self):
+        real = str(Path(self.own["APPDATA"]) / "einherjar")
+        path = next(name for name in self.own if name.upper() == "PATH")
+        for wrong, address in (({"EINHERJAR_CONFIG_DIR": ""}, apart.NOWHERE), ({"EINHERJAR_CONFIG_DIR": real}, apart.NOWHERE),
+                               ({"EINHERJAR_CONFIG_DIR": real.upper() + "/"}, apart.NOWHERE), ({path: ""}, apart.NOWHERE),
+                               ({path: os.environ["PATH"]}, apart.NOWHERE), ({}, bridge.USUAL), ({}, None)):
+            with self.subTest(wrong=list(wrong), address=address), self.assertRaises(RuntimeError):
+                apart.check({**self.own, **wrong}, address)
+
+    def test_the_driven_program_does_not_start_without_it(self):
+        config = self.folder / "config.json"
+        config.write_text(json.dumps({"bridge_url": apart.NOWHERE, "engine_folder": str(self.folder)}), encoding="utf-8")
+        given = {name: value for name, value in self.own.items() if name != "EINHERJAR_CONFIG_DIR"}
+        done = subprocess.run([sys.executable, "-B", str(DRIVEN), str(config)], env=given, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("real Einherjar folder", done.stderr)
+
+
 class WorkersTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -894,6 +1120,14 @@ class BarTests(unittest.TestCase):
         self.assertTrue(view.is_small(1011))
         view.change(1020, unsent="Open the map.")
         self.assertFalse(view.is_small(9999))
+
+    def test_after_many_minutes_without_a_word_it_still_says_that_it_listens(self):
+        view = bar.View(idle_seconds=12)
+        view.change(0, listening="tap", is_open=True, said="Open the map")
+        self.assertFalse(view.is_small(1700))
+        self.assertIn("Listening until you tap again", view.listening_line())
+        view.change(1700, listening=None, is_open=False)
+        self.assertEqual(view.listening_line(), "")
 
     def test_a_reply_stays_long_enough_to_read(self):
         view = bar.View(idle_seconds=12, reply_seconds=60)

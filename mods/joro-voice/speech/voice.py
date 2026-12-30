@@ -16,7 +16,8 @@ The Claude Code mod starts it and talks to it over its input and output, one JSO
        {kind: "problem", text}                      shown to the person
        {kind: "moved"}                              another conversation took voice; this ends
 
-It ends when its input is closed. What is said goes nowhere else: no file, no log.
+It ends when its input is closed. What is said goes nowhere else: no file, no log. Only why each
+listening ended is written down; see journal.py.
 """
 
 from collections import deque
@@ -30,8 +31,10 @@ import time
 
 import bar
 import bridge
+import chime
 import editor
 import gesture
+import journal
 import listen
 import settings
 import sound
@@ -239,7 +242,8 @@ class Program:
         self._options, self._output, self._writing = options, output, threading.Lock()
         self._work = queue.SimpleQueue()     # for the main thread, which owns the window
         self._recording = None
-        self._next_draw = 0.0
+        self._next_draw = self._began = 0.0
+        self._journal = journal.Journal(options.journal_file)
 
     def send(self, message):
         with self._writing:
@@ -259,12 +263,18 @@ class Program:
     def start(self):
         self._listener.press()
         self._conversation.pressed()
-        self._is_open = False
+        self._is_open, self._began = False, time.monotonic()
         self._recording = sound.Recording(self._hear, self.on_main(self._microphone_failed))
 
-    def end(self, purpose):
+    def _note_end(self, purpose, why):
+        self._journal.ended(why, purpose, time.monotonic() - self._began, self._listener.since_voice())
+
+    def end(self, purpose, why):
+        self._note_end(purpose, why)
         recording, self._recording = self._recording, None
         recording.stop()
+        if why in gesture.NOT_HIS and self._options.end_sound:
+            chime.play()  # after the microphone has closed
         self._conversation.ended(purpose)
         self._listener.release(is_wanted=purpose != "drop")
 
@@ -272,7 +282,7 @@ class Program:
         return self._listener.silence()
 
     def _microphone_failed(self, error):
-        self._gesture.fail()
+        self._gesture.fail(gesture.MICROPHONE)
         self._conversation.problem(str(error))
 
     def _hear(self, data):
@@ -336,7 +346,7 @@ class Program:
         engine = speech_engine.Engine(self._options.engine_folder)
         self._listener = listen.Listener(engine, words.WordFile(self._options.words_file).read, self.on_main(self._conversation.live),
                                          self._conversation.stopped, self.on_main(self._conversation.finished),
-                                         self.on_main(self._gesture.fail))
+                                         self.on_main(lambda: self._gesture.fail(gesture.ENGINE)))
         rule = talk_key.KeyRule(code, self.on_main(self._gesture.down), self.on_main(self._gesture.up),
                                 self.on_main(self._conversation.read), is_down=windows.is_down,
                                 on_shift=self.on_main(self._gesture.shift))
@@ -356,6 +366,8 @@ class Program:
                 time.sleep(0.02)
         finally:
             self._is_over = True
+            if self._recording:
+                self._note_end("keep", "voice ended")
             self._conversation.leave()
             if self._window:
                 self._window.close()
