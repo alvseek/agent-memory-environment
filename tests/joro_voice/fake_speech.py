@@ -12,7 +12,7 @@ import time
 
 folder = Path(json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))["test_folder"])
 ended = threading.Event()
-(folder / "voice-name.txt").write_text(os.environ.get("JORO_VOICE_NAME", ""), encoding="utf-8")
+(folder / "voice-name.txt").write_text("\n".join(os.environ.get(name, "") for name in ("JORO_VOICE_NAME", "JORO_VOICE_CONNECTORS")), encoding="utf-8")
 
 
 def read():

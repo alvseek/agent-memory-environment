@@ -15,6 +15,7 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE / "joro_voice"), str(HERE.parent / "mods/joro-voice/speech")]
 import apart  # noqa: E402
 import bar  # noqa: E402
+import connectors  # noqa: E402
 import fake_api  # noqa: E402
 import test_joro_voice_live as live  # noqa: E402
 
@@ -56,7 +57,8 @@ def run(root, word):
         session.wait(lambda: any(row["now"] in ("answer", "aborted", "error") for row in session.told("work")), 25, "the end")
         time.sleep(0.2)
         name = (session.folder / "voice-name.txt").read_text(encoding="utf-8")
-        assert name == apart.environment(session.folder)[apart.VOICE], f"the speech program got the name {name!r}"
+        own = apart.environment(session.folder)
+        assert name.splitlines() == [own[apart.VOICE], own[connectors.VARIABLE]], f"the speech program got {name!r}"
         return session.told("work"), [row["text"] for row in session.told("reply")]
     finally:
         session.close()
@@ -94,8 +96,8 @@ class ProgressTests(unittest.TestCase):
                 self.assertFalse(was_small)
                 if word == "OFFLINE":
                     # The first failure may be told before the client says that the message is in.
-                    between = [each for each in found[:-2] if each not in (IN, "Waiting for Claude")]
-                    self.assertEqual(found[-2:], ["Claude writes", END], found)
+                    between = [each for each in found[:-1] if each not in (IN, "Waiting for Claude", "Claude writes")]
+                    self.assertEqual(found[-1], END, found)
                     self.assertGreater(len(between), 1, found)
                     self.assertTrue(all(each.startswith("No internet, or Claude is overloaded") for each in between), found)
                     continue

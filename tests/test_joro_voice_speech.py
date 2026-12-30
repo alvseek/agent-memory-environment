@@ -19,6 +19,7 @@ sys.path[:0] = [str(SPEECH), str(DRIVEN.parent)]
 import apart  # noqa: E402
 import bar  # noqa: E402
 import bridge  # noqa: E402
+import connectors  # noqa: E402
 import chime  # noqa: E402
 import gesture  # noqa: E402
 import journal  # noqa: E402
@@ -1202,11 +1203,14 @@ class ApartTests(unittest.TestCase):
 
     def test_it_refuses_the_real_folder_command_and_bridge(self):
         real = str(Path(self.own["APPDATA"]) / "einherjar")
+        announced = str(connectors.usual_folder())
+        self.assertTrue(announced.startswith(os.environ["LOCALAPPDATA"]))
         path = next(name for name in self.own if name.upper() == "PATH")
         for wrong, address in (({"EINHERJAR_CONFIG_DIR": ""}, apart.NOWHERE), ({"EINHERJAR_CONFIG_DIR": real}, apart.NOWHERE),
                                ({"EINHERJAR_CONFIG_DIR": real.upper() + "/"}, apart.NOWHERE), ({path: ""}, apart.NOWHERE),
                                ({path: os.environ["PATH"]}, apart.NOWHERE), ({}, bridge.USUAL), ({}, None),
-                               *(({apart.VOICE: name}, apart.NOWHERE) for name in ("", " ", apart.USUAL_VOICE, apart.USUAL_VOICE.upper()))):
+                               *(({apart.VOICE: name}, apart.NOWHERE) for name in ("", " ", apart.USUAL_VOICE, apart.USUAL_VOICE.upper())),
+                               *(({connectors.VARIABLE: where}, apart.NOWHERE) for where in ("", announced, announced.upper() + "/", announced + "/../connectors"))):
             with self.subTest(wrong=list(wrong), address=address), self.assertRaises(RuntimeError):
                 apart.check({**self.own, **wrong}, address)
 
@@ -1217,20 +1221,25 @@ class ApartTests(unittest.TestCase):
         self.assertEqual((len(first), first), (1, again))   # an inherited one is gone, and two programs of one test share theirs
         self.assertNotEqual(first, second)
         self.assertNotIn(apart.USUAL_VOICE, first + second)
+        self.assertEqual(names[0][connectors.VARIABLE], str(self.folder / "connectors"))
         self.assertIn(f'"{apart.VOICE}", "{apart.USUAL_VOICE}"', (SPEECH / "voice.py").read_text(encoding="utf-8"))
 
-    def test_the_driven_program_refuses_his_voice(self):
+    def test_the_driven_program_refuses_his_voice_and_his_connectors(self):
         """With an empty program in the place of the real one, so that nothing could start if it did not refuse."""
         config = self.folder / "config.json"
         config.write_text(json.dumps({"bridge_url": apart.NOWHERE, "engine_folder": str(self.folder)}), encoding="utf-8")
         script = ("import runpy, sys, types; empty = types.ModuleType('voice'); empty.Program = type('Program', (), {'run': None}); "
                   "empty.main = lambda: print('STARTED'); sys.modules['voice'] = empty; sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')")
-        for name, is_refused in ((None, True), ("", True), (apart.USUAL_VOICE, True), (self.own[apart.VOICE], False)):
-            with self.subTest(name):
-                given = {key: value for key, value in {**self.own, apart.VOICE: name}.items() if value is not None}
+        voice, folder = "end his running voice", "start this PC's real connectors"
+        for variable, value, why in ((apart.VOICE, None, voice), (apart.VOICE, "", voice), (apart.VOICE, apart.USUAL_VOICE, voice),
+                                     (connectors.VARIABLE, None, folder), (connectors.VARIABLE, str(connectors.usual_folder()), folder),
+                                     (apart.VOICE, self.own[apart.VOICE], None)):
+            with self.subTest(variable, value=value):
+                given = {key: each for key, each in {**self.own, variable: value}.items() if each is not None}
                 done = subprocess.run([sys.executable, "-B", "-c", script, str(DRIVEN), str(config)], env=given, stdin=subprocess.DEVNULL,
                                       capture_output=True, text=True, timeout=20)
-                self.assertEqual(("STARTED" in done.stdout, "end his running voice" in done.stderr), (not is_refused, is_refused), done.stderr)
+                self.assertEqual("STARTED" in done.stdout, why is None, done.stderr)
+                self.assertIn(why or "", done.stderr)
 
     def test_a_session_does_not_switch_voice_on_when_the_stand_in_was_replaced(self):
         sys.path.insert(0, str(DRIVEN.parents[1]))
