@@ -431,7 +431,7 @@ def compacted(root, trimmer=False):
         context = Path(root) / "trimmed-context"
         shutil.copytree(MODS / "joro-context", context)
         (context / "config.json").write_text(json.dumps(
-            {"trim_at_percent": 90, "keep_percent": 1, "data_folder": (Path(root) / "trimmed-data").as_posix()}), encoding="utf-8")
+            {"keep_percent": 1, "data_folder": (Path(root) / "trimmed-data").as_posix()}), encoding="utf-8")
         beside = (context,)
     s = Session(root, name, beside=beside, munnin=trimmer, tools="Bash,Agent" if trimmer else "Bash",
                 env={"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "100000", "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "20"})
@@ -524,12 +524,14 @@ def check_replies(s, path):
         assert found == expected, f"{text[:40]!r} stands {found} times on the page, not {expected}"
 
 
-def with_context(root, name, trim_at):
+def with_context(root, name, trims_at=None):
+    """`trims_at`: percent of a small window at which Claude asks for a trim by itself; nothing else holds this level."""
     folder = Path(root) / f"{name}-context"
     shutil.copytree(MODS / "joro-context", folder)
     (folder / "config.json").write_text(json.dumps(
-        {"trim_at_percent": trim_at, "keep_percent": 1, "data_folder": (Path(root) / f"{name}-data").as_posix()}), encoding="utf-8")
-    return {"beside": (folder,), "munnin": True, "tools": "Bash,Agent"}
+        {"keep_percent": 1, "data_folder": (Path(root) / f"{name}-data").as_posix()}), encoding="utf-8")
+    level = {"env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "100000", "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": str(trims_at)}} if trims_at else {}
+    return {"beside": (folder,), "munnin": True, "tools": "Bash,Agent", **level}
 
 
 def after_a_trim(root, name, options, trim):
@@ -579,12 +581,12 @@ def trim_plain(root):
 
 def trim_typed(root):
     """/compact with joro-context, which trims."""
-    return after_a_trim(root, "trim_typed", with_context(root, "trim_typed", 90), "/compact")
+    return after_a_trim(root, "trim_typed", with_context(root, "trim_typed"), "/compact")
 
 
 def trim_by_mod(root):
-    """The trim that joro-context starts itself."""
-    return after_a_trim(root, "trim_by_mod", with_context(root, "trim_by_mod", 1.4), None)
+    """The trim that comes by itself, when Claude wants to compact and joro-context answers."""
+    return after_a_trim(root, "trim_by_mod", with_context(root, "trim_by_mod", trims_at=40), None)
 
 
 def trimmed(root):
