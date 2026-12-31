@@ -344,6 +344,18 @@ class TalksTests(unittest.TestCase):
             self.speak(text)
             self.assertEqual((self.view.agent, self.reach.told[0]["kind"]), ("Admiral", "leave"), text)
 
+    def test_a_way_home_with_more_in_it_is_for_the_agent(self):
+        for text in ("Okay, bring me back to Admiral, nothing to report.", "Bring me back to Admiral. Nothing to report.", "back to admiral. no need to report anything",
+                     "take me back to admiral no report", "Bring me back to the admiral and write a note.", "bring me home, nothing to report"):
+            for is_spoken in (True, False):
+                with self.subTest(text, is_spoken=is_spoken):
+                    self.join()
+                    (self.speak if is_spoken else self.program.typed)(text)
+                    self.assertEqual([(each["kind"], each.get("text")) for each in self.reach.told], [("say", text)])
+                    self.assertEqual((self.view.agent, self.view.unsent, self.box), ("Unreal", "", []))
+                    self.hear("arrived", id=self.last())
+                    self.program.typed("/talk --switch home")
+
     def test_a_sentence_that_only_holds_such_words_is_a_message(self):
         for text in ("Switch to dark mode.", "Switch to the other map.", "Go back to the old version.", "Talk to the user about the bug we had.", "Tell the architect to switch to Unreal.",
                      "Switch to Unreal and run the test.", "I talked to Unreal.", "Let's talk about Unreal.", "Go to sleep.", "Talk to me.", "Back to the drawing board.", "switch to main", "Switch to the French version.",

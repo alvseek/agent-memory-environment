@@ -398,9 +398,15 @@ class Talks:
         found = [agent for agent in self._agents.all()[1:] if agent.is_called(who)]
         if found:
             self._one_of(found)
+        elif self._begins_with_home(who):
+            return False                         # he says more than that, so the agent hears it
         elif is_sure and self._reachable():
             self._give_back(Words(text, is_spoken), f"Nobody who is open is called {who}. {self._who_is_open()}")
         return bool(found) or is_sure and bool(self._reachable())
+
+    def _begins_with_home(self, who):
+        said = who.split()
+        return any(self._is_home(" ".join(said[:count])) for count in range(1, len(said)))
 
     def for_home(self, who, answer):
         """The agent at home asks to switch him. `answer(is_done, text)` is called once. Without a name it only hears who is open."""

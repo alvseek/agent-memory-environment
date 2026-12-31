@@ -127,7 +127,7 @@ def wants_agent(text):
         return None
     who = re.sub(r"\W+(?:please|now|again|instead)$", "", " ".join((found.groupdict().get("who") or "home").split()), flags=re.I)
     name = _ARTICLE.sub("", who)
-    if not name or len(name.split()) > 4 or _NOBODY.fullmatch(who):
+    if not name or len(name.split()) > 4 or _NOBODY.fullmatch(who) or re.search(r"[,.;:!?]\s", who):     # "to Admiral, nothing to report"
         return None
     said = found.groupdict()
     is_sure = bool(said.get("sure") or said.get("me")) or name == who and any(word[:1].isupper() for word in name.split())   # as a name is written
