@@ -617,6 +617,24 @@ def stopped_while_it_waits(root):
         return {"kept": "KIWI-7777" in parts or "KIWI-7777" in json.dumps(last_sent(lab)), "trims": lab.trims(), "paired": is_paired(last_sent(lab))}
 
 
+def read_inside_the_awakening(root):
+    """The agent reads both halves of another agent between its own two, and no wrap-up follows."""
+    lab = Lab(root, "read_inside_the_awakening")
+    with lab.session(env=None, hermod=True) as s:
+        identity(s, "OLDID-1111")
+        identity(s, "READ-5555", "reader")
+        coder(s, "OLDCODER-2222")
+        (s.folder / "cwd" / "steps.txt").write_text(
+            'Load the tools with ToolSearch first. Then, one call after the other: mcp__munnin__awaken with domain "tester"; mcp__munnin__awaken with '
+            'domain "reader", only to know where that agent stands; mcp__hermod__awaken_coder with domain "tester" and projects ["home"].', encoding="utf-8")
+        s.ask("Read steps.txt with the Read tool and do what it says. Then reply with just OK.")
+        lab.fill("R1")
+        lab.fill("R2")
+        s.ask("/compact")
+        codes = s.ask(CODES)
+        return {"codes": codes, "sent": last_sent(lab), "note": pointer_in(lab), "trims": lab.trims(), "asked": [c["arguments"]["domain"] for c in s.calls("awaken")]}
+
+
 def read_another_agent(root):
     """Hermod's half of another agent was only read; then the agent wraps up into an episode that it had already."""
     lab = Lab(root, "read_another_agent")
@@ -625,7 +643,7 @@ def read_another_agent(root):
             "uuid": "11111111-2222-4333-8444-555555555555", "agent_id": "tester", "title": "tester-boxes", "content_summary": "-", "content": "-", "tags": []}]),
             encoding="utf-8")
         awakened_with_a_job(lab)
-        s.ask('Call mcp__hermod__awaken_coder with domain "reader" and projects ["home"], only to read it. Then reply with just OK.')
+        s.ask('Where does the agent "reader" stand? Look into its coding half in Hermod (domain "reader", projects ["home"]). Then reply with just OK.')
         lab.fill("A1")
         s.ask('Wrap up: call mcp__munnin__read_procedure with name "project-wrap-up" (ToolSearch first if needed) and take its text as read; then call '
               'mcp__munnin__prepend_episode_entry with uuid "11111111-2222-4333-8444-555555555555", entry_title "wrap", content_summary "boxes" and '
@@ -635,7 +653,7 @@ def read_another_agent(root):
         lab.fill("A2")
         s.ask("/compact")
         codes = s.ask(CODES)
-        return {"codes": codes, "trims": lab.trims(), "asked": [c["arguments"]["domain"] for c in s.calls("awaken_coder")]}
+        return {"codes": codes, "trims": lab.trims(), "sent": last_sent(lab), "note": pointer_in(lab), "asked": [c["arguments"]["domain"] for c in s.calls("awaken_coder")]}
 
 
 def two_agents(root):
@@ -998,7 +1016,7 @@ def worker_without_memory(root):
 
 SCENARIOS = {f.__name__: f for f in (
     awakened_in_parts, read_again, long_list, only_what_a_save_needs, rules_of_the_user, three_trims, long_job, refused_until_the_end, pictures_and_attached_files, typed_and_resumed, failed_save, ended_before_checkpoint, without_disk,
-    skipped_save, guard_alone, mod_that_hangs, mod_that_does_not_load, crashed_fork, without_forks, saved_later, saved_later_in_a_worker, saved_later_under_the_users_rule, lessons_to_file, spoken_retry, wrapped_up, talk_after_a_wrap_up, renewed_twice, renewed_in_a_job, hermod_fails, hermod_hangs, message_while_it_waits, message_in_a_job_while_it_waits, stopped_while_it_waits, read_another_agent, two_agents, wrap_up_waits, wrap_up_at_its_limit, same_job_without_the_procedure, wrap_up_stopped, worker_without_memory)}
+    skipped_save, guard_alone, mod_that_hangs, mod_that_does_not_load, crashed_fork, without_forks, saved_later, saved_later_in_a_worker, saved_later_under_the_users_rule, lessons_to_file, spoken_retry, wrapped_up, talk_after_a_wrap_up, renewed_twice, renewed_in_a_job, hermod_fails, hermod_hangs, message_while_it_waits, message_in_a_job_while_it_waits, stopped_while_it_waits, read_another_agent, read_inside_the_awakening, two_agents, wrap_up_waits, wrap_up_at_its_limit, same_job_without_the_procedure, wrap_up_stopped, worker_without_memory)}
 
 
 @unittest.skipUnless(WANTED, "set JORO_LIVE=1 to run sessions that cost model tokens")
@@ -1256,7 +1274,22 @@ class LiveTests(unittest.TestCase):
         r = self.outcome("read_another_agent")
         self.assertEqual([(line["awakening"], line.get("wrapUp")) for line in r["trims"]], [("renewed", None)])
         self.assertEqual(r["asked"], ["tester", "reader", "tester"])
+        left = [block["input"]["domain"] for m in r["sent"] for block in blocks(m) if block["type"] == "tool_use" and "awaken" in block["name"]]
+        self.assertEqual((left, is_paired(r["sent"])), (["tester", "tester"], True))
+        self.assertRegex(r["note"], r"awaken_coder \([^)]*reader")
         self.assertIn("NEWID-3333", r["codes"])
+
+    def test_another_agent_goes_out_of_the_own_awakening(self):
+        r = self.outcome("read_inside_the_awakening")
+        self.assertEqual(r["asked"], ["tester", "reader"])
+        self.assertNotIn("others", r["trims"][0])
+        left = [block["input"]["domain"] for m in r["sent"] for block in blocks(m) if block["type"] == "tool_use" and "awaken" in block["name"]]
+        self.assertEqual(left, ["tester", "tester"])
+        self.assertNotIn("READ-5555", json.dumps(r["sent"]))
+        self.assertRegex(r["note"], r"mcp__munnin__awaken \(domain: reader")
+        self.assertIn("OLDID-1111", r["codes"])
+        self.assertIn("OLDCODER-2222", r["codes"])
+        self.assertTrue(is_paired(r["sent"]))
 
     def test_only_the_agent_that_wrapped_up_is_renewed(self):
         r = self.outcome("two_agents")

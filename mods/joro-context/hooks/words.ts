@@ -125,6 +125,8 @@ export type TrimLine = {
   awakening?: string
   /** Why what looks like a wrap-up was not taken for one. */
   wrapUp?: string
+  /** Why the awakening of another agent stays. */
+  others?: string
 }
 
 const TRIM_LINES = 200
@@ -194,7 +196,7 @@ export const pointerText = (
   session: string, parts: readonly Part[], removed: readonly Removed[], arrivals: readonly string[], wrapUp?: Wrapped, isRenewed = false,
 ): string =>
   [
-    `${MARK} An older part of this conversation stood here. It was removed to make room. Every awakening is still whole, above this note or right after it, and the rest below is unchanged, so there is no need to awaken again.`,
+    `${MARK} An older part of this conversation stood here. It was removed to make room. Your awakening is still whole, above this note or right after it, and the rest below is unchanged, so there is no need to awaken again. Memories of an agent that you are not, which you had only read, went like any old text.`,
     parts
       .filter(part => !part.isForeign)
       .map(part => part.episode

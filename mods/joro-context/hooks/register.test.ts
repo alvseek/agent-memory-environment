@@ -859,7 +859,35 @@ describe('after a wrap-up', () => {
       await l.begin('next'); while (l.trims().length < 3) await l.step()
       const last = l.trims().find(line => line.awakening)
       expect([last.awakening, last.wrapUp]).toEqual(['renewed', undefined])
-      expect([l.asked.map(({ input }) => input.domain), l.text().includes('NOTES-OF-B')]).toEqual([['architect', 'architect'], true])
+      expect([l.asked.map(({ input }) => input.domain), l.text().includes('NOTES-OF-B')]).toEqual([['architect', 'architect'], false])
+      expect(l.note()).toContain('mcp__hermod__awaken_coder (domain: b)')
+    })
+
+    test('with two agents, the answer of the save is read from the file that the client put it into', async ($, on) => {
+      const files: Record<string, string> = { 'C:/r/save.txt': JSON.stringify({ uuid: '11111111-2222-4333-8444-555555555555', agent_id: 'architect', content: 'x' }) }
+      const l = await lived($, on, { files })
+      l.at.rows.splice(8, 0, say('user', 'awaken b too', 'w1'), ...call('mcp__munnin__awaken', 'other', 'I-AM-B', { domain: 'b' }), say('assistant', 'there', 'w2'))
+      const save = l.at.rows.find(row => row.toolUses[0]?.tool_use_id === 'save1').toolUses[0]
+      Object.assign(save, { tool: 'mcp__munnin__prepend_episode_entry', input: { uuid: '11111111' }, text: 'Output too large (90KB). Full output saved to: C:/r/save.txt\n\nPreview' })
+      await l.compact('manual')
+      expect([l.trims()[0].awakening, l.trims()[0].wrapUp, l.trims()[0].others, l.text().includes('I-AM-B')]).toEqual(['renewed', undefined, undefined, true])
+    })
+
+    test('an agent that he may have asked for stays through trims, and the log says why; one that he asked for needs his words only once', async ($, on) => {
+      const l = await lived($, on)
+      l.at.rows.splice(8, 0, say('user', 'awaken the other one', 'w1'), ...call('mcp__munnin__awaken', 'other', 'I-AM-B', { domain: 'bee' }), say('assistant', 'there', 'w2'),
+        say('user', 'awaken dee', 'w3'), say('assistant', 'API Error: overloaded', 'w4'), say('user', 'continue', 'w5'), ...call('mcp__munnin__awaken', 'fourth', 'I-AM-D', { domain: 'dee' }), say('assistant', 'there', 'w6'))
+      await l.begin('work')
+      await l.step()
+      await l.append('delivery', 'awaken cee as well', 'd1')
+      l.at.rows.push(...call('mcp__munnin__awaken', 'third', 'I-AM-C', { domain: 'cee' }))
+      while (l.trims().length < 1) await l.step()
+      await l.end()
+      await l.begin('more')
+      while (l.trims().length < 3) await l.step()
+      expect(l.trims().map(line => line.others)).toEqual(Array(3).fill('kept: it is not certain whether the user asked for the awakening of bee'))
+      expect(l.text().includes('awaken dee')).toBe(false)
+      expect([l.text().includes('I-AM-B'), l.text().includes('I-AM-C'), l.text().includes('I-AM-D'), isPaired(l.at.rows)]).toEqual([true, true, true, true])
     })
 
     test('again after the second wrap-up, with trims after each', async ($, on) => {

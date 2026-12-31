@@ -17,7 +17,7 @@ const wrapUp = (agent = 'a') => [say('user', 'wrap up'), ...use('mcp__hermod__re
 const talk = (name: string) => [say('user', name), say('assistant', `${name} ok`)]
 
 const plan = (rows: Row[]) => {
-  const last = lastWrapUp(rows, [])
+  const last = lastWrapUp(rows)
   return last && renewalOf(rows, last)
 }
 /** Renews and answers the rows; every answer names its call. */
@@ -59,14 +59,20 @@ describe('a fresh awakening', () => {
       'again', 'awaken_coder', 'NEW-2-awaken_coder', AWAKENED_AGAIN, ...told(rows.slice(-6))])
   })
   test('leaves another agent alone, and does nothing when both share a turn', async () => {
-    const other = [say('user', 'and b'), ...munnin('b'), say('assistant', 'b here')]
+    const other = [say('user', 'awaken b too'), ...munnin('b'), say('assistant', 'b here')]
     const after = renew([say('user', 'go'), ...munnin(), say('assistant', 'ok'), ...other, ...wrapUp('a'), ...talk('y')])
     expect(after.slice(4, 8)).toEqual(other)
-    const both = [say('user', 'go'), ...munnin('a'), ...munnin('b'), say('assistant', 'ok'), ...wrapUp('a')]
+    const both = [say('user', 'awaken a and b'), ...munnin('a'), ...munnin('b'), say('assistant', 'ok'), ...wrapUp('a')]
     expect(plan(both)).toBeUndefined()
     // Its coding half alone was only read.
     const read = [say('user', 'go'), ...munnin('a'), ...hermod('a'), ...hermod('b'), say('assistant', 'ok'), ...wrapUp('a')]
     expect(plan(read)!.calls.map(call => call.input.domain)).toEqual(['a', 'a'])
+  })
+  test('what was read of another agent in those turns goes with the old one, by either half', async () => {
+    const rows = [say('user', 'go'), ...munnin('a'), ...munnin('other'), ...hermod('a'), ...hermod('other'), say('assistant', 'ok'), ...wrapUp('a'), ...talk('y')]
+    const after = renew(rows)
+    expect(told(after).slice(0, 6)).toEqual(['go', 'awaken', 'NEW-0-awaken', 'awaken_coder', 'NEW-1-awaken_coder', AWAKENED_AGAIN])
+    expect([paired(after), JSON.stringify(after).includes('"other"')]).toEqual([true, false])
   })
   test('is not needed when the agent awakened after its wrap-up', async () => {
     expect(plan([say('user', 'go'), ...munnin(), say('assistant', 'ok'), ...wrapUp(), say('user', 'again'), ...munnin(), say('assistant', 'ok')])).toBeUndefined()

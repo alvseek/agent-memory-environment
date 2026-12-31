@@ -1,6 +1,6 @@
 # joro-context
 
-A Claude Code mod that lets one conversation go on for days. When the conversation gets long, its oldest part goes to a file, is removed from the conversation, and is saved to Munnin in the background. The awakening is never removed; after a wrap-up it is replaced by a fresh one.
+A Claude Code mod that lets one conversation go on for days. When the conversation gets long, its oldest part goes to a file, is removed from the conversation, and is saved to Munnin in the background. The agent's own awakening is never removed; after a wrap-up it is replaced by a fresh one.
 
 The saving is done by a fork: a background copy of the conversation, with everything the agent knows. It is started just before the part is removed, so it still sees all of it. You can go on talking meanwhile.
 
@@ -38,14 +38,14 @@ The next trim looks whether one of these procedures has saved an episode in the 
 **The awakening is renewed.** It is older than the wrap-up, so its newest episode, next steps and lists are out of date. The same trim calls Munnin's `awaken` and Hermod's `awaken_coder` again, every different call that this agent made, with the same arguments, and puts the answers where the old ones stood. This takes no turn of the agent's and no question to you.
 
 - **What goes:** the old answers and everything else in the turns that awakened this agent, such as files it read or a first job that began in the same message. The wrap-up has saved that.
-- **What stays:** your own messages of those turns, and the awakening of any other agent.
+- **What stays:** your own messages of those turns, and the awakening of an agent that you added.
 - **All or nothing:** if one call fails, is refused, is not whole, or takes longer than 10 seconds, the old awakening stays whole, the trim goes on without it, and the next trim tries again. The note then says that the awakening may be out of date.
 - **The largest answer:** both together may hold what a trim leaves, about 750,000 characters with a window of 1M and `keep_percent` 30, or as much as the old awakening took. One answer may have 4 MiB.
-- **When not:** without a wrap-up; when the agent awakened again by itself after it; and when another agent awakened in the same message.
+- **When not:** without a wrap-up; when the agent awakened again by itself after it; and when an agent that you added awakened in the same message.
 
 `"renew_awakening": false` in `config.json` switches the renewal off. The boundary and the line in the note stay.
 
-With several agents in one conversation, it has to be certain which one saved: by the agent that the call names, or Munnin's answer to it. If it is not, the trim goes on as if there had been no wrap-up, nothing is renewed, and `trims.log` says so. Only an agent that awakened with Munnin's `awaken` counts; `awaken_coder` alone, for another agent, only reads its notes.
+With several agents in one conversation, it has to be certain which one saved: by the agent that the call names, or Munnin's answer to it. If it is not, the trim goes on as if there had been no wrap-up, nothing is renewed, and `trims.log` says so. An answer that Claude Code put into a file is read from there. An agent that was [only read](#whose-awakening-stays) does not count.
 
 **Workers of Einherjar's.** Einherjar sets `EINHERJAR_WORKER` to the kind of worker. Only an `ask` worker saves, as the agent it is. In any other the mod does nothing, also when it awakened an agent, and Claude compacts by itself.
 
@@ -54,9 +54,15 @@ It works only in conversations where Munnin's `awaken` succeeded. In any other, 
 What stays, unless [a wrap-up](#after-a-wrap-up) came after it:
 
 - Everything up to the end of the turn with Munnin's first successful `awaken`.
-- Every other turn with a successful Munnin `awaken` or Hermod `awaken_coder`, whole, wherever it stands. So a coding half that comes later stays, and so does a second agent. What lies between such turns can still be trimmed.
+- Every other turn with a successful Munnin `awaken` or Hermod `awaken_coder` of the conversation's own agent, or of one that you added, whole, wherever it stands. So a coding half that comes later stays. What lies between such turns can still be trimmed.
 - If one of those turns was interrupted, your next message continues it and stays too, until a turn ends normally.
 - The request being worked on, your last message, and a tool call together with its result.
+
+<a id="whose-awakening-stays"></a>**Whose awakening stays.** The conversation belongs to the agent that Munnin's `awaken` brought first. When that agent looks into another one's memory by itself, with `awaken` or `awaken_coder`, that is ordinary text: it goes when it is old, also out of the turn of the own awakening, and the note names it as a source to read again.
+
+An agent that you add stays as well. That takes your own words, before the call: a message or a command that speaks of awakening and names the agent, also one typed during a job, or the message before when you only wrote "continue" or answered a question. It is remembered for the later trims. "Where is aquazone?" adds nobody.
+
+When it cannot be told, the awakening stays, and `trims.log` says so in `others`: you spoke of awakening without a name that fits, you named the agent and Munnin's `awaken` came although you did not speak of awakening, or your words may have gone with an earlier trim.
 
 A failed awakening call protects nothing. Hermod's `awaken_coder` alone does not start the mod, because the save needs Munnin.
 
@@ -159,7 +165,7 @@ Get-ChildItem "$HOME\.joro\context\*\trims.log" | Sort-Object LastWriteTime | Se
 | `guard` | The mod gave no answer at all, most likely because it was not loaded. The guard refused, so that Claude's own summary does not replace the conversation. |
 | `client` | `not taken`: the mod had answered the trim before this one, and Claude Code left the conversation as it was. |
 
-`asked` is there when it was not Claude that asked: `user` for your `/compact`, `mod` for the mod's own after a reply. `awakening` is there after a wrap-up: `renewed`, or `kept:` and why. `wrapUp` is there when something looked like a wrap-up and was not taken for one: `not recognised:` and why, for example because an episode was saved without such a procedure. `tokens` is the size after Claude's last answer, or `null` when that is not known. No line at all means that nobody asked, that the log could not be written, or that Claude Code ended before the mod did. A mod that hangs is replaced by Claude Code after 20 seconds and then gets its line. Agents in the background are not noted.
+`asked` is there when it was not Claude that asked: `user` for your `/compact`, `mod` for the mod's own after a reply. `awakening` is there after a wrap-up: `renewed`, or `kept:` and why. `wrapUp` is there when something looked like a wrap-up and was not taken for one: `not recognised:` and why, for example because an episode was saved without such a procedure. `others` names agents whose awakening stays because it is not certain whether you asked for it. `tokens` is the size after Claude's last answer, or `null` when that is not known. No line at all means that nobody asked, that the log could not be written, or that Claude Code ended before the mod did. A mod that hangs is replaced by Claude Code after 20 seconds and then gets its line. Agents in the background are not noted.
 
 ## What does a conversation cost?
 

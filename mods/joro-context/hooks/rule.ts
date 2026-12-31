@@ -90,14 +90,85 @@ function succeeded(rows: readonly Row[], tools: readonly string[] | RegExp) {
 /** Munnin's awakenings that succeeded; without one there is nowhere to save. */
 export const awakenings = (rows: readonly Row[]) => succeeded(rows, [MUNNIN])
 
+const domainOf = (use: Row['toolUses'][number]) => String(use.input.domain)
+
+/** What the user wrote while a job ran, and the row that it hangs on. */
+type Arrival = { after: string; text: string }
+
+const letters = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
+
+/**
+ * Whose conversation this is. Its own agent is the one that Munnin awakened first; others belong to it when the
+ * user's own words brought them. Any other awakening is a reading of another agent's memory: ordinary text.
+ * `unsure` are those that stay because that cannot be told; `joined` the ones that belonged to it at an earlier trim.
+ * Without it, an earlier trim may have taken the words that asked for one.
+ */
+export function agentsOf(rows: readonly Row[], arrivals: readonly Arrival[] = [], joined?: readonly string[]): { mine: string[]; unsure: string[] } {
+  const first = awakenings(rows)[0]
+  if (!first) return { mine: [], unsure: [] }
+  const own = domainOf(first.use)
+  const [mine, unsure] = [new Set([own, ...(joined ?? [])]), new Set<string>()]
+  const withMunnin = new Set(awakenings(rows).map(({ use }) => domainOf(use)))
+  const calls = succeeded(rows, AWAKENINGS)
+  const starts = turnStarts(rows)
+  const places = new Map(rows.map((row, index) => [row.handle, index]))
+
+  /** What he had said when this call was made, and whether a trim took something that belonged to it. */
+  const saidBefore = (index: number) => {
+    const words: string[] = []
+    let isCut = joined === undefined && rows.slice(0, index).some(isPointer)
+    for (let n = starts.findLastIndex(start => start <= index); n >= 0; n--) {
+      const start = starts[n]!
+      if (isPointer(rows[start])) { isCut = true; break }
+      const isHis = isByUser(rows[start]!)
+      if (isHis) words.push(rows[start]!.text)
+      for (let at = start - 1; COMMAND_ROW.test(rows[at]?.text ?? ''); at--) words.push(rows[at]!.text)
+      const end = Math.min(starts[n + 1] ?? rows.length, index)
+      words.push(...arrivals.filter(({ after, text }) => {
+        const at = places.get(after) ?? -1
+        return at >= start && at < end && isByUser({ role: 'user', text, toolUses: [] })
+      }).map(each => each.text))
+      // "Continue", or the answer to a question, goes on with what he said before; so does a turn that he did not begin.
+      const before = rows.slice(starts[n - 1] ?? 0, start).findLast(row => !COMMAND_ROW.test(row.text))
+      const isDone = before?.role === 'assistant' && before.toolUses.length === 0 && !FAILED.test(before.text) && !/\?[\s*_`"')\]]*$/.test(before.text)
+      if (isHis && isDone) break
+    }
+    return { text: words.join('\n'), isCut }
+  }
+
+  for (const { index, use } of calls) {
+    const domain = domainOf(use)
+    if (mine.has(domain)) continue
+    const { text, isCut } = saidBefore(index)
+    const [said, isAwaken] = [letters(text), /awak|wake up/i.test(text)]
+    const isNamed = said.includes(letters(domain))
+    // "the architect" for software-architect, unless the own agent has that word in its name too.
+    const isHinted = isNamed || domain.split(/[^\p{L}\p{N}]+/u).some(part => part.length > 3 && !letters(own).includes(letters(part)) && said.includes(letters(part)))
+    const isForOwn = said.includes(letters(own))
+    if (isAwaken && isNamed) mine.add(domain)
+    else if (isAwaken ? isHinted || !isForOwn : (withMunnin.has(domain) && isHinted) || (isCut && !isNamed)) unsure.add(domain)
+  }
+  for (const domain of mine) unsure.delete(domain)
+  return { mine: [...mine, ...unsure], unsure: [...unsure] }
+}
+
+/** The rows that hold nothing but such readings of other agents, calls and results. */
+function readings(rows: readonly Row[], mine: readonly string[]): Set<number> {
+  const ids = new Set(succeeded(rows, AWAKENINGS).filter(({ use }) => !mine.includes(domainOf(use))).map(({ use }) => use.tool_use_id))
+  return new Set(rows.flatMap((row, index) => {
+    const own = [...row.toolUses, ...(row.toolResults ?? [])].map(each => each.tool_use_id)
+    return own.length > 0 && own.every(id => ids.has(id)) ? [index] : []
+  }))
+}
+
 type Turn = { start: number; from: number; to: number }
 
 /**
  * The turns that awakened an agent, wherever they stand. When one did not end
  * normally, the user's next turn continues it and counts as well, until one does.
  */
-export function awakeningTurns(rows: readonly Row[]): Turn[] {
-  const calls = succeeded(rows, AWAKENINGS).map(call => call.index)
+export function awakeningTurns(rows: readonly Row[], mine: readonly string[] = agentsOf(rows).mine): Turn[] {
+  const calls = succeeded(rows, AWAKENINGS).filter(({ use }) => mine.includes(domainOf(use))).map(call => call.index)
   const starts = turnStarts(rows)
   const found: Turn[] = []
   let isUnfinished = false
@@ -117,10 +188,11 @@ export function awakeningTurns(rows: readonly Row[]): Turn[] {
 }
 
 /** The rows of those turns: they are never trimmed. */
-function protectedRows(rows: readonly Row[]): Set<number> {
+function protectedRows(rows: readonly Row[], mine: readonly string[]): Set<number> {
   const stay = new Set<number>()
-  for (const { from, to } of awakeningTurns(rows)) {
-    for (let index = from; index < to; index++) if (!isPointer(rows[index])) stay.add(index)
+  const others = readings(rows, mine)
+  for (const { from, to } of awakeningTurns(rows, mine)) {
+    for (let index = from; index < to; index++) if (!isPointer(rows[index]) && !others.has(index)) stay.add(index)
   }
   return stay
 }
@@ -130,18 +202,18 @@ function protectedRows(rows: readonly Row[]): Set<number> {
  * awakening and what follows it directly and is protected too. Undefined when
  * no awakening succeeded.
  */
-export function openingEnd(rows: readonly Row[]): number | undefined {
+export function openingEnd(rows: readonly Row[], mine: readonly string[] = agentsOf(rows).mine): number | undefined {
   const [first] = awakenings(rows)
   if (!first) return undefined
-  const stay = protectedRows(rows)
-  let end = awakeningTurns(rows).find(turn => first.index < turn.to)?.to ?? rows.length
+  const stay = protectedRows(rows, mine)
+  let end = awakeningTurns(rows, mine).find(turn => first.index < turn.to)?.to ?? rows.length
   while (stay.has(end)) end++
   return end
 }
 
 /** How the awakening turns between two rows begin, for telling the agent which ones stay. */
-export const awakeningsWithin = (rows: readonly Row[], from: number, to: number): string[] =>
-  awakeningTurns(rows)
+export const awakeningsWithin = (rows: readonly Row[], from: number, to: number, mine: readonly string[] = agentsOf(rows).mine): string[] =>
+  awakeningTurns(rows, mine)
     .filter(turn => turn.start >= from && turn.start < to)
     .map(turn => beginning(rows[turn.start]!))
 
@@ -259,22 +331,22 @@ function savesIn(rows: readonly Row[]) {
   return { all, ofWrapUps, loads }
 }
 
-/** The agents that awakened: with Munnin's half. Hermod's alone only reads another agent's notes. */
-export const agentsIn = (rows: readonly Row[]) => awakenings(rows).map(({ use }) => String(use.input.domain))
+/** The last save of a wrap-up. Its answer may stand in a file. */
+export const lastSave = (rows: readonly Row[]) => savesIn(rows).ofWrapUps.at(-1)?.use
 
 /**
  * The last time that a procedure saved the memory of the conversation. Undefined
- * as well when it is not certain which of the awakened agents saved.
+ * as well when it is not certain which of the conversation's agents saved.
+ * `whole` is the answer to that save, when the client put it into a file.
  */
-export function lastWrapUp(rows: readonly Row[], agents: readonly string[]): WrapUp | undefined {
+export function lastWrapUp(rows: readonly Row[], agents: readonly string[] = agentsOf(rows).mine, whole?: string): WrapUp | undefined {
   const last = savesIn(rows).ofWrapUps.at(-1)
   if (!last) return undefined
   const { use, index } = last
-  const answer = use.text ?? ''
-  const known = [...new Set([...agents, ...agentsIn(rows)])]
+  const answer = whole ?? use.text ?? ''
   // Munnin's answer names the episode and its agent at the start. A quote in the text of the episode has a backslash.
   const named = use.input.agent_id ?? /(?<!\\)"agent_id"\s*:\s*"([^"\\]+)"/.exec(answer)?.[1]
-  const agent = named === undefined && known.length === 1 ? known[0] : known.find(each => each === named)
+  const agent = named === undefined && agents.length === 1 ? agents[0] : agents.find(each => each === named)
   const row = placeOf(rows, use.tool_use_id)?.row
   const episode = /"uuid"\s*:\s*"([0-9a-f-]{32,36})"/i.exec(answer)?.[1] ?? use.input.uuid
   if (agent === undefined || row === undefined || typeof episode !== 'string') return undefined
@@ -284,13 +356,13 @@ export function lastWrapUp(rows: readonly Row[], agents: readonly string[]): Wra
 }
 
 /** Why what looks like a wrap-up is not taken for one, for the log. `known` is the save of the last one that was. */
-export function notRecognised(rows: readonly Row[], agents: readonly string[], known?: string): string | undefined {
+export function notRecognised(rows: readonly Row[], agents: readonly string[], known?: string, whole?: string): string | undefined {
   const { all, ofWrapUps, loads } = savesIn(rows)
   const last = all.at(-1)
   if (last?.use.tool_use_id === known && last) return undefined
   if (!last) return loads.length > 0 ? 'a procedure that saves the memory was loaded, but no episode was saved' : undefined
   if (ofWrapUps.at(-1) !== last) return 'an episode was saved, but no procedure that saves the memory was loaded for it'
-  return lastWrapUp(rows, agents) ? undefined : 'it is not certain which agent saved the episode'
+  return lastWrapUp(rows, agents, whole) ? undefined : 'it is not certain which agent saved the episode'
 }
 
 /** Where a call and its result stand; undefined when one of them is gone. */
@@ -340,6 +412,8 @@ export type Facts = {
   request: readonly string[]
   /** The user typed /compact. Below the size to keep, that still trims half of the conversation. */
   isTyped?: boolean
+  /** The agents whose awakenings stay; without it, told from the rows. */
+  mine?: readonly string[]
 }
 
 export type Cut = {
@@ -349,11 +423,13 @@ export type Cut = {
   to: number
   /** Rows between the two that stay anyway: later awakenings and the request being worked on now. */
   kept: number[]
+  /** Rows before `from` that go too: readings of other agents in the turn of the awakening. */
+  early?: number[]
 }
 
 /** Rows that stay wherever a cut falls: the awakenings, the request being worked on, and the user's last message. */
-function staying(rows: readonly Row[], request: readonly string[]): Set<number> {
-  const stay = protectedRows(rows)
+function staying(rows: readonly Row[], request: readonly string[], mine: readonly string[]): Set<number> {
+  const stay = protectedRows(rows, mine)
   rows.forEach((row, index) => {
     if (row.handle !== undefined && request.includes(row.handle)) stay.add(index)
   })
@@ -363,21 +439,25 @@ function staying(rows: readonly Row[], request: readonly string[]): Set<number> 
 }
 
 /** The cut that takes out the same rows as an earlier one; undefined when none of them is there any more. */
-export function cutAgain(rows: readonly Row[], gone: readonly string[]): Cut | undefined {
+export function cutAgain(rows: readonly Row[], gone: readonly string[], mine: readonly string[] = agentsOf(rows).mine): Cut | undefined {
   const goes = new Set(gone)
   const isGone = (row: Row) => row.handle !== undefined && goes.has(row.handle)
-  const from = openingEnd(rows)
-  const to = rows.findLastIndex(isGone) + 1
-  if (from === undefined || to <= from) return undefined
+  const from = openingEnd(rows, mine)
+  if (from === undefined) return undefined
+  const to = Math.max(rows.findLastIndex(isGone) + 1, from)
+  // Of the awakening itself nothing goes here, also when that trim had renewed it.
+  const early = [...readings(rows, mine)].filter(index => index < from && isGone(rows[index]!))
+  if (to === from && early.length === 0) return undefined
   const kept = rows.flatMap((row, index) => (index >= from && index < to && !isGone(row) && !isPointer(row) ? [index] : []))
-  return { from, to, kept }
+  return { from, to, kept, ...(early.length > 0 && { early }) }
 }
 
 export type Choice = Cut | { why: 'not awakened' | 'small enough' | 'no safe cut' }
 
 /** Chooses the cut that leaves the conversation nearest to the target size. */
 export function chooseCut(rows: readonly Row[], facts: Facts): Choice {
-  const from = openingEnd(rows)
+  const mine = facts.mine ?? agentsOf(rows).mine
+  const from = openingEnd(rows, mine)
   if (from === undefined) return { why: 'not awakened' }
   let excess = facts.tokens - (facts.window * facts.keep) / 100
   if (excess <= 0) {
@@ -397,25 +477,28 @@ export function chooseCut(rows: readonly Row[], facts: Facts): Choice {
   // The client measures the whole; each row's share of it follows its length.
   const total = rows.reduce((sum, row) => sum + length(row), 0)
   const perCharacter = Math.max(facts.tokens - facts.fixed, 0) / Math.max(total, 1)
-  const stay = staying(rows, facts.request)
+  const stay = staying(rows, facts.request, mine)
+  const others = [...readings(rows, mine)].filter(index => index < from)
+  const early = others.length > 0 && { early: others }
   const kept: number[] = []
-  let removed = 0
+  let removed = others.reduce((sum, index) => sum + length(rows[index]!), 0)
   let best: { cut: Cut; distance: number } | undefined
   for (let index = first; index < rows.length; index++) {
     const goes = index - first - kept.length
     if (goes > 0 && allowed.has(index) && !bad.has(index)) {
       const distance = Math.abs(removed * perCharacter - excess)
-      if (best === undefined || distance < best.distance) best = { cut: { from, to: index, kept: [...kept] }, distance }
+      if (best === undefined || distance < best.distance) best = { cut: { from, to: index, kept: [...kept], ...early }, distance }
     }
     if (stay.has(index)) kept.push(index)
     else removed += length(rows[index]!)
   }
-  return best?.cut ?? { why: 'no safe cut' }
+  // With nothing after the awakening, such a reading is not old yet.
+  return best?.cut ?? (early && from < rows.length ? { from, to: from, kept: [], ...early } : { why: 'no safe cut' })
 }
 
 /** The rows that go, without an older pointer: it holds nothing of its own. */
 export const cutRows = <R extends Row>(rows: readonly R[], cut: Cut): R[] =>
-  rows.slice(cut.from, cut.to).filter((row, index) => !cut.kept.includes(cut.from + index) && !isPointer(row))
+  rows.filter((row, index) => (index >= cut.from && index < cut.to ? !cut.kept.includes(index) && !isPointer(row) : cut.early?.includes(index)))
 
 /** Which request to the conversation itself to save this is: the number of its reply. Undefined when it is none. */
 export const saveNumber = (text: string): number | undefined => {
@@ -436,4 +519,4 @@ export function withoutSaves<R extends Row>(rows: readonly Row[], some: readonly
 }
 
 export const trimmed = <R extends Row>(rows: readonly R[], cut: Cut, pointer: R): R[] =>
-  [...rows.slice(0, cut.from), pointer, ...cut.kept.map(index => rows[index]!), ...rows.slice(cut.to)]
+  [...rows.slice(0, cut.from).filter((_, index) => !cut.early?.includes(index)), pointer, ...cut.kept.map(index => rows[index]!), ...rows.slice(cut.to)]

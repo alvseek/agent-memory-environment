@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'claude-code/testing'
-import { awakeningsWithin, chooseCut, cutAgain, cutRows, isFromUser, isSavingMemory, isWrappedUp, landmark, lastWrapUp, maySave, notRecognised, mayWait, openingEnd, saveNumber, withoutSaves, trimmed, turnStarts, type Cut, type Facts, type Row } from './rule'
+import { agentsOf, awakeningsWithin, chooseCut, cutAgain, cutRows, isFromUser, isSavingMemory, isWrappedUp, landmark, lastWrapUp, maySave, notRecognised, mayWait, openingEnd, saveNumber, withoutSaves, trimmed, turnStarts, type Cut, type Facts, type Row } from './rule'
 
 let id = 0
 const say = (role: 'user' | 'assistant', text: string): Row => ({ role, text, toolUses: [], handle: `h${id++}` })
@@ -33,6 +33,86 @@ const asCut = (choice: ReturnType<typeof chooseCut>): Cut => {
   if ('why' in choice) throw new Error(choice.why)
   return choice
 }
+
+describe('whose conversation it is', () => {
+  const awaken = (domain: string, tool = 'mcp__munnin__awaken', key = `o${id++}`): Row[] =>
+    [{ role: 'assistant', text: '', toolUses: [{ tool_use_id: key, tool, input: { domain }, text: 'x' }], handle: `h${id++}` }, result(key)]
+  const code = (domain: string) => awaken(domain, 'mcp__hermod__awaken_coder')
+  const own = () => [say('user', 'awaken as admiral'), ...awaken('admiral'), ...code('admiral'), say('assistant', 'here')]
+  const turn = (words: string, ...rows: Row[]) => [say('user', words), ...rows, say('assistant', 'done')]
+  const of = (rows: Row[], arrivals: { after: string; text: string }[] = [], joined?: string[]) => {
+    const { mine, unsure } = agentsOf(rows, arrivals, joined)
+    return [mine.join(), unsure.join()]
+  }
+  /** What stays of these rows in a trim that takes out all it may before the last message. */
+  const left = (rows: Row[]) => {
+    const cut = asCut(chooseCut(rows, facts({ keep: 1, tokens: 1000 })))
+    const after = trimmed(rows, cut, say('user', '[joro-context] pointer'))
+    const [calls, results] = [after.flatMap(row => row.toolUses.map(use => use.tool_use_id)), after.flatMap(row => (row.toolResults ?? []).map(each => each.tool_use_id))]
+    expect(calls).toEqual(results)
+    return after.flatMap(row => row.toolUses.map(use => `${use.tool.split('__')[1]} ${use.input.domain}`))
+  }
+
+  test('a reading by the agent itself is none of it, by either half, and goes when it is old', async () => {
+    for (const read of [code('aqua'), awaken('aqua'), [...awaken('aqua'), ...code('aqua')]]) {
+      const rows = [...own(), ...turn('what is the state there?', ...read), ...talk('a'), ...talk('b')]
+      expect(of(rows)).toEqual(['admiral', ''])
+      expect(left(rows)).toEqual(['munnin admiral', 'hermod admiral'])
+    }
+    // He names the agent, but asks for no awakening, and only its coding half came.
+    expect(of([...own(), ...turn('Where is aqua?', ...code('aqua'))])).toEqual(['admiral', ''])
+    // A background task ended, and the agent read on.
+    expect(of([...own(), ...turn('<task-notification>aqua, awaken</task-notification>', ...awaken('aqua'))])).toEqual(['admiral', ''])
+  })
+  test('between the two halves of its own awakening, in one turn or in turns of their own', async () => {
+    const inOne = [say('user', 'awaken as admiral, then look around'), ...awaken('admiral'), ...code('aqua'), ...code('admiral'), call('Read', 'job'), result('job'), say('assistant', 'here')]
+    expect(left([...inOne, ...talk('a'), ...talk('b')])).toEqual(['munnin admiral', 'hermod admiral', 'undefined undefined'])
+    const apart = [...turn('awaken as admiral', ...awaken('admiral')), ...turn('look there', ...code('aqua')), ...turn('go on', ...code('admiral')), ...talk('a'), ...talk('b')]
+    expect(left(apart)).toEqual(['munnin admiral', 'hermod admiral'])
+    const later = [...turn('awaken as admiral', ...awaken('admiral')), ...talk('x'), ...turn('go on', ...code('aqua'), ...code('admiral')), ...talk('a'), ...talk('b')]
+    expect(left(later)).toEqual(['munnin admiral', 'hermod admiral'])
+  })
+  test('with nothing else to cut it still goes, but not while it is the newest', async () => {
+    const start = [say('user', 'awaken as admiral'), ...awaken('admiral'), ...awaken('aqua'), say('assistant', 'here')]
+    expect(chooseCut(start, facts())).toEqual({ why: 'no safe cut' })
+    expect(left([...start, say('user', 'next')])).toEqual(['munnin admiral'])
+  })
+  test('the same cut can be offered again', async () => {
+    const rows = [say('user', 'awaken as admiral'), ...awaken('admiral'), ...awaken('aqua'), say('assistant', 'here'), ...talk('a'), ...talk('b')]
+    const cut = asCut(chooseCut(rows, facts({ keep: 1, tokens: 1000 })))
+    expect(cutAgain(rows, cutRows(rows, cut).map(row => row.handle!))).toEqual(cut)
+  })
+  test('one that he asked for belongs to it, however he said it', async () => {
+    const asked = [
+      turn('Awaken Aqua Zone too', ...awaken('aqua-zone')),
+      [say('user', '<command-name>/munnin:awaken-agent</command-name><command-args>aqua-zone</command-args>'), ...turn('the procedure', ...awaken('aqua-zone'))],
+      [say('user', 'awaken aqua-zone'), say('assistant', 'API Error: overloaded'), ...turn('continue', ...awaken('aqua-zone'))],
+      [say('user', 'awaken aqua-zone'), say('assistant', 'Both halves?'), ...turn('yes', ...awaken('aqua-zone'))],
+    ]
+    for (const rows of asked) {
+      const all = [...own(), ...rows, ...talk('a'), ...talk('b')]
+      expect(of(all)).toEqual(['admiral,aqua-zone', ''])
+      expect(left(all)).toEqual(['munnin admiral', 'hermod admiral', 'munnin aqua-zone'])
+    }
+    // During a job, where his words hang on another row.
+    const job = [say('user', 'work'), call('Read', 'r'), result('r'), ...awaken('aqua-zone'), say('assistant', 'done')]
+    expect(of([...own(), ...job], [{ after: job[2]!.handle!, text: 'awaken aqua-zone as well' }])).toEqual(['admiral,aqua-zone', ''])
+    expect(of([...own(), ...job], [{ after: job[4]!.handle!, text: 'awaken aqua-zone as well' }])).toEqual(['admiral', ''])
+    // As an earlier trim saw it, whose words are gone.
+    expect(of([...own(), ...turn('continue', ...awaken('aqua-zone'))], [], ['admiral', 'aqua-zone'])).toEqual(['admiral,aqua-zone', ''])
+  })
+  test('when it cannot be told it stays, and is named', async () => {
+    const doubtful = [
+      turn('awaken the other one', ...awaken('aqua-zone')), // which?
+      turn('now be the zone agent', ...awaken('aqua-zone')), // no word of awakening, but its name and all of its memory
+      [say('user', '[joro-context] pointer'), ...turn('yes', ...awaken('aqua-zone'))], // to a question that is gone
+    ]
+    // Trimmed before the mod looked at this: what he had said may be gone, wherever the turn stands now.
+    const early = [...own(), say('user', '[joro-context] pointer'), ...talk('a'), ...turn('continue', ...awaken('aqua-zone'))]
+    expect([of(early), of(early, [], ['admiral'])]).toEqual([['admiral,aqua-zone', 'aqua-zone'], ['admiral', '']])
+    for (const rows of doubtful) expect(of([...own(), ...rows])).toEqual(['admiral,aqua-zone', 'aqua-zone'])
+  })
+})
 
 describe('turns', () => {
   test('a user row in the middle of a job starts no turn', async () => {
@@ -453,7 +533,7 @@ describe('the last wrap-up that saved', () => {
   test('with two agents it needs to be certain which one saved', async () => {
     const two = [...awaken('a'), ...awaken('b')]
     const go = [say('user', 'go'), ...load()]
-    expect(lastWrapUp([...two, ...go, ...create('b')], ['a'])?.agent).toBe('b')
+    expect(lastWrapUp([...two, ...go, ...create('b')], ['a', 'b'])?.agent).toBe('b')
     expect(lastWrapUp([...two, ...go, ...add()], ['a', 'b'])).toBeUndefined()
     expect(lastWrapUp([...two, ...go, ...create('somebody')], ['a', 'b'])).toBeUndefined()
     // One that is known from before, although its awakening stands here no more.
@@ -466,6 +546,12 @@ describe('the last wrap-up that saved', () => {
     expect(lastWrapUp([...awaken('a'), ...awaken('b'), ...go, ...added], ['a', 'b'])?.agent).toBe('b')
     const stranger = use('mcp__munnin__prepend_episode_entry', { uuid: E1 }, `{"uuid":"${E1}","agent_id":"c"}`)
     expect(lastWrapUp([...awaken('a'), ...go, ...stranger], ['a'])).toBeUndefined()
+  })
+  test('an answer that stands in a file is taken from there', async () => {
+    const added = use('mcp__munnin__prepend_episode_entry', { uuid: E1 }, 'Output too large (90KB). Full output saved to: C:/r/save.txt')
+    const rows = [...awaken('a'), ...awaken('b'), say('user', 'go'), ...load(), ...added]
+    expect(lastWrapUp(rows, ['a', 'b'])).toBeUndefined()
+    expect(lastWrapUp(rows, ['a', 'b'], `{"uuid":"${E1}","agent_id":"b"}`)?.agent).toBe('b')
   })
   test('reading the coding half of another agent makes no second agent', async () => {
     const reading = [say('user', 'where is b?'), ...use('mcp__hermod__awaken_coder', { domain: 'b' }), say('assistant', 'there')]
