@@ -3,6 +3,7 @@
 The newest message of the person says what happens, one word of it is enough:
 
     SLOW       thinks for some seconds, piece by piece, then answers
+    PARTS      writes its answer in five pieces, half a second apart
     SILENT     takes the request and sends nothing for some seconds, then answers
     BUSY       refuses twice with "overloaded", then answers
     CUT        breaks off in the middle of the first answer, then answers
@@ -27,6 +28,9 @@ CALLS = {"TOOL": {"command": "sleep 3", "description": "wait"}, "ASK": {"command
          "SWITCH": {"agent": "unreal"},
          "CHOICE": {"questions": [{"question": "Which map?", "header": "Map", "multiSelect": False,
                                    "options": [{"label": "One", "description": "The first"}, {"label": "Two", "description": "The second"}]}]}}
+
+
+PARTS = ("**First** par", "agraph.\n\nSec", "ond one.\n\n```js\na\n", "\nb\n```\n\nThe", " end.")
 
 
 def _last_words(messages):
@@ -86,7 +90,7 @@ class Api:
                                  "stop_reason": "end_turn", "stop_sequence": None, "input_tokens": 1, "usage": {"input_tokens": 1, "output_tokens": 1}})
             return
         text, has_result = _last_words(body["messages"])
-        order = next((word for word in ("SLOW", "SILENT", "BUSY", "CUT", "BAD", "TOOL", "ASK", "CHOICE", "SWITCH") if word in text), "")
+        order = next((word for word in ("SLOW", "SILENT", "BUSY", "CUT", "BAD", "TOOL", "ASK", "CHOICE", "SWITCH", "PARTS") if word in text), "")
         self._tries[text] = tries = self._tries.get(text, 0) + 1
         self.asked.append((time.time(), order, tries))
         self.texts.append(text)
@@ -129,6 +133,8 @@ class Api:
             time.sleep(0.5)
             to.connection.shutdown(2)
             return
+        elif order == "PARTS":
+            block(index, {"type": "text", "text": ""}, [{"type": "text_delta", "text": text} for text in PARTS], 0.5)
         else:
             block(index, {"type": "text", "text": ""}, [{"type": "text_delta", "text": "**Done**. It is finished."}])
         send("message_delta", delta={"stop_reason": reason, "stop_sequence": None}, usage={"output_tokens": 5})

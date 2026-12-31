@@ -7,6 +7,7 @@ These cost model tokens, so they run only when asked for:
 JORO_LIVE may also name scenarios: "speak,stop_bash". At most four sessions run at once.
 """
 
+import contextlib
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
@@ -233,7 +234,7 @@ def typed(root):
         assert back["text"] == "/talk off" and back["typed"] and "slash" in back["why"], back
         s.speech(kind="typed", text="Did any message of mine in this conversation begin with [spoken]? Reply with just YES or NO.")
         s.wait(lambda: s.replies("NO") or s.replies("YES"), what="the second reply")
-        page = Path(s.told("show")[0]["path"]).read_text(encoding="utf-8")
+        page = Stored(s).read_text(encoding="utf-8")
         assert s.replies("NO") and not s.replies("YES"), s.told("reply")
         assert "**You typed**" in page and "**You said**" not in page, page
         assert not (s.folder / "ended.txt").exists(), "a typed slash ran a command"
@@ -328,6 +329,34 @@ def step(s, seconds=6):
     time.sleep(0.8)
 
 
+class Stored:
+    """The talk as it is kept for the page, once he has asked for it."""
+
+    def __init__(self, s):
+        self.path = s.folder / f"reading/joro-talk-{s.id[:8]}.js"
+        s.wait(lambda: s.told("talk") and self.path.exists(), 10, "the page")
+
+    def exchanges(self):
+        for _ in range(40):
+            with contextlib.suppress(PermissionError):       # it is just being replaced
+                return json.loads(self.path.read_text(encoding="ascii")[5:-2])["exchanges"]
+            time.sleep(0.02)
+        raise AssertionError("the page cannot be read")
+
+    def read_text(self, encoding="utf-8"):
+        """What was said, without the tools."""
+        states = {"waiting": " · waiting, not yet with Claude", "unsent": " · not sent", "running": " · writing", "cut": " · stopped"}
+        blocks = []
+        for each in self.exchanges():
+            blocks.append(f"## {each['number']}")
+            for part in each["parts"]:
+                if part["who"] == "you":
+                    blocks += [f"**You {'said' if part.get('isSpoken') else 'typed'}**{states.get(part.get('state'), '')}", "\n".join(f"> {line}" for line in part["text"].split("\n"))]
+                elif part["who"] == "claude":
+                    blocks.append(part["text"] + states.get(part.get("state"), ""))
+        return "\n\n".join(blocks) + "\n"
+
+
 def counts(s):
     return [row["count"] for row in s.told("waiting")]
 
@@ -341,7 +370,7 @@ def waits(root):
         step(s, 8)
         at = s.speech(kind="heard", text="My code is PLUM. Name it.")
         s.wait(lambda: counts(s) == [1], 3, "the note that they wait")
-        page = Path(s.told("show")[0]["path"])
+        page = Stored(s)
         s.wait(lambda: "waiting, not yet with Claude" in page.read_text(encoding="utf-8"), 3, "the mark on the page")
         text = page.read_text(encoding="utf-8")
         assert text.index("With Bash run") < text.index("My code is PLUM"), text
@@ -456,7 +485,7 @@ def compacted(root, trimmer=False):
         assert done, "nothing was compacted, so this shows nothing"
         assert s.replies("PLUM") and not s.told("undrafted"), s.told()
         s.speech(kind="open")
-        page = Path(s.wait(lambda: s.told("show"), 10, "the page")[0]["path"]).read_text(encoding="utf-8")
+        page = Stored(s).read_text(encoding="utf-8")
         assert page.count("> My code is PLUM") == 1, page
         shown = [row["text"] for row in s.told("reply")]
         assert shown == written(s)[before:], f"Claude wrote {written(s)[before:]}, the bar got {shown}"
@@ -540,7 +569,7 @@ def after_a_trim(root, name, options, trim):
     try:
         s.voice_on()
         s.speech(kind="open")
-        path = Path(s.wait(lambda: s.told("show"), 10, "the page")[0]["path"])
+        path = Stored(s)
         if options:
             ask(s, AWAKENING)
         for number in range(1, 9):
@@ -607,7 +636,7 @@ def off_and_on(root):
         s.type("/talk on")
         s.wait(lambda: len(s.told("hello")) > 1, 10, "voice again")
         s.speech(kind="open")
-        text = Path(s.wait(lambda: s.told("show"), 10, "the page")[0]["path"]).read_text(encoding="utf-8")
+        text = Stored(s).read_text(encoding="utf-8")
         assert text.index("With Bash run") < text.index("> My colour is TEAL."), text
         return "typed words from the middle of a turn are there"
     finally:
@@ -663,7 +692,7 @@ def read_page(root):
         s.wait(s.results, what="the first reply")
         s.voice_on()
         s.speech(kind="open")
-        path = Path(s.wait(lambda: s.told("show"), 10, "the page")[0]["path"])
+        path = Stored(s)
         assert "DETAIL ONE" in path.read_text(encoding="utf-8")
         s.speech(kind="heard", text="Reply with exactly: PLUM.")
         s.wait(lambda: "PLUM." in path.read_text(encoding="utf-8").partition("Reply with exactly: PLUM.")[2], 45, "the new reply")
@@ -672,8 +701,11 @@ def read_page(root):
         text = path.read_text(encoding="utf-8")
         assert text.index("DETAIL ONE") < text.index("PLUM") < text.index("MELON"), text
         assert "**You said**" in text and "**You typed**" in text and "[spoken]" not in text, text
-        shutil.copy(path, Path(tempfile.gettempdir()) / "joro-voice-page.md")
-        return f"{path.parent.name}/{path.name}, {len(text)} characters"
+        s.speech(kind="heard", text="Run the Bash command `echo KIWI`, then reply with exactly: LEMON.")
+        s.wait(lambda: "LEMON" in path.read_text(encoding="utf-8").rpartition("KIWI")[2].partition("LEMON")[2], 45, "the reply after a tool")
+        calls = [call for each in path.exchanges() for part in each["parts"] if part["who"] == "tools" for call in part["calls"]]
+        assert calls == [{"name": "Bash", "text": "echo KIWI"}], calls
+        return f"{path.path.name}, {len(text)} characters"
     finally:
         s.close()
 

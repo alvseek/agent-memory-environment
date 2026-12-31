@@ -4,6 +4,7 @@ It costs nothing and asks nobody: joro_voice/fake_api.py answers, thinks, keeps 
 Needs Claude Code; JORO_CLAUDE_EXE names another one than the VS Code extension's.
 """
 
+import json
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import sys
@@ -116,6 +117,37 @@ class ProgressTests(unittest.TestCase):
                 self.assertTrue(all(each in rest for each in found), found)   # nothing else, and in this order
                 if word == "TOOL":
                     self.assertEqual(replies, ["I look first.", "**Done**. It is finished."])  # and it went on after the first
+
+
+@unittest.skipUnless(live.CLAUDE.exists(), "Claude Code is not here")
+class TalkTests(unittest.TestCase):
+    def test_a_long_stored_talk_goes_on_and_a_running_reply_comes_by_paragraphs(self):
+        api = fake_api.Api()
+        session = live.Session(tempfile.mkdtemp(prefix="joro-voice-talk-"), "talk",
+                               env={"ANTHROPIC_BASE_URL": api.url, "ANTHROPIC_API_KEY": "made-up", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"})
+        try:
+            before = [{"number": n, "at": 1, "parts": [{"who": "you", "text": f"Question {n}"}, {"who": "claude", "text": "é" * 2000}]} for n in range(1, 201)]
+            path = session.folder / f"reading/joro-talk-{session.id[:8]}.js"
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(f"talk({json.dumps({'id': session.id[:8], 'name': 'x', 'about': '', 'is_home': True, 'exchanges': before})})\n", encoding="ascii")
+            size = path.stat().st_size
+            session.voice_on()
+            session.wait(lambda: session.told("talk"), 10, "the stored talk")
+            self.assertEqual((session.told("talk")[0]["is_asked"], len(session.told("talk")[0]["talk"]["exchanges"])), (False, 200))
+            session.speech(kind="typed", text="Do PARTS.")
+            session.wait(lambda: any(row["now"] == "answer" for row in session.told("work")), 25, "the end")
+            time.sleep(0.5)
+            rows = [row for row in session.told("part") if row["part"]["who"] == "claude"]
+            end = session.told("reply")[0]
+            self.assertEqual([(row["part"]["text"], row["part"].get("state")) for row in rows], [
+                ("**First** paragraph.", "running"), ("**First** paragraph.\n\nSecond one.", "running"),
+                ("**First** paragraph.\n\nSecond one.\n\n```js\na\n\nb\n```", "running"), ("".join(fake_api.PARTS), None)])
+            self.assertGreater(end["at"] - rows[0]["at"], 1.2)
+            self.assertEqual([(each["number"], len(each["parts"])) for each in live.Stored(session).exchanges()[-2:]], [(200, 2), (201, 2)])
+            print(f"\n{size // 1024} KB were read back; the first paragraph came {end['at'] - rows[0]['at']:.1f} s before the whole reply")
+        finally:
+            session.close()
+            api.close()
 
 
 @unittest.skipUnless(live.CLAUDE.exists(), "Claude Code is not here")

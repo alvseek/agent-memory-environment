@@ -22,6 +22,7 @@ import talk_key  # noqa: E402
 import unseen  # noqa: E402
 import windows  # noqa: E402
 from test_joro_voice_connectors import ASKS, READY, UNREAL, MadeUp  # noqa: E402
+from test_joro_voice_page import ask  # noqa: E402
 
 user = ctypes.WinDLL("user32", use_last_error=True)
 user.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
@@ -273,8 +274,8 @@ class ProgramTests(unittest.TestCase):
         self.process.stdin.close()
         self.process.stdout.close()
 
-    def tell(self, *kinds, **more):
-        for kind in kinds:
+    def tell(self, *kinds, kind=None, **more):
+        for kind in kinds or [kind]:
             self.process.stdin.write(json.dumps({"kind": kind, **more}) + "\n")
         self.process.stdin.flush()
 
@@ -314,6 +315,42 @@ class ProgramTests(unittest.TestCase):
         while not apart.asked(self.folder) and time.monotonic() < end:
             time.sleep(0.05)
         self.assertEqual(apart.asked(self.folder), ["stop --all"])   # the made-up workers
+
+    def test_the_talk_he_reads_from_the_mod_to_the_page(self):
+        reading = self.folder / "reading"
+        talk = {"id": "a1", "name": "Admiral", "about": "", "is_home": True, "exchanges": [{"number": 1, "parts": [{"who": "you", "text": "Hi"}]}]}
+        self.tell("hello", session_id="s1", typed=True)
+        self.tell("talk", talk=talk, is_asked=True)
+        self.wait((self.folder / "opened.txt").exists)
+        self.assertRegex((self.folder / "opened.txt").read_text(encoding="utf-8"), r"^file:///.*/page/talk\.html#a1\n$")
+        place = json.loads((reading / "live.js").read_text(encoding="ascii")[5:-2])
+        line, _, page = ask(place["port"], f"/{place['secret']}/a1")
+        waits = []
+        with page, page.makefile("rb") as frames:
+            def frame():
+                self.assertEqual(frames.read(1), b"\x81")
+                size = frames.read(1)[0]
+                return json.loads(frames.read(size if size < 126 else int.from_bytes(frames.read(2 if size == 126 else 8))))
+            self.assertIn("101", line)
+            self.assertEqual(frame(), {"kind": "talk", "talk": talk, "is_asked": True})      # he asked before a page was there
+            for number in range(1, 31):
+                part = {"kind": "part", "id": "a1", "first": 1, "number": 1, "index": number, "part": {"who": "claude", "text": f"Part {number}"}}
+                began = time.perf_counter()
+                self.tell(**part)
+                self.assertEqual(frame(), part)
+                waits.append(1000 * (time.perf_counter() - began))
+                time.sleep(0.013)
+        said = self.finish()
+        self.assertEqual(said, [])
+        self.assertEqual(sorted(path.name for path in reading.iterdir()), ["joro-talk-a1.js"])      # the port and the secret are gone with voice
+        self.assertEqual(len(json.loads((reading / "joro-talk-a1.js").read_text(encoding="ascii")[5:-2])["exchanges"][0]["parts"]), 31)
+        print(f"from the mod's line to the page's connection: {sorted(waits)[15]:.0f} ms, at most {max(waits):.0f} ms")
+
+    def wait(self, is_so, seconds=15):
+        end = time.monotonic() + seconds
+        while not is_so():
+            self.assertLess(time.monotonic(), end, (self.folder / "errors.txt").read_text(encoding="utf-8"))
+            time.sleep(0.02)
 
     def questions(self):
         """What the bar showed in pink, one after the other."""

@@ -4,7 +4,7 @@ The Claude Code mod starts it and talks to it over its input and output, one JSO
 
   in   {kind: "hello", session_id, typed, name?}    whose voice this is; again when the id or the agent's name changes.
                                                     `typed`: it takes typed words
-       {kind: "show", path}                         open this file for reading
+       {kind: "talk"|"part", ...}                   the conversation for reading, and what is new in it; see pages.py
        {kind: "switch", to, id?}                    he wants to talk to another agent; what stands after /talk --switch. With an id
                                                     the agent of this conversation asks for him, and `to` is a name or an id
        {kind: "asks", is_open}                      a permission question of this conversation waits for him in Claude's panel, or no longer
@@ -42,12 +42,13 @@ import time
 import bar
 import box
 import bridge
+import browser
 import chime
 import connectors
-import editor
 import gesture
 import journal
 import listen
+import pages
 import settings
 import sound
 import talk_key
@@ -85,7 +86,8 @@ class Conversation:
         self._kept_from = self._draft_from = _UNKNOWN      # the same for the words that wait, and for what lies in the closed box
         self._purposes = deque()          # of the listenings that ended and whose text is still to come, and what stood there
         self._live, self._unsent_since = "", 0.0
-        self.open_file = lambda path: editor.open_file(options.editor, path)
+        self.open_file = browser.open_file
+        self.pages = None                 # the talks that he reads; see pages.Pages
         self.put_back = lambda text: None  # into the box where he types
         self._takes_typed = False
         self._names = ()
@@ -130,8 +132,8 @@ class Conversation:
             else:
                 self._keep(text, _UNKNOWN)
             self._show(note=str(message.get("why", "")))
-        elif kind == "show":
-            self._open(str(message["path"]))
+        elif kind in ("talk", "part") and self.pages:
+            self.pages.told(message)
 
     def _open(self, path):
         try:
@@ -520,6 +522,7 @@ class Program:
             self._conversation.put_back = self._box.put_back
             watch = bridge.Watch(there, self.on_main(self._conversation.saw))
             others.start()
+            self._conversation.pages = pages.Pages(pages.folder(), self.on_main(lambda text: self._conversation.told({"kind": "warning", "text": text})))
             threading.Thread(target=self._read, args=(lines,), name="input", daemon=True).start()
             threading.Thread(target=self._load, args=(engine,), name="load", daemon=True).start()
             key.start()  # before the light is looked at: from here on no hand can change it
@@ -533,6 +536,8 @@ class Program:
             if self._recording:
                 self._note_end("keep", "voice ended")
             others.close()
+            if self._conversation.pages:
+                self._conversation.pages.close()
             if self._box:
                 self._box.dismiss()
             self._conversation.leave(self._box.text if self._box else "")

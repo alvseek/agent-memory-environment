@@ -2,13 +2,13 @@ import { describe, expect, mock, test } from 'claude-code/testing'
 
 // The mod with a made-up client and a made-up speech program beneath it.
 
-type Said = { sent: any[]; submitted: any[]; aborted: string[]; opened: string[][]; logs: string[]; removed: string[]; filled: any[]; tools: string[] }
+type Said = { sent: any[]; submitted: any[]; aborted: string[]; opened: string[][]; logs: string[]; filled: any[]; tools: string[] }
 
 const plain = (path: string) => path.replace(/\\/g, '/')
 
 function world($: any, on: any, { attended = '1', agents = [] as any[], rows = [] as any[], api = [] as any[], old = [] as string[], box = { text: '', cursor: 0 },
-  fill = { isFilled: true, text: '', cursor: 0 } as any, hasPage = false, pageText = '' } = {}) {
-  const seen: Said = { sent: [], submitted: [], aborted: [], opened: [], logs: [], removed: [], filled: [], tools: [] }
+  fill = { isFilled: true, text: '', cursor: 0 } as any, page = '', pageText = '' } = {}) {
+  const seen: Said = { sent: [], submitted: [], aborted: [], opened: [], logs: [], filled: [], tools: [] }
   const waiting: ((piece: any) => void)[] = []
   const pieces: any[] = []
   const clock = mock.clock(on)
@@ -16,7 +16,7 @@ function world($: any, on: any, { attended = '1', agents = [] as any[], rows = [
   on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
   on('command.register', () => ({ value: { command: 'talk' } }))
   on('session.id', () => ({ value: 's1' }))
-  on('fs.read', (_: any, e: any) => ({ value: e.path.endsWith('.md') ? pageText : '{"python":"C:/py/pythonw.exe"}' }))
+  on('fs.read', (_: any, e: any) => ({ value: e.path.endsWith('config.json') ? '{"python":"C:/py/pythonw.exe"}' : pageText }))
   on('process.hookEnv', () => ({ value: { CLAUDE_CODE_SESSION_ATTENDED: attended } }))
   on('process.open', (_: any, e: any) => { seen.opened.push([...e.argv]); return { value: { token: 'c1', pid: 1 } } })
   on('process.send', (_: any, e: any) => { seen.sent.push(JSON.parse(e.text)); return { value: undefined } })
@@ -44,19 +44,29 @@ function world($: any, on: any, { attended = '1', agents = [] as any[], rows = [
     for (let step = 0; step < 5; step++) await clock.settle() // read, take apart, act: each is a step of its own
     await clock.settle()
   }
-  const files = new Map<string, string>()
   on('session.cwd', () => ({ value: 'C:/work/my-project' }))
   on('session.messages', (_: any, e: any) => ({ value: e.as === 'api' ? api : rows }))
-  on('fs.write', (_: any, e: any) => { files.set(plain(e.path), e.text ?? e.data); return { value: undefined } })
-  on('fs.exists', (_: any, e: any) => ({ value: files.has(plain(e.path)) || /\/reading$/.test(plain(e.path)) || (hasPage && plain(e.path).endsWith('/reading/joro-talk-s1.md')) }))
-  on('fs.list', () => ({ value: old.map(name => ({ name, kind: 'file' })) }))
-  on('fs.stat', (_: any, e: any) => ({ value: { kind: 'file', size: 1, mtimeMs: e.path.includes('fresh') ? 0 : -30 * 86_400_000, isLink: false } }))
-  on('fs.remove', (_: any, e: any) => { seen.removed.push(plain(e.path)); return { value: undefined } })
+  on('fs.exists', (_: any, e: any) => ({ value: page !== '' && plain(e.path).endsWith(`/reading/${page}`) }))
+  /** The page as the speech program has it from these messages, as text; empty as long as it was told no talk. */
+  const text = () => {
+    let exchanges: any[] | undefined
+    for (const message of seen.sent) {
+      if (message.kind === 'talk') exchanges = structuredClone(message.talk.exchanges)
+      if (message.kind !== 'part') continue
+      exchanges = exchanges!.filter(each => each.number >= message.first)
+      let found = exchanges.find(each => each.number === message.number)
+      if (!found) exchanges.push(found = { number: message.number, at: message.at, parts: [] })
+      found.parts[message.index] = message.part
+    }
+    return (exchanges ?? []).map(({ number, time, parts }) => [`## ${number}${time ? ` · ${time}` : ''}`, ...parts.map((part: any) =>
+      part.who === 'tools' ? `used ${part.calls.map((call: any) => `${call.name}(${call.text})`).join(' ')}`
+        : `${part.who === 'you' ? `You ${part.isSpoken ? 'said' : 'typed'}: ` : ''}${part.text}${part.state ? ` [${part.state}]` : ''}`)].join('\n')).join('\n')
+  }
   on('prompt.read', () => ({ value: box }))
   on('prompt.fill', (_: any, e: any) => { seen.filled.push(e); return fill })
   const talk = (args = '', kind = 'composer') => $.command.run({ command: 'talk', args, origin: { kind } })
   const settle = async () => { for (let step = 0; step < 5; step++) await clock.settle() }
-  return { seen, clock, speech, talk, files, held, settle }
+  return { seen, clock, speech, talk, text, held, settle }
 }
 
 describe('switching', () => {
@@ -189,7 +199,7 @@ describe('speaking', () => {
     expect(seen.tools).toEqual(['talk_to_agent'])
   })
   test('typed words go in as they are, without the mark, and stand on the page as typed', async ($, on) => {
-    const { seen, talk, speech, clock, files } = world($, on)
+    const { seen, talk, speech, clock, text } = world($, on)
     await talk('on')
     await clock.settle()
     await speech({ kind: 'open' })
@@ -198,10 +208,9 @@ describe('speaking', () => {
     await speech({ kind: 'typed', text: 'And this.', session_id: 's1' })
     expect(seen.submitted.map(each => each.text)).toEqual(['Look at a_b.py\nand c.', 'And this.'])
     expect(seen.submitted[0].origin.asUser).toBe(true)
-    const page = [...files.values()].at(-1)!
-    expect(page).toContain('**You typed**')
-    expect(page.includes('**You said**')).toBe(false)
-    expect(page.split('And this.').length).toBe(2)
+    expect(text()).toContain('You typed: Look at a_b.py\nand c.')
+    expect(text().includes('You said')).toBe(false)
+    expect(text().split('And this.').length).toBe(2)
   })
   test('a typed command is not sent and comes back with the reason', async ($, on) => {
     const { seen, talk, speech, clock } = world($, on)
@@ -366,68 +375,130 @@ describe('how the reply goes on', () => {
 describe('reading', () => {
   const rows = [{ role: 'user', text: 'Before.', toolUses: [] }, { role: 'assistant', text: 'Earlier answer.', toolUses: [] }]
   test('a form of the conversation that nobody expected does not keep voice from starting', async ($, on) => {
-    const { talk, files, speech, clock } = world($, on, { rows, api: [{ role: 'user' }] })
+    const { talk, text, speech, clock } = world($, on, { rows, api: [{ role: 'user' }] })
     expect((await talk('on')).text).toContain('Voice is on')
     await clock.settle()
     await speech({ kind: 'open' })
-    expect([...files.values()][0]).toContain('Earlier answer.')
+    expect(text()).toContain('Earlier answer.')
   })
-  test('nothing goes into a file before he asks for it', async ($, on) => {
-    const { talk, files, clock } = world($, on, { rows })
+  test('nothing is told before he asks for it', async ($, on) => {
+    const { seen, talk, settle } = world($, on, { rows })
     await talk('on')
     await $.prompt.submit({ text: 'Hi', origin: { kind: 'composer' } } as any)
     await $.session.append(said('Hello.'))
-    await clock.settle()
-    expect(files.size).toBe(0)
+    await settle()
+    expect(seen.sent.filter(each => each.kind === 'talk' || each.kind === 'part')).toEqual([])
   })
-  test('the key writes the conversation, the speech program opens it, and it follows every reply', async ($, on) => {
-    const { seen, talk, files, speech, clock } = world($, on, { rows })
+  test('the key gives the whole conversation, and every reply after it', async ($, on) => {
+    const { seen, talk, text, speech, settle } = world($, on, { rows })
     await talk('on')
-    await clock.settle()
+    await settle()
     await speech({ kind: 'open' })
-    const [path] = [...files.keys()]
-    expect(path).toContain('joro-talk-s1.md')
-    expect(files.get(path!)).toContain('Earlier answer.')
-    expect(seen.sent.at(-1)).toEqual({ kind: 'show', path })
+    expect(seen.sent.at(-1)).toEqual({ kind: 'talk', is_asked: true, talk: { id: 's1', name: 'my-project', about: '', is_home: true,
+      exchanges: [{ number: 1, parts: [{ who: 'you', text: 'Before.' }, { who: 'claude', text: 'Earlier answer.' }] }] } })
     await $.prompt.submit({ text: 'And now?', origin: { kind: 'composer' } } as any)
     await $.session.append(said('First step.'))
     await $.session.append(said('from a worker', 'a1'))
     await $.session.append(said('All done.'))
     await speech({ kind: 'heard', text: 'Thanks.', session_id: 's1' })
     await $.session.append(said('Welcome.'))
-    for (let step = 0; step < 5; step++) await clock.settle()
-    const text = files.get(path!)!
-    const order = ['Before.', 'Earlier answer.', 'And now?', 'First step.', 'All done.', 'Thanks.', 'Welcome.'].map(each => text.indexOf(each))
+    await settle()
+    const order = ['Before.', 'Earlier answer.', 'And now?', 'First step.', 'All done.', 'You said: Thanks.', 'Welcome.'].map(each => text().indexOf(each))
     expect(order.every((place, n) => place > 0 && (n === 0 || place > order[n - 1]!))).toBe(true)
-    expect(text.includes('from a worker')).toBe(false)
-    expect(text.includes('[spoken]')).toBe(false)
+    expect(text().includes('from a worker')).toBe(false)
+    expect(text().includes('[spoken]')).toBe(false)
+    expect(seen.sent.filter(each => each.kind === 'talk').length).toBe(1)
   })
-  test('a page from before a restart is followed again at once', async ($, on) => {
-    const { talk, files, settle } = world($, on, { hasPage: true, rows: [{ role: 'user', text: 'Hi' }, { role: 'assistant', text: 'Hello.' }] })
+  test('tools that Claude called one after the other are one part', async ($, on) => {
+    const { talk, text, speech, settle } = world($, on)
+    const used = (...content: any[]) => $.session.append({ door: 'response', origin: { kind: 'model' }, uuid: `u${content.length}`, message: { type: 'assistant', role: 'assistant', content } } as any)
+    await talk('on')
+    await settle()
+    await speech({ kind: 'open' })
+    await $.prompt.submit({ text: 'Look.', origin: { kind: 'composer' } } as any)
+    await used({ type: 'text', text: 'I look.' }, { type: 'tool_use', id: '1', name: 'Bash', input: { command: 'git status', description: 'x' } })
+    await used({ type: 'tool_use', id: '2', name: 'Read', input: { file_path: 'a.ts' } })
+    await used({ type: 'text', text: 'Clean.' })
+    await settle()
+    expect(text()).toBe('## 1\nYou typed: Look.\nI look.\nused Bash(git status) Read({"file_path":"a.ts"})\nClean.')
+  })
+  test('a talk that is stored is followed again at once, without a window', async ($, on) => {
+    const { seen, talk, text, settle } = world($, on, { page: 'joro-talk-s1.js', pageText: 'talk({"exchanges": [{"number": 7, "parts": [{"who": "you", "text": "Hi"}, {"who": "claude", "text": "Hello."}]}]})\n',
+      rows: [{ role: 'user', text: 'Hi' }, { role: 'assistant', text: 'Hello.' }] })
     await talk()
     await settle()
-    const [text] = [...files.values()]
-    expect(text).toContain('Hello.')
+    expect(seen.sent.filter(each => each.kind === 'talk').map(each => each.is_asked)).toEqual([false])
     await $.prompt.submit({ text: 'And now?', origin: { kind: 'composer' } } as any)
     await settle()
-    expect([...files.values()][0]).toContain('And now?')
-    expect(files.size).toBe(1)
+    expect(text()).toBe('## 7\nYou typed: Hi\nHello.\n## 8\nYou typed: And now?')
   })
-  test('a file that he deleted does not come back by itself', async ($, on) => {
-    const { talk, files, speech, clock } = world($, on, { rows })
-    await talk('on')
-    await clock.settle()
-    await speech({ kind: 'open' })
-    files.clear()
-    await $.session.append(said('More.'))
-    await clock.settle()
-    expect(files.size).toBe(0)
+})
+
+describe('a reply that is still being written', () => {
+  const start = async ($: any, on: any, pieces: () => AsyncGenerator<any, any>) => {
+    const made = world($, on)
+    on('turn.step', async function* () {
+      yield* pieces()
+      return { turnId: 't1', index: 0, answer: '', toolUses: [], stopReason: 'end_turn', usage: null }
+    })
+    await made.talk('on')
+    await made.settle()
+    await made.speech({ kind: 'open' })
+    await $.prompt.submit({ text: 'Tell me.', origin: { kind: 'composer' } } as any)
+    await $.turn.start({ text: 'Tell me.', turnId: 't1' })
+    const step = async () => { for await (const _ of $.turn.step({ turnId: 't1', index: 0, model: 'x', messageCount: 1 })) { /* to the end */ } await made.settle() }
+    return { ...made, step }
+  }
+  const words = (text: string, index = 0) => ({ kind: 'text', index, text })
+  test('comes paragraph by paragraph, and then as it is in the conversation', async ($, on) => {
+    let go = () => {}
+    const held = new Promise<void>(resolve => { go = resolve })
+    const { text, step, settle, seen } = await start($, on, async function* () {
+      yield words('**Yes**, it')
+      yield words(' does.\n\nThe rea')
+      await held
+      yield words('son:\n\n```js\na\n\n')
+      yield words('b\n```\n\nEnd.')
+    })
+    const running = step()
+    await settle()
+    expect(text()).toBe('## 1\nYou typed: Tell me.\n**Yes**, it does. [running]')
+    go()
+    await running
+    expect(text()).toBe('## 1\nYou typed: Tell me.\n**Yes**, it does.\n\nThe reason:\n\n```js\na\n\nb\n``` [running]')
+    const whole = '**Yes**, it does.\n\nThe reason:\n\n```js\na\n\nb\n```\n\nEnd.'
+    await $.session.append(said(whole))
+    await settle()
+    expect(text()).toBe(`## 1\nYou typed: Tell me.\n${whole}`)
+    expect(seen.sent.filter(each => each.kind === 'reply').map(each => each.text)).toEqual([whole]) // the bar gets it whole
   })
-  test('old files go when voice starts, and only its own', async ($, on) => {
-    const { seen, talk, clock } = world($, on, { old: ['joro-talk-old.md', 'joro-talk-fresh.md', 'mine.md'] })
-    await talk('on')
-    for (let step = 0; step < 5; step++) await clock.settle()
-    expect(seen.removed.map(path => path.split('/').at(-1))).toEqual(['joro-talk-old.md'])
+  test('says where it was stopped, and is one reply also when the whole one comes late', async ($, on) => {
+    const { text, step, settle } = await start($, on, async function* () { yield words('First.\n\nSec') })
+    await step()
+    await $.turn.complete({ turnId: 't1', reason: 'aborted', answer: '' } as any)
+    await settle()
+    expect(text()).toBe('## 1\nYou typed: Tell me.\nFirst. [cut]')
+    await $.session.append(said('First.\n\nSec'))
+    await settle()
+    expect(text()).toBe('## 1\nYou typed: Tell me.\nFirst.\n\nSec')
+  })
+  test('begins anew when the request failed', async ($, on) => {
+    let go = () => {}
+    const held = new Promise<void>(resolve => { go = resolve })
+    const { text, step, settle } = await start($, on, async function* () {
+      yield words('Wrong.\n\nx')
+      await held
+      yield words('Right.\n\nx')
+    })
+    const running = step()
+    await settle()
+    await $.session.append({ door: 'notice', origin: { kind: 'engine' }, uuid: 'n', message: { type: 'system', name: 'api_error', content: [] } } as any)
+    go()
+    await running
+    await $.session.append(said('Right.\n\nx'))
+    await settle()
+    expect(text().includes('Wrong.')).toBe(false)
+    expect(text().split('Right.').length).toBe(2)
   })
 })
 
@@ -484,37 +555,35 @@ describe('words said while a step runs', () => {
     expect(kinds(seen.sent, 'undrafted')).toEqual([])
   })
   test('are at the bottom of the page at once, and so is what Claude writes after them', async ($, on) => {
-    const { files, speech, clock, held, settle } = await start($, on)
+    const { text, speech, clock, held, settle } = await start($, on)
     await speech({ kind: 'heard', text: 'Use the map.', session_id: 's1' })
     await clock.advance(400)
     await settle()
-    const text = () => [...files.values()][0]!
     expect(text().indexOf('Use the map.') > text().indexOf('Build it.')).toBe(true)
-    expect(text()).toContain('waiting, not yet with Claude')
+    expect(text()).toContain('Use the map. [waiting]')
     held.waiting.shift()!()
     await settle()
     await $.session.append(said('With the map, then.'))
     await settle()
-    expect(text().includes('not yet with Claude')).toBe(false)
+    expect(text().includes('[waiting]')).toBe(false)
     expect(text().indexOf('With the map, then.') > text().indexOf('Use the map.')).toBe(true)
   })
   test('go back to the bar when the client drops them', async ($, on) => {
-    const { seen, files, speech, clock, held, settle } = await start($, on)
+    const { seen, text, speech, clock, held, settle } = await start($, on)
     await speech({ kind: 'heard', text: 'Use the map.', session_id: 's1' })
     await clock.advance(400)
     held.waiting.shift()!('the prompt was removed from the queue before it ran')
     await settle()
     expect(kinds(seen.sent, 'waiting').map(each => each.count)).toEqual([1, 0])
     expect(kinds(seen.sent, 'undrafted').map(each => each.text)).toEqual(['Use the map.'])
-    expect([...files.values()][0]).toContain('**You said** · not sent')
+    expect(text()).toContain('You said: Use the map. [unsent]')
   })
   test('that he types begin a new exchange as well', async ($, on) => {
-    const { files, held, settle } = await start($, on)
+    const { text, held, settle } = await start($, on)
     held.isOn = false
     await $.prompt.submit({ text: 'Typed meanwhile.', origin: { kind: 'composer' }, turnId: 't1' } as any)
     await settle()
-    const text = [...files.values()][0]!
-    expect(text.indexOf('Typed meanwhile.') > text.indexOf('Build it.')).toBe(true)
+    expect(text().indexOf('Typed meanwhile.') > text().indexOf('Build it.')).toBe(true)
   })
   test('and that no step answered before a stop are named, because Claude has them', async ($, on) => {
     const { seen, speech, held, settle } = await start($, on)
@@ -535,22 +604,20 @@ describe('words said while a step runs', () => {
 
 describe('switching off and on again', () => {
   test('keeps the page as it was, with what was said meanwhile', async ($, on) => {
-    const { talk, files, speech, clock, settle } = world($, on)
+    const { talk, text, speech, clock, settle } = world($, on)
     await talk('on')
     await clock.settle()
     await speech({ kind: 'open' })
     await $.prompt.submit({ text: 'First.', origin: { kind: 'composer' } } as any)
     await talk('off')
     await settle()
-    const [path] = [...files.keys()]
     await $.prompt.submit({ text: 'Meanwhile.', origin: { kind: 'composer' } } as any)
     await settle()
-    expect(files.get(path!)!.includes('Meanwhile.')).toBe(false)
+    expect(text().includes('Meanwhile.')).toBe(false)
     await talk('on')
     await clock.settle()
     await speech({ kind: 'open' })
-    expect(files.get(path!)).toContain('First.')
-    expect(files.get(path!)).toContain('Meanwhile.')
+    expect(text()).toBe('## 1\nYou typed: First.\n## 2\nYou typed: Meanwhile.')
   })
 })
 
@@ -571,8 +638,7 @@ describe('a trim', () => {
       if (n === 1) await $.turn.complete({ turnId: 't1', reason: 'answer', answer: '' } as any)
     }
     await made.speech({ kind: 'open' })
-    const text = () => [...made.files.values()][0]!
-    return { ...made, text, count: (words: string) => text().split(words).length - 1 }
+    return { ...made, count: (words: string) => made.text().split(words).length - 1 }
   }
   const trim = async ($: any) => {
     await $.session.append(boundary)
@@ -641,7 +707,7 @@ describe('a trim', () => {
     expect(['The build is done.', 'Done.', 'Second.'].map(each => newest.includes(each))).toEqual([true, false, false])
   })
   test('before voice is switched on for the first time takes nothing from the page', async ($, on) => {
-    const { talk, files, speech, clock } = world($, on, { rows: [{ role: 'user', text: 'Question 2', toolUses: [] }, { role: 'assistant', text: 'Second.', toolUses: [] }] })
+    const { talk, text, speech, clock } = world($, on, { rows: [{ role: 'user', text: 'Question 2', toolUses: [] }, { role: 'assistant', text: 'Second.', toolUses: [] }] })
     {
       await $.prompt.submit({ text: 'Question 3', origin: { kind: 'composer' } } as any)
       await $.session.append(said('Third.'))
@@ -650,9 +716,8 @@ describe('a trim', () => {
     await talk('on')
     await clock.settle()
     await speech({ kind: 'open' })
-    const text = [...files.values()][0]!
-    expect(['Question 3', 'Third.', 'Question 2', 'Second.'].map(each => text.split(each).length - 1)).toEqual([1, 1, 1, 1])
-    expect(text.includes('Done.')).toBe(false)
+    expect(['Question 3', 'Third.', 'Question 2', 'Second.'].map(each => text().split(each).length - 1)).toEqual([1, 1, 1, 1])
+    expect(text().includes('Done.')).toBe(false)
   })
 })
 
@@ -663,17 +728,16 @@ describe('a new process', () => {
   const block = (n: number, you: string, reply: string) => `<div id="exchange-${n}">\n\n## ${n} · 14:0${n}\n\n**You typed**\n\n> ${you}\n\n${reply}\n\n</div>`
   const pageText = `# p\n\n<div id="exchange-20"></div>${block(2, 'Question 2', 'Second.\n\nFirst.\n\nSecond.')}${block(1, 'Question 1', 'First.')}\n`
   test('goes on with the page on disk, which had the newest at the top, although the client no longer has its beginning', async ($, on) => {
-    const { talk, files, settle } = world($, on, { rows, hasPage: true, pageText })
+    const { talk, text, settle } = world($, on, { rows, page: 'joro-talk-s1.md', pageText })
     await talk('on')
     await settle()
-    const text = [...files.values()][0]!
-    expect(['First.', 'Second.', 'Third.'].map(each => text.split(each).length - 1)).toEqual([1, 1, 1])
-    expect(text.match(/^## .*$/gm)).toEqual(['## 1 · 14:01', '## 2 · 14:02', '## 3'])
+    expect(['First.', 'Second.', 'Third.'].map(each => text().split(each).length - 1)).toEqual([1, 1, 1])
+    expect(text().match(/^## .*$/gm)).toEqual(['## 1 · 14:01', '## 2 · 14:02', '## 3'])
   })
-  test('starts voice also when the page cannot be read', async ($, on) => {
-    const { talk, files, settle } = world($, on, { rows, hasPage: true, pageText: 'odd' })
+  test('starts voice also when what is stored cannot be read', async ($, on) => {
+    const { talk, text, settle } = world($, on, { rows, page: 'joro-talk-s1.js', pageText: 'talk({"exchanges": 3' })
     expect((await talk('on')).text).toContain('Voice is on')
     await settle()
-    expect([...files.values()][0]).toContain('Third.')
+    expect(text()).toContain('Third.')
   })
 })

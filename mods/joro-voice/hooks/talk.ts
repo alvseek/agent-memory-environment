@@ -1,6 +1,8 @@
 // What the speech program and the mod say to each other, and the texts the mod
 // writes. No side effects.
 
+import type { Exchange, Part } from './reading'
+
 /**
  * He talked with another agent, and is back. `private`: he keeps it between them.
  * `changed`: which instructions he changed there; null when the agent did not say.
@@ -42,7 +44,8 @@ export type Work =
 /** A line to the speech program. */
 export type ToSpeech =
   | { kind: 'hello'; session_id: string; typed: true; name?: string }
-  | { kind: 'show'; path: string }
+  | { kind: 'talk'; is_asked: boolean; talk: { id: string; name: string; about: string; is_home: true; exchanges: Exchange[] } }
+  | { kind: 'part'; id: string; first: number; number: number; at?: number; index: number; part: Part }
   | { kind: 'switch'; to: string; id?: string }
   | { kind: 'asks'; is_open: boolean }
   | { kind: 'undrafted'; text: string; why: string; typed?: true }

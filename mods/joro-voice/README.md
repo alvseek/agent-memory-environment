@@ -121,23 +121,20 @@ While a message that you sent from here is being answered, the bar stays open. F
 
 The bar shows the first paragraph of the latest reply, with its bold words in bold. Claude is asked to begin with one or two short sentences that carry the answer, and to write the complete reply after them. When there is more, the bar says so.
 
-Ctrl + Caps Lock opens the conversation in VS Code as one Markdown page: the newest exchange at the bottom, in it first what you said or typed, then the complete reply. What you say or type always begins a new exchange, also in the middle of a reply, and what Claude writes after it stands below it. Spoken words that still wait are there at once, marked "waiting, not yet with Claude"; words you typed in Claude's panel during a reply appear when they go in, because the client tells of them only then. The page follows every reply until voice ends, and goes on when you switch voice on again in the same conversation, also after a restart.
+Ctrl + Caps Lock opens the conversation as a page, in a window of its own in your browser (Chrome, Edge, Brave or Vivaldi; with another one, Edge). The newest exchange stands at the bottom: first what you said or typed, then the complete reply, with tables, code and Mermaid diagrams. What you say or type always begins a new exchange, also in the middle of a reply, and what Claude writes after it stands below it.
 
-A `/compact` or a trim by joro-context takes nothing from the page. After a restart the client itself gives back only what lies after the last trim, so the page on disk is kept and what is newer is added. If you delete the file, a new page can begin only there. From the start of a conversation, the mod keeps its last exchanges in memory, also while voice is off, so that `/talk` finds them.
+- **New text appears by itself,** a reply paragraph by paragraph while Claude still writes it. A code block, a table or a diagram comes when it is complete.
+- **At the bottom the page follows.** Further up, what you read stays in its place, and a button tells that there is something new below.
+- **The tools that Claude used** are folded into one line, such as "Used 3 tools: Bash, Read". A click shows the commands. Their results are not there.
+- **Words on their way:** spoken words that still wait are there at once, marked "waiting, not yet with Claude". Words that you typed in Claude's panel during a reply appear when they go in, because the client tells of them only then.
+- **Pressing the key again** brings the same window forward, and leaves it where you had scrolled to. There is one window for all conversations: it changes to another one only when you press the key there.
+- **At the top right stands "Live"** while voice is on in this conversation. Otherwise it says that it is not live and why; the page still shows what is stored, and goes on by itself, within a few seconds, when voice is back.
 
-To see it as a preview, with Mermaid diagrams drawn, add this once to VS Code's settings (`Preferences: Open User Settings (JSON)`). Without it the page opens as text, and Ctrl+Shift+V shows the preview.
+A `/compact` or a trim by joro-context takes nothing from the page. After a restart the client itself gives back only what lies after the last trim, so what is stored is kept, and what is newer is added. From the start of a conversation, the mod keeps its last exchanges in memory, also while voice is off, so that `/talk` finds them.
 
-```json
-"workbench.editorAssociations": { "joro-talk-*.md": "vscode.markdown.preview.editor" }
-```
+The page of another agent comes from its connector, and opens with the program that Windows uses for such a file.
 
-The preview opens at the newest exchange, like a chat. While you are at the bottom, it stays there and you see what is new at once. When you have scrolled up, a new exchange does not move what you are reading; scroll down to follow again.
-
-- **The place holds while the page is visible.** VS Code throws a preview away when its tab is hidden behind another one, and opens it at the newest again. To keep your place, put the page beside the conversation, not behind it.
-- **Pressing the key again** shows the page, and leaves it where you had scrolled to while it was visible.
-- **The text view** opens at the beginning, and the styles that do this stand in its first line.
-
-**What is on disk:** one file for each conversation in which you pressed Ctrl + Caps Lock, `%LOCALAPPDATA%\Joro\voice\reading\joro-talk-<id>.md`, with the last 100 exchanges and no tool output. It lies in your Windows profile, so other accounts cannot read it, except administrators; any program of yours can. Files not changed for 14 days are removed when voice starts anywhere, and uninstall removes all. If you delete one, it comes back only when you press the key again. Claude Code keeps its own transcripts of every conversation in any case.
+**What is on disk:** one file for each conversation in which you pressed Ctrl + Caps Lock, `%LOCALAPPDATA%\Joro\voice\reading\joro-talk-<id>.js`, with the last 200 exchanges and the commands of the tools, but not their results. A command can hold what you would not show to others. The file lies in your Windows profile, so other accounts cannot read it, except administrators; any program of yours can. Files not changed for 14 days are removed when voice starts anywhere, and uninstall removes all. If you delete one, it comes back only when you press the key again. Until 2026-12-31 the page was Markdown for VS Code; such a file is taken over the next time voice is on in its conversation. Claude Code keeps its own transcripts of every conversation in any case.
 
 ## The bar
 
@@ -212,7 +209,6 @@ An accent is still harder than none: twelve such speakers reading 69 words each 
 | `end_sound` | `true` | The sound when listening ends and you did not end it |
 | `unsent_seconds` | 300 | Until words that wait in the bar go to the chat |
 | `bridge_url` | `http://127.0.0.1:8110` | Only an address on this PC |
-| `editor` | VS Code, if found | The program that opens the page. Empty: the one Windows uses for `.md` files |
 | `monitor` | `primary` | `front`: the monitor with the window you work in |
 | `idle_seconds` | 12 | Without a change, until the bar shrinks |
 | `reply_seconds` | 60 | That a new reply keeps the bar open, unless you speak |
@@ -239,6 +235,7 @@ An accent is still harder than none: twelve such speakers reading 69 words each 
 - **Waiting** is known from the client's answer to the mod's own call: it comes at the moment the words enter the conversation, and it is a refusal when they are dropped. Words without an answer after 0.4 seconds are shown as waiting.
 - **How the reply goes on** is read from the client's own events: a turn begins and ends, a request goes out, pieces of the answer arrive, a tool begins. A failed request leaves a notice without a reason. Signs of life go to the bar once a second at most, and only the ring is painted again between them.
 - **Other agents** come from connectors: programs that announced themselves in `%LOCALAPPDATA%\Joro\voice\connectors`, one small file each. They are started with voice, talk over input and output, and end with it. joro-voice knows only the agreement with them, [agent-connector.yaml](../../tests/joro_voice/agent-connector.yaml), and no product behind it. Until Einherjar brings a connector of its own, `speech/workers.py` does its part from inside, with the same messages. A connector can take its place; when that connector ends, or does not carry out a "stop everything", the part inside does it again.
+- **The page** is a file, `page/talk.html`, that reads the stored conversation from another one. While voice is on, the program tells it over a WebSocket on 127.0.0.1 what is new, at the moment it is there; with 200 exchanges on the page, new text was painted after 20 to 25 ms, at most about 100 (2026-12-31). The port and a secret are new each time voice starts and stand in `reading/live.js`; only while the page has no connection, it looks there every two seconds. Text of agents is Markdown without HTML, and no picture is loaded. The browser is told to run only scripts that are files of this PC and to let the page reach nothing but that connection.
 - **After a trim** the client puts every row that was kept into the conversation again: first a boundary row, then these. A real reply comes only from a model request, and none runs meanwhile. So from the boundary until the next request, replies are old ones and go neither to the bar nor to the page. No texts are compared for that.
 - **Spoken text** is sent as your own words and begins with `[spoken]`, so that the agent asks about an odd sentence instead of guessing.
 
@@ -250,7 +247,8 @@ An accent is still harder than none: twelve such speakers reading 69 words each 
 |---|---|---|
 | The engine's port | It listens on 127.0.0.1, on a free port, and answers only under a random path. Before sound is sent, the program checks that the port belongs to the engine it started. | A program under your own account can read the path from the engine's command line. It could then use the engine, swap its model or slow it down. It cannot read your sound or your words there. |
 | The page for reading | Your Windows profile keeps other accounts out. | A program under your account can read it, and change it: do not take its text for Claude's word if you do not trust what runs on your PC. |
-| Commands to the conversation | Nothing listens: only the child process can send. | A program under your account that can change the installed files, `config.json` included, can change what runs. The same is true of Claude's own settings. |
+| The page's connection | It listens on 127.0.0.1, on a free port that is new each time, and answers only to the secret, to its own address, and to a page that is a file. A web site is refused, and gets no permission to ask. It only shows: what a page sends is thrown away, so nobody can make Joro do anything through it. | A program under your account can read the secret from `live.js`, and then the conversation, as it can from the file itself. |
+| Commands to the conversation | Nothing listens for them: only the child process can send. | A program under your account that can change the installed files, `config.json` included, can change what runs. The same is true of Claude's own settings. |
 | The connectors | Only what lies in that folder of your profile is started, and only an .exe named by its full path, without a shell. | A program under your account can put a file there, and voice starts what it names. The same is true of the installed files. |
 | The key | A program can send Caps Lock, and so open the microphone, after a tap for up to half an hour. The bar shows that it listens. | It would need to be heard as well to say something. Sound from a loudspeaker is heard like a voice. |
 | The Bridge's address | Only this PC is accepted. | A program that takes the Bridge's port first can show wrong colours and ignore a stop. The stop of the reply does not depend on it. |
@@ -270,7 +268,8 @@ An accent is still harder than none: twelve such speakers reading 69 words each 
 - On a keyboard whose right Alt is AltGr, use the left one: Windows takes the other for Ctrl + Alt, and that opens the page.
 - What the client does with waiting words was measured with Claude Code 2.1.357, and the reasons it gives are recognized by their wording. With another wording the words still come back, only the advice is missing.
 - When a typed and a spoken message wait together, the client may let the typed one in first and give the spoken one a reply of its own.
-- When several VS Code windows are open, the page opens in the one used last.
+- After `/clear` the page stays with the conversation from before, and still says "Live", until you press the key again.
+- When a request fails in the middle of a reply, the paragraphs that were already on the page go, and the reply begins anew.
 - "Stop everything" ends what this conversation started through Claude Code, and interrupts the agents that connectors know, which stay open. Any other agent or program that runs on its own goes on; the Bridge is halted for it as well.
 - Voices from a loudspeaker or another person count as yours while it listens. After a tap that can be for a long time: they are written down with your words, and a "stop" from them counts.
 - If you forget the second tap, it goes on listening for up to half an hour. The bar shows it all the time.
@@ -285,6 +284,7 @@ An accent is still harder than none: twelve such speakers reading 69 words each 
 claude plugin validate mods/joro-voice
 claude plugin test mods/joro-voice
 python -m unittest tests.test_joro_voice_speech tests.test_joro_voice_bar_drawing tests.test_joro_voice_box tests.test_joro_voice_talks tests.test_joro_voice_connectors tests.test_joro_voice_installer
+python -m unittest tests.test_joro_voice_page                              # the page in a headless Chrome; needs Playwright, and shows nothing
 python -m unittest tests.test_joro_voice_progress                          # real sessions against a made-up API, cost nothing
 $env:JORO_LIVE = "1"; python -m unittest tests.test_joro_voice_live -v     # real sessions, costs tokens
 
@@ -302,7 +302,10 @@ python tests/joro_voice/bar_check.py                                       # sho
 | Part | Does |
 |---|---|
 | `speech/gesture.py` | Hold and tap: when a listening begins and ends |
-| `hooks/register.ts`, `hooks/talk.ts`, `hooks/reading.ts` | The mod; the messages and texts, and the page for reading, both without side effects |
+| `hooks/register.ts`, `hooks/talk.ts`, `hooks/reading.ts` | The mod; the messages and texts, and the conversation for reading, both without side effects |
+| `hooks/old-page.ts` | Takes over a page from before 2026-12-31; not needed any more from 2027-01-15 on |
+| `page/` | The page that shows a conversation, with [markdown-it](https://github.com/markdown-it/markdown-it) 15.3.0 and [Mermaid](https://github.com/mermaid-js/mermaid) 13.0.0, both MIT, unchanged. Its colors are GitHub Primer's |
+| `speech/pages.py`, `speech/live.py`, `speech/browser.py` | The conversations in their files and on the page; the connection to it; its window |
 | `speech/voice.py` | The program: connects the parts, and describes the messages |
 | `speech/listen.py`, `speech/words.py` | When to ask the engine, and where to cut; what the words mean |
 | `speech/sound.py`, `speech/talk_key.py` | Microphone and voice check; the key |
@@ -311,6 +314,6 @@ python tests/joro_voice/bar_check.py                                       # sho
 | `speech/agents.py`, `speech/connectors.py`, `speech/workers.py` | Whom he can see, the programs that lead to them, and Einherjar's workers until it has a connector |
 | `speech/progress.py` | What is known about the running reply, in words |
 | `speech/box.py` | The text box at the bar, and handing the keyboard over and back |
-| `speech/engine.py`, `speech/bridge.py`, `speech/bar.py`, `speech/panel.py`, `speech/editor.py`, `speech/windows.py` | The engine's process, the Bridge, the bar and its window, opening the page, and other calls to Windows |
+| `speech/engine.py`, `speech/bridge.py`, `speech/bar.py`, `speech/panel.py`, `speech/windows.py` | The engine's process, the Bridge, the bar and its window, and other calls to Windows |
 
-It needs Python 3.12 or newer and no packages: Windows itself records, catches the key and shows the window.
+It needs Python 3.12 or newer and no packages: Windows itself records, catches the key and shows the bar.

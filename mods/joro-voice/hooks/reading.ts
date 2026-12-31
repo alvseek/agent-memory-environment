@@ -1,35 +1,37 @@
-// The conversation as one Markdown page, newest exchange at the bottom. No side effects.
+// The conversation as he reads it: exchanges, oldest first. No side effects.
 //
-// The page is read in VS Code's Markdown preview while it changes. The preview
-// opens a file at its top and never scrolls when the file changes, and scripts
-// are not allowed in it, but styles are. So the page scrolls in a box of its
-// own that is laid out from the bottom: it begins there, stays there while text
-// is added, and keeps what is on the screen in place when one has scrolled up.
-// The preview changes only what is different, and finds each exchange again by
-// its id, if no blank stands between two blocks.
+// speech/pages.py keeps them in a file and tells the open page what is new; page/talk.js draws them.
 
-export type Part = {
-  who: 'you' | 'claude'
-  text: string
-  isSpoken?: boolean
-  /** His words on their way: they wait for a running step, or came back. Absent once they are in the conversation. */
-  state?: 'waiting' | 'unsent'
-}
+/** A tool that Claude used, with the command or whatever else it was given. */
+export type Call = { name: string; text: string }
+export type Part =
+  | {
+    who: 'you' | 'claude'
+    text: string
+    isSpoken?: boolean
+    /**
+     * His words on their way: they wait for a running step, or came back. Claude's, while it still writes, or when it was
+     * stopped before the end. Absent once they are in the conversation as they stand.
+     */
+    state?: 'waiting' | 'unsent' | 'running' | 'cut'
+  }
+  | { who: 'tools'; calls: Call[] }
+export type Words = Extract<Part, { text: string }>
 /** What he said, and everything until he says something else, also in the middle of a turn. */
 export type Exchange = {
+  /** Rises by one from the first of the conversation. */
   number: number
   at?: number
-  parts: Part[]
-  /** The time as it stands on an earlier page. */
+  /** The time as it stood on a page from before, instead of `at`. */
   time?: string
-  /** The whole exchange as it stands on an earlier page; `parts` is empty then. */
-  written?: string
+  parts: Part[]
 }
 
-type Row = { role: 'user' | 'assistant'; text: string; toolResults?: readonly unknown[] }
+type Row = { role: 'user' | 'assistant'; text: string; toolResults?: readonly unknown[]; toolUses?: readonly { tool: string; input: unknown }[] }
 
-/** How many exchanges the page holds. */
-export const MOST = 100
+/** How many exchanges are kept. */
+export const MOST = 200
+const CALL_MOST = 2000
 
 const SPOKEN = /^\[spoken\]\s*/
 const REMINDER = /<system-reminder>[\s\S]*?<\/system-reminder>\s*/g
@@ -37,7 +39,7 @@ const REMINDER = /<system-reminder>[\s\S]*?<\/system-reminder>\s*/g
 const NOT_HIS = /^(<(task-notification|command-|local-command|bash-|user-)|\[joro-context\]|The \S+ plugin sent a message:|\[Request interrupted|This session is being continued)/
 
 /** His words without what the client and this mod put around them, or undefined when they are not his. */
-export function his(text: string): Part | undefined {
+export function his(text: string): Words | undefined {
   const own = text.replace(REMINDER, '').trim()
   if (own === '' || NOT_HIS.test(own)) return undefined
   return { who: 'you', text: own.replace(SPOKEN, ''), ...(SPOKEN.test(own) && { isSpoken: true }) }
@@ -77,6 +79,13 @@ export function withDelivered(rows: readonly Row[], api: readonly ApiRow[]): Row
   return result
 }
 
+/** What a tool was given: the command if there is one, or all of it. */
+export function callOf(name: string, input: unknown): Call {
+  const { command } = (input ?? {}) as { command?: unknown }
+  const text = typeof command === 'string' ? command : JSON.stringify(input ?? {})
+  return { name, text: text.length > CALL_MOST ? `${text.slice(0, CALL_MOST)} … and ${text.length - CALL_MOST} characters more` : text }
+}
+
 /** The exchanges of a conversation from its rows. The rows carry no time. */
 export function fromRows(rows: readonly Row[]): Exchange[] {
   const found: Part[][] = []
@@ -85,143 +94,80 @@ export function fromRows(rows: readonly Row[]): Exchange[] {
       if (row.toolResults && row.toolResults.length > 0) continue
       const part = his(row.text)
       found.push(part ? [part] : [])
-    } else if (row.text.trim() !== '') {
-      if (found.length === 0) found.push([])
-      found.at(-1)!.push({ who: 'claude', text: row.text.trim() })
+      continue
     }
+    if (found.length === 0) found.push([])
+    const parts = found.at(-1)!
+    if (row.text.trim() !== '') parts.push({ who: 'claude', text: row.text.trim() })
+    const calls = (row.toolUses ?? []).map(({ tool, input }) => callOf(tool, input))
+    const last = parts.at(-1)
+    if (calls.length > 0 && last?.who === 'tools') last.calls.push(...calls)
+    else if (calls.length > 0) parts.push({ who: 'tools', calls })
   }
   return found.filter(parts => parts.length > 0).map((parts, index) => ({ number: index + 1, parts }))
 }
 
-/** The text with everything closed that would run on into the next block. */
-export function closed(text: string): string {
-  let fence: { indent: string; mark: string } | undefined
-  let isComment = false
-  const lines = text.split('\n').map(line => {
-    const found = /^(\s*)(`{3,}|~{3,})(.*)$/.exec(line)
-    if (fence) {
-      if (found && found[2]![0] === fence.mark[0] && found[2]!.length >= fence.mark.length && found[3]!.trim() === '') fence = undefined
-      return line
+/**
+ * What of a reply that is still being written can be read already: everything
+ * before the last empty line that does not stand in a code block.
+ */
+export function finished(text: string): string {
+  let fence: string | undefined
+  let end = 0
+  let at = 0
+  for (const line of text.split('\n').slice(0, -1)) { // the last one may go on
+    const mark = /^\s*(`{3,}|~{3,})(.*)$/.exec(line)
+    if (fence === undefined) {
+      if (mark && !(mark[1]![0] === '`' && mark[2]!.includes('`'))) fence = mark[1]
+      else if (line.trim() === '') end = at
+    } else if (mark && mark[1]![0] === fence[0] && mark[1]!.length >= fence.length && mark[2]!.trim() === '') {
+      fence = undefined
     }
-    if (found && !(found[2]![0] === '`' && found[3]!.includes('`'))) {
-      fence = { indent: found[1]!, mark: found[2]! }
-      return line
-    }
-    // Every second piece between backticks is code.
-    return line.split(/(`+[^`]*`+)/).map((piece, index) => {
-      if (index % 2 === 1) return piece
-      if (piece.lastIndexOf('<!--') > piece.lastIndexOf('-->')) isComment = true
-      else if (piece.includes('-->')) isComment = false
-      return piece.replace(/<(?=\/?(div|script|style|textarea|pre|title)\b)/gi, '&lt;')
-    }).join('')
-  })
-  if (fence) lines.push(fence.indent + fence.mark)
-  return lines.join('\n') + (isComment ? ' -->' : '')
+    at += line.length + 1
+  }
+  return text.slice(0, end).trim()
 }
 
-const two = (value: number) => String(value).padStart(2, '0')
-
-function time(at: number | undefined): string {
-  if (at === undefined) return ''
-  const when = new Date(at)
-  return `${two(when.getHours())}:${two(when.getMinutes())}`
-}
-
-const quoted = (text: string) => text.split('\n').map(line => `> ${line}`.trimEnd()).join('\n')
-
-const STATE = { waiting: ' · waiting, not yet with Claude', unsent: ' · not sent', in: '' }
-
-function exchangeText({ number, at, parts, time: known, written }: Exchange): string {
-  if (written !== undefined) return written
-  const head = [`${number}`, known ?? time(at)].filter(each => each !== '').join(' · ')
-  const body = parts.map(part =>
-    part.who === 'you' ? `**You ${part.isSpoken ? 'said' : 'typed'}**${STATE[part.state ?? 'in']}\n\n${quoted(closed(part.text))}` : closed(part.text))
-  return [`## ${head}`, ...body].join('\n\n')
-}
-
-// ---- a page from before ---------------------------------------------------------------
+// ---- a talk that is stored ----------------------------------------------------------------
 //
 // A new process of the client can read back only what lies after the last trim.
-// The page on disk has more, so it is gone on with, not written over.
+// The file has more, so it is gone on with, not written over.
 
-// Until 2026-12-29 the newest stood at the top; such a page is read as well.
-
-const BLOCK = /<div id="exchange-(\d+)">\n\n([\s\S]*?)\n\n<\/div>(?=<div id="exchange-\d+">|<\/div><\/div>\n$|\n(?:\nOlder exchanges are in the chat\.\n)?$)/g
-
-/** An exchange as text, taken apart: its heading, his words with the line above them, and the rest. */
-function taken(text: string): { head: string; his: string; rest: string } {
-  const [, head, his, rest] = /^(## .*)\n\n(?:(\*\*You .*\n\n>.*(?:\n>.*)*)(?:\n\n|$))?([\s\S]*)$/.exec(text) ?? []
-  return { head: head ?? '', his: his ?? '', rest: rest ?? '' }
-}
-
-/**
- * Takes out what version 0.1.0 put into the newest exchange at a trim: the
- * replies that were kept, once more. They end with the exchange's own reply, and
- * before it stand whole earlier replies in their order; nothing else is touched.
- */
-function repaired(text: string, earlier: readonly string[]): string {
-  const { rest } = taken(text)
-  for (let cut = rest.indexOf('\n\n'); cut >= 0 && 2 * cut < rest.length; cut = rest.indexOf('\n\n', cut + 1)) {
-    const own = rest.slice(0, cut)
-    if (!rest.endsWith(`\n\n${own}`)) continue
-    let kept = rest.slice(cut + 2, rest.length - own.length)
-    if (kept === '') continue
-    for (const each of earlier) if (each !== '' && kept.startsWith(`${each}\n\n`)) kept = kept.slice(each.length + 2)
-    if (kept === '') return text.slice(0, text.length - rest.length) + own
+/** The exchanges of a file that speech/pages.py wrote, or none when it is something else. */
+export function stored(text: string): Exchange[] {
+  const found = /^talk\(([\s\S]*)\)\s*$/.exec(text)?.[1]
+  if (found === undefined) return []
+  const { exchanges } = JSON.parse(found) as { exchanges: Exchange[] }
+  // Voice ended meanwhile, so nothing is on its way any more.
+  for (const { parts } of exchanges) for (const part of parts) {
+    if (part.who === 'tools') continue
+    if (part.state === 'running') part.state = 'cut'
+    if (part.state === 'waiting') delete part.state
   }
-  return text
+  return exchanges
 }
 
-/** The exchanges of a page that this module wrote, oldest first. */
-export function onPage(text: string): Exchange[] {
-  const earlier: string[] = []
-  const blocks = [...text.matchAll(BLOCK)].map(([, number, block]) => ({ number: Number(number), block: block! }))
-  return blocks.sort((one, other) => one.number - other.number).map(({ number, block }) => {
-    const written = repaired(block, earlier)
-    earlier.push(taken(written).rest)
-    return { number, parts: [], written }
-  })
-}
-
-/** Goes on with the exchanges of an earlier page: what is newer in the conversation comes after them. */
+/** Goes on with the exchanges that are stored: what is newer in the conversation comes after them. */
 export function joined(earlier: readonly Exchange[], now: readonly Exchange[]): Exchange[] {
   if (earlier.length === 0) return [...now]
-  const texts = now.map(each => taken(exchangeText(each)))
-  const quote = (his: string) => his.slice(his.indexOf('\n>'))
-  const isSame = (old: ReturnType<typeof taken>, one: ReturnType<typeof taken>) =>
-    quote(old.his) === quote(one.his) && (old.his !== '' || old.rest !== '') && (old.rest.startsWith(one.rest) || one.rest.startsWith(old.rest))
+  const texts = ({ parts }: Exchange) => {
+    const of = (who: string) => parts.flatMap(part => (part.who === who && part.who !== 'tools' ? [part.text] : [])).join('\n\n').replace(/[ \t]+$/gm, '').trim()
+    return { his: of('you'), rest: of('claude') }
+  }
+  const newer = now.map(texts)
+  const isSame = (old: ReturnType<typeof texts>, one: ReturnType<typeof texts>) =>
+    old.his === one.his && (old.his !== '' || old.rest !== '') && (old.rest.startsWith(one.rest) || one.rest.startsWith(old.rest))
   const result = [...earlier]
   let from = 0
   for (let index = earlier.length - 1; index >= 0; index--) {
-    const old = taken(exchangeText(earlier[index]!))
-    const place = texts.findLastIndex(one => isSame(old, one))
+    const old = texts(earlier[index]!)
+    const place = newer.findLastIndex(one => isSame(old, one))
     if (place < 0) continue
     from = place + 1
     // It may have been answered further while voice was off.
-    if (texts[place]!.rest.length > old.rest.length) {
-      result[index] = { ...now[place]!, number: earlier[index]!.number, time: old.head.split(' · ')[1] ?? '' }
-    }
+    if (newer[place]!.rest.length > old.rest.length) result[index] = { ...earlier[index]!, parts: now[place]!.parts }
     break
   }
   const last = earlier.at(-1)!.number
   return [...result, ...now.slice(from).map((each, index) => ({ ...each, number: last + 1 + index }))]
-}
-
-/**
- * `column-reverse` is what begins at the bottom; its only child keeps the usual order inside.
- * At the end nothing may be held in place, or the page would stop following: with a display scaled
- * to 175%, the end can lie half a pixel lower than where the box begins.
- */
-const STYLE = '<style>html,body,.markdown-body{height:100%;overflow:hidden}body{padding:0!important}'
-  + '#talk{height:100vh;box-sizing:border-box;padding:0 26px;overflow-y:auto;display:flex;flex-direction:column-reverse;outline:none;container-type:scroll-state}'
-  + '#exchanges{flex:none;width:100%;margin-bottom:auto}'
-  + '@container not scroll-state(scrollable:bottom){#exchanges{overflow-anchor:none}}</style>'
-
-/** The whole page. The exchanges come oldest first, with numbers that rise by one. */
-export function page(title: string, exchanges: readonly Exchange[]): string {
-  const shown = exchanges.slice(-MOST)
-  const blocks = shown.map(each => `<div id="exchange-${each.number}">\n\n${exchangeText(each)}\n\n</div>`)
-  const older = exchanges.length > shown.length ? 'Older exchanges are in the chat.\n\n' : ''
-  // With `tabindex`, the arrow and page keys scroll it after a click.
-  return `${STYLE}\n<div id="talk" tabindex="0"><div id="exchanges">\n\n# ${title}\n\n${older}${blocks.join('')}</div></div>\n`
 }

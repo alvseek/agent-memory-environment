@@ -18,7 +18,6 @@ class Settings:
     engine_folder: str = str(_HOME / "engine")
     engine_model: str = engine.MODEL  # a file in that folder
     words_file: str = str(_HOME / "words.txt")
-    editor: str = ""                 # VS Code's program; empty: what Windows opens .md files with
     monitor: str = "primary"         # or "front": the one with the window he works in
     idle_seconds: float = 12         # until the bar shrinks to a dot
     reply_seconds: float = 60        # that a new reply keeps the bar open, unless he speaks

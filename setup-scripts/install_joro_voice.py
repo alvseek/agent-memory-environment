@@ -18,7 +18,6 @@ import argparse
 import json
 import os
 from pathlib import Path
-import shutil
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -26,8 +25,9 @@ from install_joro_context import Installer as ContextInstaller  # noqa: E402
 from install_joro_context import PLUGIN_DIRS, as_json, digest, read, replace, same_folder, with_mod  # noqa: E402
 
 SOURCE = Path(__file__).resolve().parents[1] / "mods/joro-voice"
-FILES = (".claude-plugin/plugin.json", "hooks/hooks.json", "hooks/reading.ts", "hooks/register.ts", "hooks/talk.ts", "README.md",
-         *(f"speech/{name}.py" for name in ("agents", "bar", "box", "bridge", "chime", "connectors", "editor", "engine", "gesture", "journal", "listen", "panel", "progress", "settings", "sound", "talk_key", "talks", "voice", "windows", "words", "workers")))
+FILES = (".claude-plugin/plugin.json", "hooks/hooks.json", "hooks/old-page.ts", "hooks/reading.ts", "hooks/register.ts", "hooks/talk.ts", "README.md",
+         *(f"page/{name}" for name in ("talk.html", "talk.css", "talk.js", "lib/markdown-it.umd.min.js", "lib/markdown-it.LICENSE", "lib/mermaid.min.js", "lib/mermaid.LICENSE")),
+         *(f"speech/{name}.py" for name in ("agents", "bar", "box", "bridge", "browser", "chime", "connectors", "engine", "gesture", "journal", "listen", "live", "pages", "panel", "progress", "settings", "sound", "talk_key", "talks", "voice", "windows", "words", "workers")))
 ENGINE_FILES = ("whisper-server.exe", "whisper.dll", "ggml.dll", "ggml-base.dll", "ggml-cpu.dll", "ggml-vulkan.dll", "ggml-medium.en-q5_0.bin")
 
 
@@ -37,21 +37,8 @@ def windowless(python):
     return str(beside if beside.exists() else python)
 
 
-def vs_code():
-    """VS Code's own program, or "" when it is not found."""
-    command = shutil.which("code")
-    places = [Path(command).resolve().parents[1] / "Code.exe"] if command else []
-    places += [Path(os.environ[name]) / "Programs/Microsoft VS Code/Code.exe" if name == "LOCALAPPDATA" else
-               Path(os.environ[name]) / "Microsoft VS Code/Code.exe" for name in ("LOCALAPPDATA", "ProgramFiles") if name in os.environ]
-    return next((str(place) for place in places if place.exists()), "")
-
-
-# He adds this to VS Code's own settings, a file with comments that this installer does not touch.
-PREVIEW = '"workbench.editorAssociations": { "joro-talk-*.md": "vscode.markdown.preview.editor" }'
-
-
 def usual_settings(python):
-    return {"python": windowless(python), "editor": vs_code(), "talk_key": "capslock", "bridge_url": "http://127.0.0.1:8110", "monitor": "primary",
+    return {"python": windowless(python), "talk_key": "capslock", "bridge_url": "http://127.0.0.1:8110", "monitor": "primary",
             "idle_seconds": 12, "reply_seconds": 60, "tap_seconds": 0.35, "tap_silence_seconds": 0}
 
 
@@ -88,11 +75,10 @@ class Installer(ContextInstaller):
             files[name] = data
         written = previous.get("written", {})
         config = json.loads(self.config.read_text(encoding="utf-8-sig")) if self.config.exists() else usual_settings(self.python)
-        if not self.config.exists() or not Path(str(config.get("python"))).exists() or "editor" not in config or "silence_seconds" in config:
+        if not self.config.exists() or not Path(str(config.get("python"))).exists() or "silence_seconds" in config:
             config = without_old_silence(config)
             if not Path(str(config.get("python"))).exists():
                 config["python"] = windowless(self.python)
-            config.setdefault("editor", vs_code())
             is_ours = not self.config.exists() or written.get("mod/config.json") == digest(self.config.read_bytes())
             replace(self.config, as_json(config))
             if is_ours:
@@ -112,7 +98,6 @@ class Installer(ContextInstaller):
         if updated != value:
             self.save(before, updated)
         return {"installed": str(self.mod), "settings_changed": updated != value, "settings": str(self.config), "names": str(self.words),
-                "for_the_preview_add_to_vs_code_settings": PREVIEW,
                 "engine_missing": self._engine_missing()}
 
     def _engine_missing(self):
@@ -162,8 +147,8 @@ class Installer(ContextInstaller):
         ours = {**{f"mod/{name}": expected for name, expected in previous["files"].items()}, **previous["written"]}
         preserved = [str(self.folder / name) for name, expected in ours.items() if not self._remove(self.folder / name, expected)]
         pages = self.folder / "reading"
-        for page in pages.glob("joro-talk-*.md"):  # copies of what is in the conversations
-            page.unlink()
+        for page in [*pages.glob("joro-talk-*.*"), pages / "live.js"]:  # copies of what is in the conversations
+            page.unlink(missing_ok=True)
         if pages.exists() and not any(pages.iterdir()):
             pages.rmdir()
         (self.folder / "listening.log").unlink(missing_ok=True)  # why each listening ended; no words

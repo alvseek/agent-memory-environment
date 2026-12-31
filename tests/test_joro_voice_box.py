@@ -21,7 +21,7 @@ class BoxTests(unittest.TestCase):
                 with self.subTest(name):
                     code, text = run.result(), output.read_text(encoding="utf-8", errors="replace")
                     self.assertEqual(code, 0, text)
-                    print(f"\n{name}: {text.strip().splitlines()[-3]}")
+                    print(f"\n{name}: {text.strip().splitlines()[-3]}", *(line for line in text.splitlines() if " ms, at most " in line), sep="\n")
 
     def test_it_refuses_the_desktop_he_works_on(self):
         with self.assertRaisesRegex(RuntimeError, "own desktop"):

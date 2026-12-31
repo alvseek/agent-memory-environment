@@ -22,6 +22,7 @@ sys.path[:0] = [str(Path(__file__).resolve().parents[2] / "mods/joro-voice/speec
 import apart  # noqa: E402
 import bar  # noqa: E402
 import box  # noqa: E402
+import browser  # noqa: E402
 import chime  # noqa: E402
 import measure  # noqa: E402
 import sound  # noqa: E402
@@ -33,6 +34,9 @@ import windows  # noqa: E402
 # Before anything starts: "stop everything" must not reach the real workers of this PC.
 apart.check(os.environ, json.loads(Path(sys.argv[1]).read_text(encoding="utf-8")).get("bridge_url"))
 os.environ["PYTHONUTF8"] = "1"
+# No window of the page either, and none of his is touched: what would be opened is written down.
+browser.raise_window = lambda: False
+browser.open_window = lambda address: Path(sys.argv[1]).with_name("opened.txt").open("a", encoding="utf-8").write(f"{address}\n")
 rule, wav, said, typing = None, None, threading.Event(), None
 post = ctypes.WinDLL("user32").PostMessageW
 post.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]

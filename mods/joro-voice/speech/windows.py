@@ -176,6 +176,37 @@ def give_back(window):
         user.SetForegroundWindow(wintypes.HWND(window))
 
 
+# ---- another program's window --------------------------------------------------------------------
+def titled(ending):
+    """The visible window whose title ends so, the one furthest to the front, or None."""
+    return next((window for window, title in titles() if title.endswith(ending)), None)
+
+
+def titles():
+    """Every visible window with its title, from the front to the back. No program is asked for it, so none can hold us up."""
+    user, found = ctypes.WinDLL("user32"), []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def look(window, _):
+        title = ctypes.create_unicode_buffer(300)
+        if user.IsWindowVisible(wintypes.HWND(window)) and user.InternalGetWindowText(wintypes.HWND(window), title, 300):
+            found.append((window, title.value))
+        return True
+    user.EnumWindows(look, 0)
+    return found
+
+
+def show_in_front(window):
+    """He pressed a key to see it, so this is his wish. A minimized one gets its size back."""
+    user = ctypes.WinDLL("user32")
+    if user.IsIconic(wintypes.HWND(window)):
+        user.ShowWindowAsync(wintypes.HWND(window), 9)
+    _send_the_last_input()
+    user.SetForegroundWindow(wintypes.HWND(window))
+    # Above all others also if Windows keeps the keyboard where it is: not moved, not sized, and not waited for.
+    user.SetWindowPos(wintypes.HWND(window), None, 0, 0, 0, 0, 0x4003)
+
+
 # ---- monitors --------------------------------------------------------------------------------
 class _MonitorInfo(ctypes.Structure):
     _fields_ = [("size", wintypes.DWORD), ("whole", wintypes.RECT), ("work", wintypes.RECT), ("flags", wintypes.DWORD)]

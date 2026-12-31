@@ -1,5 +1,6 @@
 import type { EngineInterface, Register } from 'claude-code'
-import { fromRows, his, joined, MOST, onPage, page, withDelivered, type Exchange, type Part } from './reading'
+import { fromOldPage } from './old-page'
+import { callOf, finished, fromRows, his, joined, MOST, stored, withDelivered, type Exchange, type Part, type Words } from './reading'
 import { agentIn, AWAKENING, fitted, FROM_PERSON, leftRunning, line, linesOf, nameOf, NO_COMMAND, NOTE, NOT_ASKED, noteText, refusal, spoken, SWITCH, SWITCH_TOOL, switchTo, whyBack, whyNot, wishOf, type FromSpeech, type Note, type ToSpeech, type Work } from './talk'
 
 // joro-voice connects one Claude Code conversation to the speech program, which
@@ -15,13 +16,13 @@ type Voice = { child: Child; session: string; isReady: boolean; isLeaving: boole
 
 /**
  * The conversation for reading, in memory from its first message in this
- * process on, because a trim takes older ones out of the client's reach. `path`
- * is set while voice is on and he has asked for the page; nothing is written before.
+ * process on, because a trim takes older ones out of the client's reach. The
+ * speech program gets it, and writes it down, only while voice is on and once
+ * he has asked for it: `isFollowed`.
  */
-type Reading = { session: string; exchanges: Exchange[]; path?: string; agent?: string }
+type Reading = { session: string; exchanges: Exchange[]; isFollowed?: boolean; agent?: string }
 
 const PREFIX = 'joro-talk-'
-const KEEP_DAYS = 14
 const STOPPED = 'Stopped by the user.'
 /** Lets the answer of a stopped tool settle before its turn ends; proven with this value. */
 const SETTLE_MS = 100
@@ -53,7 +54,7 @@ let isUnasked = false
 /** His words are in the running turn, and Claude has written and called nothing since. */
 let isUnanswered = false
 /** Words that the client has taken and that are not in the conversation yet. */
-const waiting = new Set<Part>()
+const waiting = new Set<Words>()
 /** One for each tool call of the main conversation that runs now: what ends it, and its name. */
 const running = new Map<() => void, string>()
 /** Tools that Claude called in this step and that have not begun, by the id of the call. */
@@ -67,7 +68,10 @@ let failed = { count: 0, since: 0 }
 const background = new Set<string>()
 /** What the speech program said is done in order, so that a stop comes before the words after it. */
 let work: Promise<unknown> = Promise.resolve()
-let writing: Promise<unknown> = Promise.resolve()
+/** What stands on the page of the reply that Claude writes now: one for each block of text, and what came of it so far. */
+let drafts: { index: number; part: Words; came: string }[] = []
+/** What was said is noted one after the other. */
+let noting: Promise<unknown> = Promise.resolve()
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
 const debug = ($: Engine, text: string) => $.ui.log(`joro-voice: ${text}`, { to: 'debug' })
@@ -133,24 +137,88 @@ function came($: Engine, kind: string) {
 const hello = ($: Engine, session: string) =>
   tell($, { kind: 'hello', session_id: session, typed: true, ...(reading?.agent && { name: reading.agent }) })
 
-// ---- the page to read --------------------------------------------------------------
+// ---- the talk to read --------------------------------------------------------------
 
 /** Beside the mod: in the person's own profile, which other accounts of this PC cannot read. */
 const folderOf = ($: Engine) => `${$.plugin.root.replace(/\\/g, '/').replace(/\/[^/]*$/, '')}/reading`
 
 /** Notes what was said. A new exchange begins with the person, or with a turn that nobody asked for. */
-async function note($: Engine, part: Part, isNew: boolean) {
-  await gather($)
-  if (!reading) return
-  const { exchanges } = reading
-  if (isNew || exchanges.length === 0) exchanges.push({ number: (exchanges.at(-1)?.number ?? 0) + 1, at: await $.clock.now(), parts: [] })
-  exchanges.at(-1)!.parts.push(part)
-  exchanges.splice(0, exchanges.length - MOST - 1) // one more than is shown, so that the page knows of older ones
-  await refresh($)
+function note($: Engine, made: Part, isNew: boolean): Promise<void> {
+  const done = noting.then(async () => {
+    await gather($)
+    if (!reading) return
+    const { exchanges } = reading
+    const last = exchanges.at(-1)?.parts.at(-1)
+    let part = made
+    if (!isNew && made.who === 'tools' && last?.who === 'tools') { // tools one after the other are one part
+      last.calls.push(...made.calls)
+      part = last
+    } else {
+      if (isNew || exchanges.length === 0) exchanges.push({ number: (exchanges.at(-1)?.number ?? 0) + 1, at: await $.clock.now(), parts: [] })
+      exchanges.at(-1)!.parts.push(part)
+      exchanges.splice(0, exchanges.length - MOST)
+    }
+    show($, part)
+  })
+  noting = done.catch(error => debug($, errorText(error)))
+  return done
 }
 
-const refresh = async ($: Engine) => {
-  if (reading?.path !== undefined) await write($, reading.path, false)
+/** Tells the page that this part is new or has changed. */
+function show($: Engine, part: Part) {
+  if (!voice || !reading?.isFollowed) return
+  const { exchanges } = reading
+  const exchange = exchanges.findLast(each => each.parts.includes(part))
+  if (!exchange) return
+  const { number, at, parts } = exchange
+  void tell($, { kind: 'part', id: talkOf(reading.session), first: exchanges[0]!.number, number, ...(at !== undefined && { at }), index: parts.indexOf(part), part })
+}
+
+/** Each paragraph of a running reply as soon as it is finished. */
+function grow($: Engine, index: number, piece: string) {
+  if (!voice || !reading?.isFollowed) return
+  let block = drafts.find(each => each.index === index)
+  if (!block) drafts.push(block = { index, came: '', part: { who: 'claude', text: '', state: 'running' } })
+  block.came += piece
+  if (!piece.includes('\n')) return
+  const text = finished(block.came)
+  if (text === block.part.text) return
+  const isFirst = block.part.text === ''
+  block.part.text = text
+  if (isFirst) void note($, block.part, isUnasked)
+  else show($, block.part)
+  isUnasked = false
+}
+
+/** The request failed, and Claude begins this reply anew. */
+function startAnew($: Engine) {
+  for (const { part } of drafts) {
+    part.text = ''
+    show($, part)
+  }
+  drafts = []
+}
+
+/** No more of it comes, unless the whole reply still does. What he has read already stays. */
+function cut($: Engine) {
+  for (const { part } of drafts) {
+    part.state = 'cut'
+    show($, part)
+  }
+}
+
+/** The reply as it went into the conversation takes the place of what was shown of it. */
+function noteReply($: Engine, text: string) {
+  const shown = drafts.filter(({ part }) => part.text !== '' && text.includes(part.text))
+  drafts = drafts.filter(each => !shown.includes(each))
+  const [first, ...others] = shown.map(({ part }) => part)
+  if (!first) return void note($, { who: 'claude', text }, isUnasked)
+  first.text = text
+  for (const part of others) part.text = ''
+  for (const part of [first, ...others]) {
+    delete part.state
+    show($, part)
+  }
 }
 
 /** Sees to it that `reading` is this conversation's. Must have ended before a new message goes in, or that is noted twice. */
@@ -172,8 +240,6 @@ async function gather($: Engine) {
 async function readBack($: Engine, session: string): Promise<{ exchanges: Exchange[]; agent?: string }> {
   const rows = await $.session.messages({ id: session }).catch(() => [])
   const api = await $.session.messages({ as: 'api', last: 2000 }).catch(() => [])
-  const path = pageOf($, session)
-  const text = (await $.fs.exists(path).catch(() => false)) ? await $.fs.read(path).catch(() => '') : ''
   const plain = Array.isArray(rows) ? rows : []
   let now: Exchange[]
   try {
@@ -183,46 +249,38 @@ async function readBack($: Engine, session: string): Promise<{ exchanges: Exchan
     now = fromRows(plain)
   }
   const agent = agentIn(plain)
-  return { exchanges: joined(onPage(String(text)), now), ...(agent && { agent }) }
+  return { exchanges: joined(await earlier($, session), now).slice(-MOST), ...(agent && { agent }) }
+}
+
+const talkOf = (session: string) => session.slice(0, 8)
+const fileOf = ($: Engine, session: string) => `${folderOf($)}/${PREFIX}${talkOf(session)}`
+
+/** What is stored of this conversation. */
+async function earlier($: Engine, session: string): Promise<Exchange[]> {
+  for (const [ending, read] of [['.js', stored], ['.md', fromOldPage]] as const) {
+    const path = fileOf($, session) + ending
+    try {
+      if (await $.fs.exists(path)) return read(String(await $.fs.read(path)))
+    } catch (error) {
+      debug($, errorText(error))
+    }
+  }
+  return []
+}
+
+/** The whole conversation for the page. `isAsked`: he wants to see it now. */
+async function tellTalk($: Engine, isAsked: boolean) {
+  if (!voice || !reading) return
+  reading.isFollowed = true
+  const project = (await $.session.cwd()).split(/[\\/]/).filter(each => each !== '').at(-1) ?? 'Conversation'
+  const { session, agent, exchanges } = reading
+  await tell($, { kind: 'talk', is_asked: isAsked, talk: { id: talkOf(session), name: agent ?? project, about: agent ? project : '', is_home: true, exchanges } })
 }
 
 /** He asked for this conversation's page before voice or the client started anew, and may still have it open. */
 async function goOn($: Engine, session: string) {
-  const path = pageOf($, session)
-  if (!reading || !(await $.fs.exists(path).catch(() => false))) return
-  reading.path = path
-  await refresh($)
-}
-
-/** One write at a time. A file that the person deleted stays deleted until he asks again. */
-function write($: Engine, path: string, isAsked: boolean): Promise<void> {
-  const done = writing.then(async () => {
-    if (!reading || (!isAsked && !(await $.fs.exists(path)))) return
-    const project = (await $.session.cwd()).split(/[\\/]/).filter(each => each !== '').at(-1)
-    await $.fs.write(path, page(project ?? 'Conversation', reading.exchanges))
-  })
-  writing = done.catch(error => debug($, errorText(error)))
-  return done
-}
-
-const pageOf = ($: Engine, session: string) => `${folderOf($)}/${PREFIX}${session.slice(0, 8)}.md`
-
-async function open($: Engine) {
-  if (!reading) return
-  reading.path = pageOf($, await $.session.id())
-  await write($, reading.path, true)
-  await tell($, { kind: 'show', path: reading.path })
-}
-
-async function removeOld($: Engine) {
-  const folder = folderOf($)
-  if (!(await $.fs.exists(folder).catch(() => false))) return
-  const oldest = (await $.clock.now()) - KEEP_DAYS * 86_400_000
-  for (const { name } of await $.fs.list(folder)) {
-    if (!name.startsWith(PREFIX) || !name.endsWith('.md')) continue
-    const { mtimeMs } = await $.fs.stat(`${folder}/${name}`)
-    if (mtimeMs < oldest) await $.fs.remove(`${folder}/${name}`)
-  }
+  const path = fileOf($, session)
+  if ((await $.fs.exists(`${path}.js`)) || (await $.fs.exists(`${path}.md`))) await tellTalk($, false)
 }
 
 // ---- what he says -------------------------------------------------------------------
@@ -251,14 +309,14 @@ const showWaiting = ($: Engine) => tell($, { kind: 'waiting', count: waiting.siz
  */
 async function say($: Engine, text: string, isSpoken: boolean) {
   await gather($)
-  const part: Part = { who: 'you', text, ...(isSpoken && { isSpoken }) }
+  const part: Words = { who: 'you', text, ...(isSpoken && { isSpoken }) }
   let isSettled = false
   $.clock.after(WAITING_MS, () => {
     if (isSettled) return
     waiting.add(part)
     part.state = 'waiting'
     void showWaiting($)
-    void refresh($)
+    show($, part)
   })
   void note($, part, true)
   isNextHis = true
@@ -274,7 +332,7 @@ async function say($: Engine, text: string, isSpoken: boolean) {
   }
   isSettled = true
   if (waiting.delete(part)) await showWaiting($)
-  await refresh($)
+  show($, part)
 }
 
 /** The agent here asks to switch him, because he asked it to. */
@@ -338,7 +396,7 @@ async function act($: Engine, message: FromSpeech) {
     case 'draft':
       return draft($, message.text)
     case 'open':
-      return open($).catch(error => tell($, { kind: 'warning', text: `The page could not be written: ${errorText(error)}` }))
+      return tellTalk($, true)
     case 'stop':
       return stop($, message.scope)
     case 'note':
@@ -358,13 +416,14 @@ async function act($: Engine, message: FromSpeech) {
   }
 }
 
-/** The page stops following; what is said goes on being noted, in memory only. */
+/** The page is told nothing any more; what is said goes on being noted, in memory only. */
 function leave() {
   void voice?.dropTool?.().catch(() => {})
   for (const answer of wishes.values()) answer({ is_done: false, text: 'Voice was switched off.' })
   wishes.clear()
   voice = undefined
-  if (reading) delete reading.path
+  drafts = []
+  if (reading) delete reading.isFollowed
 }
 
 /** Reads what the speech program says until it ends. */
@@ -410,7 +469,7 @@ async function switchOn($: Engine, origin: string): Promise<{ text: string; cont
   if (turn !== undefined) progress($, { now: 'began', seconds: (Date.now() - began) / 1000 })
   if (asked.length > 0) await tell($, { kind: 'asks', is_open: true })
   await $.tool.register(SWITCH).then(made => { mine.dropTool = made.dispose }).catch(error => debug($, errorText(error)))
-  void goOn($, session).then(() => removeOld($)).catch(error => debug($, errorText(error)))
+  void goOn($, session).catch(error => debug($, errorText(error)))
   $.clock.after(0, () => { void listen($, mine) }) // a timer, because this command must not wait for it
   return {
     text: 'Voice is on. The talk key is Caps Lock unless you changed it. Hold it, speak, and let go to send. ' +
@@ -474,6 +533,7 @@ export const register: Register = on => {
       if (voice && id !== voice.session) {
         voice.session = id
         await hello($, id)
+        await goOn($, id)
       }
     }
     return next(e)
@@ -492,6 +552,7 @@ export const register: Register = on => {
       if (turn === e.turnId) turn = undefined
       running.clear()
       wanted.clear()
+      cut($)
       progress($, { now: e.reason })
       if (e.reason === 'aborted' && isUnanswered) {
         void tell($, { kind: 'status', text: 'Claude was stopped before it answered your last words. It has them, and sees them with your next message.' })
@@ -517,6 +578,8 @@ export const register: Register = on => {
     if (e.agentId !== undefined) return yield* next(e)
     isKeptAgain = false
     wanted.clear()
+    cut($)
+    drafts = []
     failed = { count: 0, since: 0 }
     progress($, { now: 'asked' })
     const pieces = next(e)
@@ -528,6 +591,7 @@ export const register: Register = on => {
       }
       if (piece.value.kind === 'tool' && !running.size) wanted.set(piece.value.id, piece.value.name)
       if (piece.value.kind !== 'stop' && running.size === 0) came($, piece.value.kind)
+      if (piece.value.kind === 'text') grow($, piece.value.index, piece.value.text)
       yield piece.value
     }
   })
@@ -535,6 +599,7 @@ export const register: Register = on => {
   on('session.append', { door: 'notice' }, async ($, e, next) => {
     if (e.agentId === undefined && e.message.name === 'api_error') {
       failed = { count: failed.count + 1, since: 0 }
+      startAnew($)
       progress($, { now: 'again', count: failed.count })
     }
     return next(e)
@@ -567,7 +632,12 @@ export const register: Register = on => {
       const text = e.message.content.map(block => (block.type === 'text' ? block.text : '')).join('\n').trim()
       if (text) {
         void tell($, { kind: 'reply', text })
-        void note($, { who: 'claude', text }, isUnasked)
+        noteReply($, text)
+        isUnasked = false
+      }
+      const calls = e.message.content.flatMap(block => (block.type === 'tool_use' ? [callOf(String(block.name), block.input)] : []))
+      if (calls.length > 0) {
+        void note($, { who: 'tools', calls }, isUnasked)
         isUnasked = false
       }
     }
@@ -597,6 +667,7 @@ export const register: Register = on => {
         if (agent) {
           reading.agent = agent
           if (voice) void hello($, voice.session)
+          if (reading.isFollowed) void tellTalk($, false)
         }
       }
       return ran

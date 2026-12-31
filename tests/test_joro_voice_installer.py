@@ -112,16 +112,21 @@ class InstallerTests(unittest.TestCase):
         self.assertTrue(Path(now["python"]).exists())
         self.assertEqual(now["talk_key"], "f13")
 
-    def test_an_update_adds_the_new_setting_and_keeps_his(self):
+    def test_an_update_from_the_time_of_vs_code_keeps_his_settings_and_drops_what_opened_it(self):
         self.tool.install()
-        config = json.loads(self.tool.config.read_text(encoding="utf-8"))
-        del config["editor"]
-        config["talk_key"] = "f13"
+        config = {**json.loads(self.tool.config.read_text(encoding="utf-8")), "editor": "C:/Apps/Code.exe", "talk_key": "f13"}
         self.tool.config.write_text(json.dumps(config), encoding="utf-8")
+        old = self.tool.mod / "speech/editor.py"
+        old.write_bytes(b"# opened VS Code")
+        manifest = json.loads(self.tool.manifest.read_text(encoding="utf-8"))
+        manifest["files"]["speech/editor.py"] = installer.digest(old.read_bytes())
+        self.tool.manifest.write_text(json.dumps(manifest), encoding="utf-8")
         self.tool.install()
-        now = json.loads(self.tool.config.read_text(encoding="utf-8"))
-        self.assertEqual((now["editor"], now["talk_key"]), (installer.vs_code(), "f13"))
-        self.assertEqual(self.tool.uninstall()["changed_files_kept"], [str(self.tool.config)])  # it holds his change
+        self.assertFalse(old.exists())
+        self.assertEqual(json.loads(self.tool.config.read_text(encoding="utf-8")), config)
+        sys.path.insert(0, str(installer.SOURCE / "speech"))
+        import settings
+        self.assertEqual(settings.load(self.tool.config).talk_key, "f13")
 
     def test_an_update_ends_the_old_silence_once_and_keeps_his_other_settings(self):
         for old, new in ((10, 0), (25, 25)):
@@ -151,13 +156,21 @@ class InstallerTests(unittest.TestCase):
         self.tool.install()
         pages = self.tool.folder / "reading"
         pages.mkdir()
-        for name in ("joro-talk-1.md", "mine.md"):
+        for name in ("joro-talk-1.md", "joro-talk-2.js", "live.js", "mine.md"):
             (pages / name).write_text("x", encoding="utf-8")
         self.tool.uninstall()
         self.assertEqual([path.name for path in pages.iterdir()], ["mine.md"])
 
-    def test_the_line_for_vs_code_fits_the_names_of_the_pages(self):
-        self.assertIn(installer.PREVIEW.split('"')[3].split("*")[0], (installer.SOURCE / "hooks/register.ts").read_text(encoding="utf-8"))
+    def test_the_mod_the_program_and_the_page_mean_the_same_files(self):
+        sys.path.insert(0, str(installer.SOURCE / "speech"))
+        import live
+        import pages
+        mod, page = ((installer.SOURCE / name).read_text(encoding="utf-8") for name in ("hooks/register.ts", "page/talk.js"))
+        self.assertIn(f"const PREFIX = '{pages.PREFIX}'", mod)
+        self.assertIn(f"load(`{pages.PREFIX}${{id}}`)", page)
+        self.assertIn(f"load('{live.PLACE.removesuffix('.js')}')", page)
+        beside = (self.tool.mod / "page" / page.split("READING = '")[1].split("'")[0]).resolve()
+        self.assertEqual(beside, (self.tool.folder / "reading").resolve())
 
     def test_uninstall_restores_the_settings_and_leaves_the_engine(self):
         self.add_engine()

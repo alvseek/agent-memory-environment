@@ -22,12 +22,14 @@ import agents  # noqa: E402
 import apart  # noqa: E402
 import bar  # noqa: E402
 import bridge  # noqa: E402
+import browser  # noqa: E402
 import connectors  # noqa: E402
 import chime  # noqa: E402
 import contract  # noqa: E402
 import gesture  # noqa: E402
 import journal  # noqa: E402
 import listen  # noqa: E402
+import pages  # noqa: E402
 import progress  # noqa: E402
 import settings  # noqa: E402
 import sound  # noqa: E402
@@ -1214,7 +1216,8 @@ class ApartTests(unittest.TestCase):
                                ({"EINHERJAR_CONFIG_DIR": real.upper() + "/"}, apart.NOWHERE), ({path: ""}, apart.NOWHERE),
                                ({path: os.environ["PATH"]}, apart.NOWHERE), ({}, bridge.USUAL), ({}, None),
                                *(({apart.VOICE: name}, apart.NOWHERE) for name in ("", " ", apart.USUAL_VOICE, apart.USUAL_VOICE.upper())),
-                               *(({connectors.VARIABLE: where}, apart.NOWHERE) for where in ("", announced, announced.upper() + "/", announced + "/../connectors"))):
+                               *(({connectors.VARIABLE: where}, apart.NOWHERE) for where in ("", announced, announced.upper() + "/", announced + "/../connectors")),
+                               *(({pages.VARIABLE: where}, apart.NOWHERE) for where in ("", str(pages.usual_folder()), str(pages.usual_folder()).upper() + "/"))):
             with self.subTest(wrong=list(wrong), address=address), self.assertRaises(RuntimeError):
                 apart.check({**self.own, **wrong}, address)
 
@@ -1624,23 +1627,43 @@ class SettingsTests(unittest.TestCase):
                 settings.load(path)
 
 
-class EditorTests(unittest.TestCase):
-    def test_vs_code_gets_the_file_and_no_leftovers_of_the_extension(self):
-        import editor
-        command, environment = editor.command_for("C:/Apps/Code.exe", "C:/x/a.md", {
-            "PATH": "p", "ELECTRON_RUN_AS_NODE": "1", "VSCODE_PID": "7", "CLAUDE_CODE_SESSION_ID": "s", "NODE_OPTIONS": "x"})
-        self.assertEqual(command, ["C:/Apps/Code.exe", "--reuse-window", "C:/x/a.md"])
-        self.assertEqual(environment, {"PATH": "p"})
+class BrowserTests(unittest.TestCase):
+    def setUp(self):
+        for name, value in (("windows", mock.Mock()), ("subprocess", mock.Mock()), ("webbrowser", mock.Mock())):
+            patch = mock.patch.object(browser, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
 
-    def test_a_web_page_goes_to_the_browser(self):
-        import editor
-        with mock.patch.object(editor.windows, "let_another_come_forward"), mock.patch.object(editor.os, "startfile") as start, \
-                mock.patch.object(editor.subprocess, "Popen") as run:
-            editor.open_file("C:/Apps/Code.exe", "C:/x/a.HTML")
-            start.assert_called_once_with("C:\\x\\a.HTML")
-            run.assert_not_called()
-            editor.open_file("C:/Apps/Code.exe", "C:/x/a.md")
-            self.assertEqual((start.call_count, run.call_count), (1, 1))
+    def test_the_page_gets_a_window_of_its_own_and_no_leftovers_of_the_extension(self):
+        with mock.patch.object(browser, "program", lambda: "C:/x/chrome.exe"), mock.patch.dict(os.environ, {"ELECTRON_RUN_AS_NODE": "1", "VSCODE_PID": "7", "NODE_OPTIONS": "x"}):
+            browser.open_window("file:///C:/a/talk.html#1")
+        (command,), more = browser.subprocess.Popen.call_args
+        self.assertEqual(command, ["C:/x/chrome.exe", "--app=file:///C:/a/talk.html#1"])
+        self.assertFalse({"ELECTRON_RUN_AS_NODE", "VSCODE_PID", "NODE_OPTIONS"} & set(more["env"]))
+        self.assertIn("PATH", {name.upper() for name in more["env"]})
+
+    def test_without_such_a_browser_windows_chooses(self):
+        with mock.patch.object(browser, "program", lambda: ""):
+            browser.open_window("file:///x")
+            browser.webbrowser.open.assert_called_once_with("file:///x")
+            browser.webbrowser.open.return_value = False
+            with self.assertRaises(OSError):
+                browser.open_window("file:///x")
+
+    def test_his_browser_is_taken_when_it_can_do_that_and_edge_otherwise(self):
+        with tempfile.TemporaryDirectory() as folder:
+            chrome, edge = Path(folder) / "chrome.exe", Path(folder) / "msedge.exe"
+            for each in (chrome, edge):
+                each.write_bytes(b"")
+            for command, expected in ((f'"{chrome}" --single-argument %1', chrome), (f"{chrome} %1", chrome), ('"C:/x/firefox.exe" "%1"', edge), ("", edge)):
+                found = {browser._CHOICE: "SomeHtml", r"SomeHtml\shell\open\command": command, browser._EDGE: str(edge)}
+                with self.subTest(command), mock.patch.object(browser, "_value", lambda root, key, name="": found.get(key, "")):
+                    self.assertEqual(browser.program(), str(expected))
+
+    def test_a_page_of_a_connector_goes_to_what_windows_uses_for_it(self):
+        with mock.patch.object(browser.os, "startfile") as start:
+            browser.open_file("C:/x/a.html")
+        start.assert_called_once_with("C:\\x\\a.html")
 
 
 class ProgramTests(unittest.TestCase):
@@ -1837,20 +1860,13 @@ class ProgramTests(unittest.TestCase):
         self.finish(words.interpret("Hello. Cancel."), purpose="edit")
         self.assertEqual(self.sent, [])
 
-    def test_reading_asks_the_mod_and_opens_what_it_names(self):
-        opened = []
-        self.program.open_file = opened.append
+    def test_reading_asks_the_mod_and_the_talk_goes_to_the_page(self):
+        self.program.pages = mock.Mock()
         self.program.read()
         self.assertEqual(self.sent, [{"kind": "open"}])
-        self.program.told({"kind": "show", "path": "C:/x/joro-talk-1.md"})
-        self.assertEqual(opened, ["C:/x/joro-talk-1.md"])
-
-    def test_an_editor_that_cannot_start_is_told(self):
-        def missing(path):
-            raise OSError("no editor")
-        self.program.open_file = missing
-        self.program.told({"kind": "show", "path": "x"})
-        self.assertIn("no editor", self.view.note)
+        for message in ({"kind": "talk", "talk": {"id": "1"}, "is_asked": True}, {"kind": "part", "id": "1"}):
+            self.program.told(message)
+            self.program.pages.told.assert_called_with(message)
 
     def test_the_reply_is_stopped_without_waiting_for_the_bridge(self):
         slow = threading.Event()

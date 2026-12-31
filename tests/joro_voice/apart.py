@@ -9,6 +9,8 @@ So each folder has a name of its own. Two programs with the same folder still ta
 
 The speech program starts whatever has announced itself in its folder of connectors, and tells it to stop all
 its agents. So a test has a folder for that as well, and it is empty until the test puts something there.
+
+It also keeps the talks that he reads, and removes old ones. A test has a folder of its own for them, and opens no window.
 """
 
 import hashlib
@@ -23,6 +25,7 @@ from urllib.parse import urlsplit
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "mods/joro-voice/speech"))
 import bridge  # noqa: E402
 import connectors  # noqa: E402
+import pages  # noqa: E402
 import windows  # noqa: E402
 
 NOWHERE = "http://127.0.0.1:9"  # a Bridge address where nothing listens
@@ -39,11 +42,13 @@ def environment(folder, others=os.environ):
     (home / "bin").mkdir(exist_ok=True)
     announced = Path(folder) / "connectors"
     announced.mkdir(exist_ok=True)
+    (Path(folder) / "reading").mkdir(exist_ok=True)
     (home / "bin/einherjar.cmd").write_text('@echo %* >> "%~dp0..\\asked.txt"\n', encoding="utf-8")
-    clean = {name: value for name, value in others.items() if not name.upper().startswith(("EINHERJAR_", VOICE, connectors.VARIABLE))}
+    clean = {name: value for name, value in others.items() if not name.upper().startswith(("EINHERJAR_", VOICE, connectors.VARIABLE, pages.VARIABLE))}
     path = next((name for name in clean if name.upper() == "PATH"), "PATH")
     voice = f"joro-voice-test-{hashlib.sha256(str(Path(folder).resolve()).lower().encode()).hexdigest()[:16]}"
-    return {**clean, VOICE: voice, connectors.VARIABLE: str(announced), "EINHERJAR_CONFIG_DIR": str(home), path: str(home / "bin") + os.pathsep + clean.get(path, "")}
+    return {**clean, VOICE: voice, connectors.VARIABLE: str(announced), pages.VARIABLE: str(Path(folder) / "reading"),
+            "EINHERJAR_CONFIG_DIR": str(home), path: str(home / "bin") + os.pathsep + clean.get(path, "")}
 
 
 def asked(folder):
@@ -60,9 +65,8 @@ def check_stand_in(mod):
         raise RuntimeError(f"a voice test would start the real speech program: {program} is not the stand-in")
 
 
-def _real_connectors(environment):
-    return (Path(environment.get("LOCALAPPDATA") or Path.home()) / connectors.usual_folder().relative_to(
-        os.environ.get("LOCALAPPDATA", Path.home()))).resolve()
+def _real(folder, environment):
+    return (Path(environment.get("LOCALAPPDATA") or Path.home()) / folder.relative_to(os.environ.get("LOCALAPPDATA", Path.home()))).resolve()
 
 
 def check(environment, bridge_url):
@@ -71,8 +75,11 @@ def check(environment, bridge_url):
     if not voice or voice.casefold() == USUAL_VOICE.casefold():
         raise RuntimeError(f"a voice test would end his running voice: {VOICE} is {voice or 'not set'}")
     announced = next((value for name, value in environment.items() if name.upper() == connectors.VARIABLE), "").strip()
-    if not announced or Path(announced).resolve() == _real_connectors(environment):
+    if not announced or Path(announced).resolve() == _real(connectors.usual_folder(), environment):
         raise RuntimeError(f"a voice test would start this PC's real connectors: {connectors.VARIABLE} is {announced or 'not set'}")
+    reading = next((value for name, value in environment.items() if name.upper() == pages.VARIABLE), "").strip()
+    if not reading or Path(reading).resolve() == _real(pages.usual_folder(), environment):
+        raise RuntimeError(f"a voice test would write into the talks that he reads: {pages.VARIABLE} is {reading or 'not set'}")
     named = environment.get("EINHERJAR_CONFIG_DIR", "").strip()
     if not named:
         raise RuntimeError("a voice test would use this PC's real Einherjar folder: EINHERJAR_CONFIG_DIR is not set")
