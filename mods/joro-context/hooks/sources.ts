@@ -1,4 +1,4 @@
-import { cutRows, isPointer, type Cut, type Row } from './rule'
+import { isPointer, type Row } from './rule'
 
 // Which files and MCP answers did a trim take out of the conversation?
 //
@@ -59,7 +59,10 @@ function fingerprint(text: string): string {
   return (4294967296 * (2097151 & b) + (a >>> 0)).toString(36)
 }
 
-const samePath = (path: string) => {
+/** The arguments of a call as one text, the same for the same ones. */
+export const sameInput = (input: Record<string, unknown>) => JSON.stringify(sorted(input))
+
+export const samePath = (path: string) => {
   const plain = path.replace(/\\/g, '/')
   return /^[a-z]:/i.test(plain) ? plain.toLowerCase() : plain // Windows ignores case
 }
@@ -93,7 +96,7 @@ function uses(rows: readonly Row[]): Use[] {
       return [{ ...common, key: fingerprint(`file ${samePath(path)}`), name: path, isFile: true, isWhole, isChange: file.isChange }]
     }
     if (!isMcp(use.tool)) return []
-    const key = fingerprint(`${use.tool} ${JSON.stringify(sorted(use.input))}`)
+    const key = fingerprint(`${use.tool} ${sameInput(use.input)}`)
     return [{ ...common, key, name: use.tool, isFile: false, isWhole: true, isChange: false }]
   }))
 }
@@ -105,12 +108,12 @@ function byKey(some: readonly Use[]): Map<string, Use[]> {
 }
 
 /**
- * What is gone after this cut, oldest first: what earlier trims took and was not
+ * What is gone once some rows go, oldest first: what earlier trims took and was not
  * seen again since, and what goes now. `readers` are the tools of which the
  * client said that they only read.
  */
-export function removedSources(rows: readonly Row[], cut: Cut, earlier: readonly Removed[], readers: ReadonlySet<string>): Removed[] {
-  const going = new Set<Row>(cutRows(rows, cut))
+export function removedSources(rows: readonly Row[], some: readonly Row[], earlier: readonly Removed[], readers: ReadonlySet<string>): Removed[] {
+  const going = new Set(some)
   const all = uses(rows)
   const staying = byKey(all.filter(use => !going.has(rows[use.row]!) && !isPointer(rows[use.row])))
   const gone = byKey(all.filter(use => going.has(rows[use.row]!)))

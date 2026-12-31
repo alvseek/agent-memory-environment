@@ -121,6 +121,8 @@ export type TrimLine = {
   /** How long the mod took. */
   ms?: number
   why?: string
+  /** After a wrap-up: whether the awakening was renewed, or why it was not. */
+  awakening?: string
 }
 
 const TRIM_LINES = 200
@@ -177,16 +179,17 @@ export function sourcesText(list: readonly Removed[]): string | undefined {
 }
 
 /** A wrap-up that saved, as the note tells of it. */
-export type Wrapped = { episode: string; at?: string; isOutdated?: boolean }
+export type Wrapped = { episode: string; at?: string; isOutdated?: boolean; renewedAt?: string }
 
-const wrapUpText = ({ episode, at, isOutdated }: Wrapped): string =>
+const wrapUpText = ({ episode, at, isOutdated, renewedAt }: Wrapped): string =>
   `You wrapped up this conversation${at ? ` at ${day(at)} UTC` : ''} in Munnin episode ${episode}, and everything before that is saved. ` +
   'The next wrap-up covers only what came after it.' +
-  (isOutdated ? ' Your awakening is older than that wrap-up, so its newest episode, next steps and lists may be out of date.' : '')
+  (isOutdated ? ' Your awakening is older than that wrap-up, so its newest episode, next steps and lists may be out of date.' : '') +
+  (renewedAt ? ` Your awakening was renewed after it, at ${day(renewedAt)} UTC, so it is up to that date; do not awaken again.` : '')
 
 /** What stands in the conversation where the trimmed part was. */
 export const pointerText = (
-  session: string, parts: readonly Part[], removed: readonly Removed[], arrivals: readonly string[], wrapUp?: Wrapped,
+  session: string, parts: readonly Part[], removed: readonly Removed[], arrivals: readonly string[], wrapUp?: Wrapped, isRenewed = false,
 ): string =>
   [
     `${MARK} An older part of this conversation stood here. It was removed to make room. Every awakening is still whole, above this note or right after it, and the rest below is unchanged, so there is no need to awaken again.`,
@@ -197,6 +200,7 @@ export const pointerText = (
         : `- ${dates(part)}: being saved to Munnin in the background as a checkpoint of session ${session}. Until that is done, its text is in ${part.file}`)
       .join('\n'),
     ...(wrapUp ? [wrapUpText(wrapUp)] : []),
+    ...(isRenewed ? [NOTE.replace(`${MARK} `, '')] : []), // it stood with the first awakening, which is gone
     ...[sourcesText(removed)].filter(text => text !== undefined),
     ...(arrivals.length > 0 ? [`These messages arrived during the job you are working on:\n${arrivals.join('\n')}`] : []),
   ].join('\n\n')

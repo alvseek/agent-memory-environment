@@ -23,6 +23,8 @@ export const WAITING = 'waits, because a procedure is saving the memory of this 
 export const MARK = '[joro-context]'
 /** How a request to save begins. */
 export const CHECKPOINT = `${MARK} Checkpoint`
+/** Ends an awakening that a trim wrote anew; see renew.ts. What follows in the same turn is not protected. */
+export const AWAKENED_AGAIN = `${MARK} Awakened again.`
 const MUNNIN = 'mcp__munnin__awaken'
 // An agent can awaken in several calls: Munnin gives it its memories, Hermod the coding half.
 const AWAKENINGS = [MUNNIN, 'mcp__hermod__awaken_coder']
@@ -59,10 +61,10 @@ export const maySave = (worker: string | undefined): boolean => !worker || worke
 export const isFromUser = (origin: { kind: string; asUser?: boolean }): boolean =>
   FROM_USER.has(origin.kind) || origin.asUser === true
 
-const isResult = (row: Row) => (row.toolResults?.length ?? 0) > 0
+export const isResult = (row: Row) => (row.toolResults?.length ?? 0) > 0
 export const isPointer = (row: Row | undefined) => row?.role === 'user' && row.text.startsWith(MARK)
 
-const isByUser = (row: Row) => !NOT_USER.test(row.text) && !isPointer(row)
+export const isByUser = (row: Row) => !NOT_USER.test(row.text) && !isPointer(row)
 
 /** Where each turn begins: a plain user row that arrives while no tool call is being worked on. */
 export function turnStarts(rows: readonly Row[]): number[] {
@@ -95,13 +97,15 @@ type Turn = { start: number; from: number; to: number }
  * The turns that awakened an agent, wherever they stand. When one did not end
  * normally, the user's next turn continues it and counts as well, until one does.
  */
-function awakeningTurns(rows: readonly Row[]): Turn[] {
+export function awakeningTurns(rows: readonly Row[]): Turn[] {
   const calls = succeeded(rows, AWAKENINGS).map(call => call.index)
   const starts = turnStarts(rows)
   const found: Turn[] = []
   let isUnfinished = false
   starts.forEach((start, n) => {
-    const to = starts[n + 1] ?? rows.length
+    const next = starts[n + 1] ?? rows.length
+    const marked = rows.findIndex((row, index) => index > start && index < next && row.role === 'assistant' && row.text === AWAKENED_AGAIN)
+    const to = marked < 0 ? next : marked + 1
     const awakens = calls.some(index => index >= start && index < to)
     if (!awakens && !(isUnfinished && isByUser(rows[start]!))) return
     let from = start
@@ -131,7 +135,7 @@ export function openingEnd(rows: readonly Row[]): number | undefined {
   const [first] = awakenings(rows)
   if (!first) return undefined
   const stay = protectedRows(rows)
-  let end = turnStarts(rows).find(index => index > first.index) ?? rows.length
+  let end = awakeningTurns(rows).find(turn => first.index < turn.to)?.to ?? rows.length
   while (stay.has(end)) end++
   return end
 }
@@ -156,7 +160,8 @@ export function landmark(rows: readonly Row[], index: number): string {
   return earlier === 0 ? own : `${own} (number ${earlier + 1} of those that begin so)`
 }
 
-const length = (row: Row) =>
+/** How long a row is, in characters. */
+export const length = (row: Row) =>
   row.text.length +
   row.toolUses.reduce((sum, use) => sum + JSON.stringify(use.input ?? {}).length, 0) +
   (row.toolResults ?? []).reduce((sum, result) => sum + result.text.length, 0)
@@ -165,7 +170,7 @@ const length = (row: Row) =>
 export const guessed = (rows: readonly Row[]): number => Math.round(rows.reduce((sum, row) => sum + length(row), 0) / 3)
 
 /** Cuts that would separate a tool call from its result. */
-function splitting(rows: readonly Row[]): Set<number> {
+export function splitting(rows: readonly Row[]): Set<number> {
   const calls = new Map<string, number>()
   const bad = new Set<number>()
   rows.forEach((row, index) => {
@@ -280,6 +285,8 @@ export function placeOf(rows: readonly Row[], id: string): Pick<WrapUp, 'call' |
   const row = rows.findIndex(each => (each.toolResults ?? []).some(result => result.tool_use_id === id))
   return call < 0 || row < 0 ? undefined : { call, row }
 }
+
+export const isAwakening = (use: Row['toolUses'][number]) => AWAKENINGS.includes(use.tool)
 
 /** The calls that awakened this agent, both halves. */
 export const awakeningsOf = (rows: readonly Row[], agent: string) =>

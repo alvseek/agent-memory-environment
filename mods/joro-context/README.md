@@ -1,6 +1,6 @@
 # joro-context
 
-A Claude Code mod that lets one conversation go on for days. When the conversation gets long, its oldest part goes to a file, is removed from the conversation, and is saved to Munnin in the background. The awakening is never removed.
+A Claude Code mod that lets one conversation go on for days. When the conversation gets long, its oldest part goes to a file, is removed from the conversation, and is saved to Munnin in the background. The awakening is never removed; after a wrap-up it is replaced by a fresh one.
 
 The saving is done by a fork: a background copy of the conversation, with everything the agent knows. It is started just before the part is removed, so it still sees all of it. You can go on talking meanwhile.
 
@@ -35,13 +35,23 @@ The next trim looks whether one of these procedures has saved an episode in the 
 - What stands before that save is not saved again; it is only removed. What came after it is saved as usual. When nothing did, no file is written and no fork starts.
 - The note says when the wrap-up saved, and in which episode, and that the next one covers only what came after it. The next wrap-up replaces that line.
 
-With several agents in one conversation, it has to be certain which one saved: by the agent that `create_episode` names, or because `list_memories` showed the episode as this agent's. If it is not, the trim goes on as if there had been no wrap-up.
+**The awakening is renewed.** It is older than the wrap-up, so its newest episode, next steps and lists are out of date. The same trim calls Munnin's `awaken` and Hermod's `awaken_coder` again, every different call that this agent made, with the same arguments, and puts the answers where the old ones stood. This takes no turn of the agent's and no question to you.
+
+- **What goes:** the old answers and everything else in the turns that awakened this agent, such as files it read or a first job that began in the same message. The wrap-up has saved that.
+- **What stays:** your own messages of those turns, and the awakening of any other agent.
+- **All or nothing:** if one call fails, is refused, is not whole, or takes longer than 10 seconds, the old awakening stays whole, the trim goes on without it, and the next trim tries again. The note then says that the awakening may be out of date.
+- **The largest answer:** both together may hold what a trim leaves, about 750,000 characters with a window of 1M and `keep_percent` 30, or as much as the old awakening took. One answer may have 4 MiB.
+- **When not:** without a wrap-up; when the agent awakened again by itself after it; and when another agent awakened in the same message.
+
+`"renew_awakening": false` in `config.json` switches the renewal off. The boundary and the line in the note stay.
+
+With several agents in one conversation, it has to be certain which one saved: by the agent that `create_episode` names, or because `list_memories` showed the episode as this agent's. If it is not, the trim goes on as if there had been no wrap-up, and nothing is renewed.
 
 **Workers of Einherjar's.** Einherjar sets `EINHERJAR_WORKER` to the kind of worker. Only an `ask` worker saves, as the agent it is. In any other the mod does nothing, also when it awakened an agent, and Claude compacts by itself.
 
 It works only in conversations where Munnin's `awaken` succeeded. In any other, nothing is compacted automatically, and `/compact` is Claude's own.
 
-What always stays:
+What stays, unless [a wrap-up](#after-a-wrap-up) came after it:
 
 - Everything up to the end of the turn with Munnin's first successful `awaken`.
 - Every other turn with a successful Munnin `awaken` or Hermod `awaken_coder`, whole, wherever it stands. So a coding half that comes later stays, and so does a second agent. What lies between such turns can still be trimmed.
@@ -72,6 +82,8 @@ An ordinary episode entry, with two more rows: the session id, and **To file**, 
 So that a request to save is expected, one short note about joro-context is added next to the awakening.
 
 ## What it may do without asking
+
+The calls that renew an awakening are the ones you allowed the first time, with the same arguments, so they are not asked about; a rule or a hook of your own that denies or asks still wins.
 
 You approve the saves by installing the mod, so a save does not stop to ask for each Munnin tool. This holds only for a call that comes from a save that the mod started and that is still running: its fork, or its own turn in the conversation when no fork could be started. The mod knows them by the client's agent id, not by a text.
 
@@ -108,6 +120,7 @@ To set the limits with it: `python setup-scripts/install_joro_context.py --trim-
 | The size at which a conversation is trimmed | 60 | `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` in Claude's settings, and nowhere else |
 | `keep_percent`: what a trim aims to leave | 30 | `config.json` in the installed mod folder |
 | `wait_until_percent`: how far a conversation may grow while a wrap-up runs; counted like the first one | 80 | `config.json`, only when you want another value |
+| `renew_awakening`: whether a trim after a wrap-up renews the awakening | `true` | `config.json`, only to switch it off with `false` |
 | `data_folder`: where the files below are kept | `~/.joro/context` | `config.json` |
 
 Set the first two with the installer, as above; it refuses a pair that cannot work. An open conversation can take a new trim level at once, because Claude Code reads its settings again; `keep_percent` counts after a restart.
@@ -146,7 +159,7 @@ Get-ChildItem "$HOME\.joro\context\*\trims.log" | Sort-Object LastWriteTime | Se
 | `guard` | The mod gave no answer at all, most likely because it was not loaded. The guard refused, so that Claude's own summary does not replace the conversation. |
 | `client` | `not taken`: the mod had answered the trim before this one, and Claude Code left the conversation as it was. |
 
-`asked` is there when it was not Claude that asked: `user` for your `/compact`, `mod` for the mod's own after a reply. `tokens` is the size after Claude's last answer, or `null` when that is not known. No line at all means that nobody asked, that the log could not be written, or that Claude Code ended before the mod did. A mod that hangs is replaced by Claude Code after 20 seconds and then gets its line. Agents in the background are not noted.
+`asked` is there when it was not Claude that asked: `user` for your `/compact`, `mod` for the mod's own after a reply. `awakening` is there after a wrap-up: `renewed`, or `kept:` and why. `tokens` is the size after Claude's last answer, or `null` when that is not known. No line at all means that nobody asked, that the log could not be written, or that Claude Code ended before the mod did. A mod that hangs is replaced by Claude Code after 20 seconds and then gets its line. Agents in the background are not noted.
 
 ## What does a conversation cost?
 
@@ -163,10 +176,11 @@ It reads the transcripts that Claude Code keeps anyway and shows what they would
 - A conversation that is above its level already when you ask for a wrap-up in your own words is trimmed at once, because no procedure is loaded yet. As a command, the wrap-up is known from the start, and the trim waits.
 - Images, and files that a message attached with `@`, are not in the file of a part. The fork that starts with the trim still sees them, so they are lost only when that save fails and the part is saved from its file.
 - With two agents in one conversation, the mod treats the first as the owner when it looks for unsaved parts of earlier conversations.
-- A turn that awakens and then does a long job is protected whole, job included. Awaken in a message of its own.
+- A turn that awakens and then does a long job is protected whole, job included, until a wrap-up has saved it. Awaken in a message of its own.
 - A failed request counts as an interruption when the client says "API Error" or "You've hit your ... limit". After another kind of failure, a next message that awakens nothing itself is not protected.
 - The list of removed sources knows Claude's own file tools and MCP calls. A file that was only shown by a shell command or a search is not on it.
-- The rule is for a Munnin server that is named `munnin` in Claude's settings.
+- The rule is for a Munnin server that is named `munnin` in Claude's settings, and a Hermod server named `hermod`.
+- Without a trim nothing is renewed: a conversation that stays below its level keeps its old awakening.
 - When no fork can be started, a message you type during the checkpoint turn joins that turn, and the same Munnin calls are allowed for it. If that turn is removed later, it is saved whole, so the part that it read from its file may reach Munnin twice.
 - A save may add to any episode that it listed, not only to the one that fits best.
 - In plan mode the client does not let a mod allow a call that writes, so a save cannot succeed there.
@@ -185,4 +199,4 @@ python -m unittest tests.test_joro_context_guard tests.test_joro_context_install
 $env:JORO_LIVE = "1"; python -m unittest tests.test_joro_context_live -v   # real sessions, costs tokens
 ```
 
-`hooks/rule.ts` decides when and where to cut, `hooks/sources.ts` what a cut took away, and `hooks/allow.ts` which calls a save may make; none has side effects. `hooks/words.ts` holds every text the mod writes. `hooks/register.ts` connects them to Claude Code. The live tests use a fake Munnin and a fake Hermod and never touch the real ones. No tool is allowed in advance there: the client asks as in the VS Code extension, and a scenario fails when a save has to ask.
+`hooks/rule.ts` decides when and where to cut, `hooks/renew.ts` what a fresh awakening replaces, `hooks/sources.ts` what a cut took away, and `hooks/allow.ts` which calls a save may make; none has side effects. `hooks/words.ts` holds every text the mod writes. `hooks/register.ts` connects them to Claude Code. The live tests use a fake Munnin and a fake Hermod and never touch the real ones. No tool is allowed in advance there: the client asks as in the VS Code extension, and a scenario fails when a save has to ask.

@@ -54,7 +54,8 @@ def answer(name, args):
     if name == "awaken":
         if args.get("domain") == "nobody":
             raise RuntimeError("no agent with that domain")
-        code = (CONTROL / "identity.txt").read_text(encoding="utf-8")
+        own = CONTROL / f"identity-{args['domain']}.txt"
+        code = (own if own.exists() else CONTROL / "identity.txt").read_text(encoding="utf-8")
         return {"agent_id": args["domain"], "identity": [{"title": "Identity", "content": code}]}
     if name == "read_procedure":
         return {"served": True, "name": args["name"], "content": PROCEDURE}

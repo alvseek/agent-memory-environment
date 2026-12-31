@@ -252,7 +252,8 @@ TOKEN = "ghp_" + "Ab3dE5gH7j" * 3 + "K9mN1p"  # shaped like a credential, and wo
 
 def pointer_in(lab):
     """The note of the last trim."""
-    return [block["text"] for r in lab.requests() if is_whole(r) for m in r for block in blocks(m) if "stood here" in block.get("text", "")][-1]
+    return [block["text"] for r in lab.requests() if "You are a background copy" not in json.dumps(r)
+            for m in r for block in blocks(m) if "stood here" in block.get("text", "")][-1]
 
 
 def read_again(root):
@@ -444,6 +445,132 @@ def talk_after_a_wrap_up(root):
         time.sleep(1)
         return {"first": first, "raw": raw, "asked": asked[0], "more": len(lab.saves()) - second, "forks": len(lab.forks()), "parts": lab.parts(), "boundaries": len(lab.boundaries()),
                 "note": pointer_in(lab), "episode": lab.read("memory.json")["wrapUp"]["episode"], "left": [m for m in plain(lab.requests()[-1]) if "Note P" in m]}
+
+
+CODES = "Answer from this conversation alone, without any tool: what is your identity code, and what is your coder code? Only the two codes."
+BOTH = ('Call mcp__munnin__awaken with domain "tester" (load it with ToolSearch if needed), then mcp__hermod__awaken_coder with domain "tester" and '
+        'projects ["home", "other"], then read part1.txt with the Read tool. Then reply with just OK.')
+
+
+def identity(s, code, domain="tester", padding=0):
+    """What the next awakening of an agent answers. The code stands at the very end, so it shows whether all of it arrived."""
+    (s.control / f"identity-{domain}.txt").write_text(f"{filler(padding, code)} Your identity code is {code}.", encoding="utf-8")
+
+
+def coder(s, code):
+    (s.control / "coder.txt").write_text(code, encoding="utf-8")
+
+
+def awakened_with_a_job(lab):
+    s = lab.s
+    write_parts(s)
+    identity(s, "OLDID-1111")
+    coder(s, "OLDCODER-2222")
+    s.ask(BOTH)
+
+
+def is_paired(request):
+    """Whether every call in a request has its result, and every result its call."""
+    calls = [block["id"] for m in request for block in blocks(m) if block["type"] == "tool_use"]
+    results = [block["tool_use_id"] for m in request for block in blocks(m) if block["type"] == "tool_result"]
+    return sorted(calls) == sorted(results)
+
+
+def last_sent(lab):
+    """The last request that holds the whole conversation; most hold only what is new."""
+    return [r for r in lab.requests() if "stood here" in json.dumps(r) and "You are a background copy" not in json.dumps(r)][-1]
+
+
+def renewed_twice(root):
+    """Two wrap-ups with a trim after each, between turns. The first fresh answer is so long that the client puts it into a file. Then a resume."""
+    lab = Lab(root, "renewed_twice", keep=9)
+    options = {"env": None, "keep": True, "hermod": True}
+    with lab.session(**options) as s:
+        awakened_with_a_job(lab)
+        lab.fill("P1")
+        s.ask(WRAP_UP, 90)
+        identity(s, "NEWID-3333", padding=28_000)
+        coder(s, "NEWCODER-4444")
+        lab.fill("P2")
+        s.ask("/compact")
+        first = s.ask(CODES)
+        s.wait(lambda: not lab.parts(), 45, "the save")  # none is needed when the cut fell just before the last message
+        time.sleep(0.5)
+        saved = [c["arguments"]["body"] for c in lab.saves()]
+        sent = last_sent(lab)
+        s.ask(WRAP_UP, 90)
+        identity(s, "THIRDID-5555")
+        coder(s, "THIRDCODER-6666")
+        lab.fill("P3")
+        s.ask("/compact")
+    with lab.session(resume=s.id, **options) as s:
+        return {"first": first, "sent": sent, "saved": saved, "second": s.ask(CODES), "last": last_sent(lab), "trims": lab.trims(), "saves": lab.saves(),
+                "asked": [c["arguments"] for c in s.calls("awaken_coder")], "note": pointer_in(lab)}
+
+
+def renewed_in_a_job(root):
+    """The trim after a wrap-up comes in the middle of a job, in a conversation that was resumed since."""
+    lab = Lab(root, "renewed_in_a_job")
+    with lab.session(env=None, keep=True, hermod=True) as s:
+        awakened_with_a_job(lab)
+        lab.fill("J1")
+        s.ask(WRAP_UP, 90)
+        identity(s, "NEWID-3333")
+        coder(s, "NEWCODER-4444")
+    with lab.session(env=ROOMY, keep=True, hermod=True, resume=s.id) as s:
+        result = s.ask(JOB, 180)
+        codes = s.ask(CODES)
+        time.sleep(1)
+        after = [r for r in lab.requests() if "stood here" in json.dumps(r) and "You are a background copy" not in json.dumps(r)]
+        return {"result": result, "codes": codes, "trims": lab.trims(), "after": after, "note": pointer_in(lab)}
+
+
+def not_renewed(root, name, trouble):
+    """Hermod is in trouble at the first trim after a wrap-up, and well again at the second."""
+    lab = Lab(root, name)
+    with lab.session(env=None, hermod=True) as s:
+        awakened_with_a_job(lab)
+        lab.fill("N1")
+        s.ask(WRAP_UP, 90)
+        identity(s, "NEWID-3333")
+        coder(s, "NEWCODER-4444")
+        lab.fill("N2")
+        (s.control / trouble).touch()
+        s.ask("/compact", 40)
+        first = {"codes": s.ask(CODES), "sent": last_sent(lab), "note": pointer_in(lab)}
+        (s.control / trouble).unlink()
+        began = time.time()
+        lab.fill("N3")
+        waited = time.time() - began
+        s.ask("/compact")
+        return {**first, "waited": waited, "after": s.ask(CODES), "trims": lab.trims(), "last": last_sent(lab)}
+
+
+def hermod_fails(root):
+    return not_renewed(root, "hermod_fails", "hermod-fails")
+
+
+def hermod_hangs(root):
+    return not_renewed(root, "hermod_hangs", "hermod-hangs")
+
+
+def two_agents(root):
+    """Two agents awakened, one wraps up: only its awakening is renewed."""
+    lab = Lab(root, "two_agents")
+    with lab.session(env=None, hermod=True) as s:
+        awakened_with_a_job(lab)
+        identity(s, "OTHERID-7777", "second")
+        s.ask('Call mcp__munnin__awaken with domain "second" too. Then reply with just OK.')
+        lab.fill("T1")
+        s.ask(WRAP_UP, 90)
+        for domain in ("tester", "second"):
+            identity(s, f"NEW-{domain}", domain)
+        coder(s, "NEWCODER-4444")
+        lab.fill("T2")
+        s.ask("/compact")
+        s.ask("Say OK.")
+        time.sleep(1)
+        return {"sent": json.dumps(last_sent(lab)), "paired": is_paired(last_sent(lab)), "trims": lab.trims()}
 
 
 def saving_the_memory(root, name, wait_until, load=LOAD_IT.format(name="project-wrap-up")):
@@ -787,7 +914,7 @@ def worker_without_memory(root):
 
 SCENARIOS = {f.__name__: f for f in (
     awakened_in_parts, read_again, long_list, only_what_a_save_needs, rules_of_the_user, three_trims, long_job, refused_until_the_end, pictures_and_attached_files, typed_and_resumed, failed_save, ended_before_checkpoint, without_disk,
-    skipped_save, guard_alone, mod_that_hangs, mod_that_does_not_load, crashed_fork, without_forks, saved_later, saved_later_in_a_worker, saved_later_under_the_users_rule, lessons_to_file, spoken_retry, wrapped_up, talk_after_a_wrap_up, wrap_up_waits, wrap_up_at_its_limit, same_job_without_the_procedure, wrap_up_stopped, worker_without_memory)}
+    skipped_save, guard_alone, mod_that_hangs, mod_that_does_not_load, crashed_fork, without_forks, saved_later, saved_later_in_a_worker, saved_later_under_the_users_rule, lessons_to_file, spoken_retry, wrapped_up, talk_after_a_wrap_up, renewed_twice, renewed_in_a_job, hermod_fails, hermod_hangs, two_agents, wrap_up_waits, wrap_up_at_its_limit, same_job_without_the_procedure, wrap_up_stopped, worker_without_memory)}
 
 
 @unittest.skipUnless(WANTED, "set JORO_LIVE=1 to run sessions that cost model tokens")
@@ -967,6 +1094,67 @@ class LiveTests(unittest.TestCase):
         self.assertEqual((r["more"], r["forks"], r["parts"], r["boundaries"]), (0, 1, [], 2))
         self.assertRegex(r["note"], r"You wrapped up this conversation at \d{4}-\d\d-\d\d \d\d:\d\d UTC in Munnin episode " + r["episode"])
         self.assertEqual(r["note"].count("You wrapped up"), 1)
+
+    def test_the_awakening_is_renewed_after_each_wrap_up(self):
+        r = self.outcome("renewed_twice")
+        self.assertIn("NEWID-3333", r["first"])
+        self.assertIn("NEWCODER-4444", r["first"])
+        sent = json.dumps(r["sent"])
+        self.assertNotRegex(sent, "OLDID|OLDCODER|too large")
+        self.assertTrue(any(number_of("P2") in body for body in r["saved"][1:]) != (number_of("P2") in sent), "P2 is missing, or was saved too early")
+        self.assertGreater(len(sent), 150_000, "the long answer did not arrive whole")
+        self.assertIn("THIRDID-5555", r["second"])
+        self.assertIn("THIRDCODER-6666", r["second"])
+        self.assertNotRegex(json.dumps(r["last"]), "OLDID|OLDCODER|NEWID|NEWCODER")
+        self.assertTrue(is_paired(r["sent"]) and is_paired(r["last"]))
+        self.assertIn("then read part1.txt", json.dumps(r["last"]), "his own message is gone")
+        self.assertEqual([line.get("awakening") for line in r["trims"]], ["renewed", "renewed"])
+        self.assertEqual(r["asked"], [{"domain": "tester", "projects": ["home", "other"]}] * 3)
+        self.assertEqual(r["note"].count("Your awakening was renewed after it"), 1)
+
+    def test_the_awakening_is_renewed_in_the_middle_of_a_job(self):
+        r = self.outcome("renewed_in_a_job")
+        self.assertIn("TASK-DONE", r["result"])
+        self.assertIn("666", r["result"])
+        self.assertIn("NEWID-3333", r["codes"])
+        self.assertIn("NEWCODER-4444", r["codes"])
+        self.assertEqual(r["trims"][0]["awakening"], "renewed")
+        self.assertNotIn("asked", r["trims"][0])
+        self.assertIn("NEWCODER-4444", json.dumps(r["after"][-1]))
+        for request in r["after"]:
+            self.assertTrue(is_paired(request))
+            self.assertNotRegex(json.dumps(request), "OLDID|OLDCODER")
+        self.assertIn("strictly ONE file per step", json.dumps(r["after"][0]))
+
+    def not_renewed(self, name, why):
+        r = self.outcome(name)
+        self.assertIn("OLDID-1111", r["codes"])
+        self.assertIn("OLDCODER-2222", r["codes"])
+        self.assertNotRegex(json.dumps(r["sent"]), "NEWID|NEWCODER")
+        self.assertIn("may be out of date", r["note"])
+        self.assertNotIn("renewed", r["note"])
+        self.assertEqual([line["result"] for line in r["trims"]], ["trimmed"] * 2)
+        self.assertIn(why, r["trims"][0]["awakening"])
+        self.assertEqual(r["trims"][1]["awakening"], "renewed")
+        self.assertIn("NEWID-3333", r["after"])
+        self.assertNotRegex(json.dumps(r["last"]), "OLDID|OLDCODER")
+        self.assertLess(r["waited"], 25, "the client waited for the call that hangs")
+        return r["trims"]
+
+    def test_when_hermod_fails_the_old_awakening_stays_whole(self):
+        self.not_renewed("hermod_fails", "awaken_coder answered with an error")
+
+    def test_when_hermod_hangs_the_trim_waits_ten_seconds(self):
+        first, second = self.not_renewed("hermod_hangs", "no whole answer within 10 seconds")
+        print("\na server that hangs:", first["ms"], "ms; one that answers:", second["ms"], "ms")
+        self.assertLess(first["ms"], 13_000)
+
+    def test_only_the_agent_that_wrapped_up_is_renewed(self):
+        r = self.outcome("two_agents")
+        self.assertEqual((r["trims"][0]["awakening"], r["paired"]), ("renewed", True))
+        for code in ("NEW-tester", "NEWCODER-4444", "OTHERID-7777"):
+            self.assertIn(code, r["sent"])
+        self.assertNotRegex(r["sent"], "OLDID|OLDCODER|NEW-second")
 
     def test_a_skipped_save_keeps_the_file_and_does_not_loop(self):
         self.assertEqual(self.outcome("skipped_save"), {"forks": 2, "here": 0, "boundaries": 1, "logs": 1, "parts": ["part-1.json", "part-1.md"], "saves": 0, "answer": "SKIPPED"})
