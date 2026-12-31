@@ -48,6 +48,7 @@ class Api:
     def __init__(self):
         self.asked = []      # what each request was told to do, and when
         self.texts = []      # and the words of it
+        self.usage = {}      # more of what an answer says about its tokens, such as those that went into the cache
         self._tries = {}
         self._server = None
         self.offline(False)
@@ -111,7 +112,7 @@ class Api:
                 send("content_block_delta", index=index, delta=delta)
             send("content_block_stop", index=index)
         send("message_start", message={"id": f"msg_{time.time_ns()}", "type": "message", "role": "assistant", "model": body["model"], "content": [],
-                                       "stop_reason": None, "stop_sequence": None, "usage": {"input_tokens": 5, "output_tokens": 1}})
+                                       "stop_reason": None, "stop_sequence": None, "usage": {"input_tokens": 5, "output_tokens": 1, **self.usage}})
         index = 0
         if order == "SLOW":
             block(0, {"type": "thinking", "thinking": "", "signature": ""},

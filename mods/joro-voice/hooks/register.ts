@@ -1,6 +1,6 @@
 import type { EngineInterface, Register } from 'claude-code'
 import { fromRows, his, joined, MOST, onPage, page, withDelivered, type Exchange, type Part } from './reading'
-import { agentIn, AWAKENING, fitted, FROM_PERSON, leftRunning, line, linesOf, nameOf, NO_COMMAND, NOTE, NOT_ASKED, noteText, refusal, spoken, SWITCH, SWITCH_TOOL, switchTo, whyBack, whyNot, wishOf, type FromSpeech, type Note, type ToSpeech, type Work } from './talk'
+import { agentIn, AWAKENING, fitted, FROM_PERSON, leftRunning, line, linesOf, nameOf, NO_COMMAND, NOTE, NOT_ASKED, noteText, refusal, renewed, spoken, SWITCH, SWITCH_TOOL, switchTo, whyBack, whyNot, wishOf, type FromSpeech, type Note, type Renewed, type ToSpeech, type Work } from './talk'
 
 // joro-voice connects one Claude Code conversation to the speech program, which
 // it starts as its own child process. Nothing listens for other programs.
@@ -68,6 +68,8 @@ const background = new Set<string>()
 /** What the speech program said is done in order, so that a stop comes before the words after it. */
 let work: Promise<unknown> = Promise.resolve()
 let writing: Promise<unknown> = Promise.resolve()
+/** The last request that the bar and the store know of. */
+let lastRequest: { session: string } & Renewed | undefined
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
 const debug = ($: Engine, text: string) => $.ui.log(`joro-voice: ${text}`, { to: 'debug' })
@@ -132,6 +134,43 @@ function came($: Engine, kind: string) {
 /** Whose voice this is. */
 const hello = ($: Engine, session: string) =>
   tell($, { kind: 'hello', session_id: session, typed: true, ...(reading?.agent && { name: reading.agent }) })
+
+// ---- the age of the prompt cache -----------------------------------------------------
+
+const CACHE = 'cache-'
+
+/**
+ * Whatever began it, each request of this conversation makes its cache new. After
+ * a restart the client tells nothing until the next request, so the last one is
+ * kept in the mod's own store: a time and a lifetime. Also while voice is off,
+ * or an old time would stand there for the newest.
+ */
+async function noteRequest($: Engine) {
+  const session = await $.session.id()
+  const now = renewed((await $.session.usage()).promptCache)
+  if (!now) {
+    if (lastRequest) await tell($, { kind: 'cache' }) // the client had one and has none any more, as after /clear
+    lastRequest = undefined
+    return
+  }
+  if (lastRequest?.session === session && lastRequest.at === now.at && lastRequest.lifetime === now.lifetime) return
+  lastRequest = { session, ...now }
+  await tell($, { kind: 'cache', ...now })
+  await $.store.set(CACHE + session, now)
+}
+
+/** What is known when voice is switched on. */
+async function showCache($: Engine, session: string) {
+  const now = renewed((await $.session.usage()).promptCache) ?? (await $.store.get(CACHE + session)) as Renewed | undefined
+  if (now) await tell($, { kind: 'cache', ...now })
+}
+
+async function forgetOldRequests($: Engine) {
+  const oldest = (await $.clock.now()) - KEEP_DAYS * 86_400_000
+  for (const key of await $.store.keys()) {
+    if (key.startsWith(CACHE) && ((await $.store.get(key)) as Renewed).at < oldest) await $.store.delete(key)
+  }
+}
 
 // ---- the page to read --------------------------------------------------------------
 
@@ -407,10 +446,11 @@ async function switchOn($: Engine, origin: string): Promise<{ text: string; cont
   voice = mine
   await gather($)
   await hello($, session)
+  await showCache($, session).catch(error => debug($, errorText(error)))
   if (turn !== undefined) progress($, { now: 'began', seconds: (Date.now() - began) / 1000 })
   if (asked.length > 0) await tell($, { kind: 'asks', is_open: true })
   await $.tool.register(SWITCH).then(made => { mine.dropTool = made.dispose }).catch(error => debug($, errorText(error)))
-  void goOn($, session).then(() => removeOld($)).catch(error => debug($, errorText(error)))
+  void goOn($, session).then(() => removeOld($)).then(() => forgetOldRequests($)).catch(error => debug($, errorText(error)))
   $.clock.after(0, () => { void listen($, mine) }) // a timer, because this command must not wait for it
   return {
     text: 'Voice is on. The talk key is Caps Lock unless you changed it. Hold it, speak, and let go to send. ' +
@@ -524,6 +564,7 @@ export const register: Register = on => {
       const piece = await pieces.next()
       if (piece.done) {
         tools($)
+        void noteRequest($).catch(error => debug($, errorText(error)))
         return piece.value
       }
       if (piece.value.kind === 'tool' && !running.size) wanted.set(piece.value.id, piece.value.name)
@@ -531,6 +572,12 @@ export const register: Register = on => {
       yield piece.value
     }
   })
+
+  // Also for requests outside a turn, such as one that keeps the cache warm.
+  on('session.measure', { changed: 'promptCache' }, async ($, e, next) => {
+    await noteRequest($)
+    return next(e)
+  }).catch(($, e, next) => next(e))
 
   on('session.append', { door: 'notice' }, async ($, e, next) => {
     if (e.agentId === undefined && e.message.name === 'api_error') {

@@ -7,8 +7,10 @@ nobody but the one he was with when he began them. The messages are those of tes
 from dataclasses import dataclass, field, replace
 import itertools
 from pathlib import Path
+import time
 
 import agents
+import cache
 import progress
 import words
 
@@ -45,6 +47,8 @@ class Talk:
     has_talked: bool = False     # he said or decided something there, so home has to know
     is_private: bool = False
     has_replied: bool = False    # in the turn that runs
+    prompt_cache: cache.Cache | None = None  # None: when its last request went out is not known
+    asked: float | None = None   # when a request went out that nothing has answered yet
 
 
 @dataclass(frozen=True)
@@ -84,10 +88,11 @@ class Talks:
     """Belongs to the main thread, but for `away`.
 
     `tell(connector, message)` reaches a connector, and `tell_home(message)` the conversation at home. `give_back(words, why)` gets words that did not get in, and
-    `open_page(path)` a page to show.
+    `open_page(path)` a page to show. `lifetimes` are the minutes that a prompt cache lives, by platform.
     """
 
-    def __init__(self, view, clock, tell, tell_home, give_back, open_page):
+    def __init__(self, view, clock, tell, tell_home, give_back, open_page, lifetimes=None, wall=time.time):
+        self._lifetimes, self._wall = lifetimes or {}, wall
         self._view, self._clock, self._tell, self._tell_home, self._give_back, self._open = view, clock, tell, tell_home, give_back, open_page
         self._agents = agents.Agents()
         self._talks = {AT_HOME: Talk()}
@@ -115,11 +120,16 @@ class Talks:
         there = [out for out in self._out.values() if out[0] == self._key and (out[3] or now - out[2] > UNANSWERED)]
         self._view.work = talk.work
         self._view.change(now, agent=agent.name or (agent.title if is_away else ""), is_away=is_away, who=talk.work.who,
-                          is_private=talk.is_private, **self._question(), choices=tuple(self._line_of(*each) for each in enumerate(self._choices, 1)),
+                          cache=self._cache(talk, agent), is_private=talk.is_private, **self._question(), choices=tuple(self._line_of(*each) for each in enumerate(self._choices, 1)),
                           held=self._held.line if self._held else "", waiting=len(there) if is_away else talk.waiting,
                           news=f"{self._home_name()} {'asks you something' if self._asks_at_home else 'has a new reply'}"
                           if is_away and (self._asks_at_home or self._has_news) else "",
                           **{"reply": talk.reply, **more})
+
+    def _cache(self, talk, agent):
+        """A lifetime that was told goes before the one that is usual for the platform."""
+        usual = self._lifetimes.get(agent.platform)
+        return replace(talk.prompt_cache, lifetime=usual * 60) if talk.prompt_cache and talk.prompt_cache.lifetime is None and usual else talk.prompt_cache
 
     def _home_name(self):
         return self._agents.home.name or "Your conversation"
@@ -145,7 +155,14 @@ class Talks:
 
     # ---- home --------------------------------------------------------------------------------
     def at_home(self, session, name):
+        if session != self._agents.home.id:
+            self._talks[AT_HOME].prompt_cache = None        # /clear began another conversation
         self._agents.at_home(session, name)
+        self._show()
+
+    def home_cached(self, at, lifetime):
+        """When its last request went out, in seconds of the wall clock. The mod knows it from the client."""
+        self._talks[AT_HOME].prompt_cache = cache.Cache(at, lifetime) if at is not None else None
         self._show()
 
     def home(self, **values):
@@ -176,6 +193,13 @@ class Talks:
             self._view.worked(self._clock(), message)
         elif key in self._talks:
             self._talks[key].work.told(self._clock(), message)
+
+    def _requested(self, talk, now):
+        """A connector tells no time, but each request as it goes out. One that nothing answered has renewed nothing."""
+        if now == "asked":
+            talk.asked = self._wall()
+        elif now in ("thinks", "writes", "wants", "tool") and talk.asked is not None:
+            talk.prompt_cache, talk.asked = cache.Cache(talk.asked), None
 
     # ---- connectors --------------------------------------------------------------------------
     def able(self, connector, can):
@@ -218,7 +242,9 @@ class Talks:
             self._talks[key].replies += 1
             self._show()
         elif kind == "work":
+            self._requested(self._talks[key], message.get("now"))
             self._worked(key, message)
+            self._show()
             if not self._talks[key].work.is_running and self._held:
                 self._say(self._take_held(), "ask")      # its turn is over, so there is nothing left to choose
         elif kind == "page_ready":

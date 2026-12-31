@@ -39,6 +39,19 @@ export type Work =
   | { now: 'again'; count: number }
   | { now: 'answer' | 'aborted' | 'error' | 'refusal' }
 
+/** The last request of the conversation: when it went out, by the wall clock in milliseconds, and how many seconds its prompt cache lives. */
+export type Renewed = { at: number; lifetime: number }
+
+/**
+ * From what the client tells of the cache. It names the end of the lifetime, and
+ * that counts from the moment the request was sent (measured with 2.1.357).
+ */
+export function renewed(cache: { expiresAt?: number; ttl: '5m' | '1h' } | undefined): Renewed | undefined {
+  if (cache?.expiresAt === undefined) return undefined
+  const lifetime = cache.ttl === '1h' ? 3600 : 300
+  return { at: cache.expiresAt - lifetime * 1000, lifetime }
+}
+
 /** A line to the speech program. */
 export type ToSpeech =
   | { kind: 'hello'; session_id: string; typed: true; name?: string }
@@ -47,6 +60,7 @@ export type ToSpeech =
   | { kind: 'asks'; is_open: boolean }
   | { kind: 'undrafted'; text: string; why: string; typed?: true }
   | { kind: 'waiting'; count: number }
+  | { kind: 'cache' } & Partial<Renewed>
   | { kind: 'work' } & Work
   | { kind: 'reply' | 'status' | 'question' | 'warning'; text: string; from?: string }
 

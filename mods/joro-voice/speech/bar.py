@@ -6,6 +6,7 @@ It never takes the focus, clicks pass through it, and it is not in screen pictur
 import itertools
 import math
 import re
+import time
 
 import bridge
 import progress
@@ -18,6 +19,7 @@ COLOURS = {"green": "#3fb950", "red": "#f85149", "yellow": "#e3b341", "grey": "#
 _LISTENING = "#58a6ff"
 _DOTS, _STEP = 8, 0.125   # of the ring that turns, and seconds for each step
 _BACK, _TEXT, _FAINT = "#161b22", "#f0f6fc", "#a5afba"
+_COLD = "#ff8c37"         # the age of a prompt cache whose lifetime is over
 _AWAY = "#d2a8ff"         # the name of an agent that is not the one at home
 _RING = "#58a6ff", "#3f77b5", "#2c5078", "#24384f"
 
@@ -91,6 +93,7 @@ class View:
         self._reply_until = 0.0  # he may still be reading it
         self.control, self.said, self.reply, self.note = None, "", "", ""
         self.agent = ""          # whom he talks to
+        self.cache = None        # how old its prompt cache is: a cache.Cache, or None when nobody knows
         self.is_away = False     # that is not the conversation where he typed /talk
         self.who = "Claude"      # the same, for the status
         self.choices = ()        # agents of which he has to choose one
@@ -148,6 +151,11 @@ class View:
     def _shown(self):
         return bridge.describe(self.control), self.agent, self.is_away, self.is_private, self.instead, self.choices, self.held, self.news, self.said, self.reply, self.note, self.question, self.listening, self.is_open, self.to_box, self.unsent, self.waiting, self.is_writing, self.has_draft
 
+    def age(self, wall):
+        """Of the prompt cache, in words, and whether it is cold. Nothing while a reply runs: each of its requests makes it new.
+        It is no change of the bar, so it opens nothing and keeps nothing open."""
+        return (self.cache.ages(wall), self.cache.is_cold(wall)) if self.cache and not self.work.is_running else ((), False)
+
     def is_small(self, now):
         is_asking = bool(self.control) and self.control.get("state") == "checking_with_user"
         is_awaited = self.work.is_running and self.work.is_his
@@ -204,11 +212,11 @@ class View:
 class Window:
     """Draws a View. Belongs to the thread that makes it, which must call `draw` often."""
 
-    def __init__(self, view, clock, which="primary"):
+    def __init__(self, view, clock, which="primary", wall=time.time):
         import windows
         windows.use_real_pixels()
         import panel
-        self._panel, self._windows, self._view, self._clock, self._which = panel, windows, view, clock, which
+        self._panel, self._windows, self._view, self._clock, self._which, self._wall = panel, windows, view, clock, which, wall
         self._window, self._drawn, self._ring = panel.Panel(_BACK), None, None
         self._height, self._made = 0, None
         self.handle = self._window.handle
@@ -221,7 +229,7 @@ class Window:
         is_small = view.is_small(now)
         if is_small:
             view.work.forget_end()
-        state = (work, scale, is_small, view._shown(), None if is_small else (view.status_line(now), view.work.is_well(now), self._colour_of_status(now)))
+        state = (work, scale, is_small, view._shown(), None if is_small else (view.status_line(now), view.work.is_well(now), self._colour_of_status(now), view.age(self._wall())))
         if state == self._drawn:
             if self._ring and view.ring(now) is not None:
                 area, make = self._ring
@@ -283,8 +291,18 @@ class Window:
         name = self._window.wide(whom, unit(13), True) if whom else 0
         if name:
             shapes += self._window.flow(width - unit(12) - name, top, name, ((whom, True),), _AWAY if view.is_away else _TEXT, unit(13))[0]
-        made, tall = self._window.flow(dot, top, width - dot - unit(12) - (name + unit(12) if name else 0), ((who, True),), COLOURS[colour], unit(13))
+        room = width - dot - unit(12) - (name + unit(12) if name else 0)
+        made, tall = self._window.flow(dot, top, room, ((who, True),), COLOURS[colour], unit(13))
         shapes += made
+        # Left of the name, which keeps its place. Where it would break the words about the PC, a shorter one stands there, or none.
+        ages, is_cold = view.age(self._wall())
+        for age in ages:
+            wide = self._window.wide(age, unit(13), False)
+            taken = wide + unit(6 if name else 12)
+            if self._window.flow(dot, top, room - taken, ((who, True),), COLOURS[colour], unit(13))[1] == tall:
+                right = width - unit(12) - (name + unit(6) if name else 0)
+                shapes += self._window.flow(right - wide, top, wide, ((age, False),), _COLD if is_cold else _FAINT, unit(13))[0]
+                break
         top += tall + unit(4)
         for text, fill, size, weight in (*(((each, _AWAY if number else _TEXT, 13, False) for number, each in enumerate(("Which one? Say or type its number", *view.choices)))
                                            if view.choices else ()), (question, COLOURS["pink"], 15, "question"), (view.listening_line(), signal, 14, False),

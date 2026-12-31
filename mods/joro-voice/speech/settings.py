@@ -1,6 +1,6 @@
 """The person's settings: config.json in the installed mod's folder."""
 
-from dataclasses import dataclass, fields
+from dataclasses import MISSING, dataclass, field, fields
 import json
 import os
 from pathlib import Path
@@ -28,28 +28,36 @@ class Settings:
     unsent_seconds: float = 300      # that words wait in the bar, until they go to the chat as a notice
     longest_seconds: float = 180     # a key held longer is taken to be stuck
     longest_tap_seconds: float = 1800
+    # How long a prompt cache lives after a request, for each platform; used where the agent's program does not tell it.
+    cache_minutes: dict = field(default_factory=lambda: {"claude": 60})
     journal_file: str = str(_HOME / "listening.log")  # why each listening ended, without any words
 
 _MAY_BE_ZERO = {"tap_silence_seconds"}
+
+
+def _is_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
 def load(path):
     path = Path(path)
     given = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
     values = {}
-    for field in fields(Settings):
-        if field.name not in given:
+    for each in fields(Settings):
+        if each.name not in given:
             continue
-        value = given[field.name]
-        if isinstance(field.default, bool):
+        value, usual = given[each.name], each.default if each.default is not MISSING else each.default_factory()
+        if isinstance(usual, bool):
             is_good = isinstance(value, bool)
-        elif isinstance(field.default, str):
+        elif isinstance(usual, str):
             is_good = isinstance(value, str)
+        elif isinstance(usual, dict):
+            is_good = isinstance(value, dict) and all(_is_number(number) and number > 0 for number in value.values())
         else:
-            is_good = isinstance(value, (int, float)) and not isinstance(value, bool) and (value > 0 or value == 0 and field.name in _MAY_BE_ZERO)
+            is_good = _is_number(value) and (value > 0 or value == 0 and each.name in _MAY_BE_ZERO)
         if not is_good:
-            raise ValueError(f"{field.name}: {value!r} cannot be used in {path}")
-        values[field.name] = value
+            raise ValueError(f"{each.name}: {value!r} cannot be used in {path}")
+        values[each.name] = {**usual, **value} if isinstance(usual, dict) else value     # what he does not name stays as usual
     if values.get("monitor", "primary") not in ("primary", "front"):
         raise ValueError(f'monitor: use "primary" or "front" in {path}')
     return Settings(**values)

@@ -24,6 +24,14 @@ Your words appear in the bar while you speak.
 
 **Whom you talk to** stands at the right end of the bar's first line: the agent of this conversation, once one has awakened in it. At the left stands who has the PC, which is another matter. How to talk to another agent: [below](#talking-to-another-agent).
 
+**The time before the name** tells how old that agent's prompt cache is: `30m Admiral`. It is orange once the cache's lifetime is over; your next message then has to be read in anew, which costs more of your usage.
+
+- **It counts from the last request,** because the lifetime does. That is when Claude began the last step of its reply, so after a long answer it does not begin at zero. Every request counts, also in a turn that a background task began.
+- **Nothing stands there** in the first minute, while a reply runs, and when the time is not known. When there is no room beside the words about the PC, minutes are left out first, then the whole time.
+- **The lifetime is the one that Claude Code reports** for the last request: an hour, or five minutes. For other agents it is the one in `cache_minutes`, and so an assumption; for a platform that is not named there, nothing turns orange.
+- **With another agent** it is known from the first request that goes out while you are with it. Before that, nothing stands there.
+- **The dot shows none of it,** and the time opens nothing. You see it when the bar is open, so also as soon as you press the key, before you speak.
+
 **Another agent's question.** When this agent brings you a question of another one, such as a worker of Einherjar's, the bar shows it in pink until it is answered. Answer in the conversation, by voice or typed; the agent passes it on.
 
 ### Speaking while Claude works
@@ -216,6 +224,7 @@ An accent is still harder than none: twelve such speakers reading 69 words each 
 | `monitor` | `primary` | `front`: the monitor with the window you work in |
 | `idle_seconds` | 12 | Without a change, until the bar shrinks |
 | `reply_seconds` | 60 | That a new reply keeps the bar open, unless you speak |
+| `cache_minutes` | `{"claude": 60}` | How long a prompt cache lives after a request, by platform. Used where the agent's program does not tell it |
 | `longest_seconds` | 180 | A key held longer is taken to be stuck: the words are kept, not sent |
 | `longest_tap_seconds` | 1800 | The same limit after a tap |
 | `python` | the one that installed it | Runs the speech program |
@@ -238,6 +247,7 @@ An accent is still harder than none: twelve such speakers reading 69 words each 
 - **The bar** is drawn with Windows' own functions. Tk activates its first window by itself, and that took the keyboard from the app in front.
 - **Waiting** is known from the client's answer to the mod's own call: it comes at the moment the words enter the conversation, and it is a refusal when they are dropped. Words without an answer after 0.4 seconds are shown as waiting.
 - **How the reply goes on** is read from the client's own events: a turn begins and ends, a request goes out, pieces of the answer arrive, a tool begins. A failed request leaves a notice without a reason. Signs of life go to the bar once a second at most, and only the ring is painted again between them.
+- **The age of the prompt cache** comes from the client, which tells after each request when the cache runs out and how long it lives. After a restart it tells nothing until the next request. So the mod keeps the last one of each conversation in its own store in Claude's folder, also while voice is off: a time and a lifetime, under the conversation's id. Those older than 14 days go when voice starts. For another agent, voice notes the time when its connector tells that a request went out.
 - **Other agents** come from connectors: programs that announced themselves in `%LOCALAPPDATA%\Joro\voice\connectors`, one small file each. They are started with voice, talk over input and output, and end with it. joro-voice knows only the agreement with them, [agent-connector.yaml](../../tests/joro_voice/agent-connector.yaml), and no product behind it. Until Einherjar brings a connector of its own, `speech/workers.py` does its part from inside, with the same messages. A connector can take its place; when that connector ends, or does not carry out a "stop everything", the part inside does it again.
 - **After a trim** the client puts every row that was kept into the conversation again: first a boundary row, then these. A real reply comes only from a model request, and none runs meanwhile. So from the boundary until the next request, replies are old ones and go neither to the bar nor to the page. No texts are compared for that.
 - **Spoken text** is sent as your own words and begins with `[spoken]`, so that the agent asks about an odd sentence instead of guessing.
@@ -257,6 +267,7 @@ An accent is still harder than none: twelve such speakers reading 69 words each 
 
 ## Known limits
 
+- The age of the prompt cache tells when its lifetime is over, not whether the cache is used: a trim, another model or other tools make the next request read anew as well. A background copy that reads the same cache may renew it unseen, and then it is younger than the bar says.
 - "Private" binds joro-voice only. The agent remembers the talk and may tell of it when home asks, and its transcript holds it.
 - What a yes allows is what the connector writes. joro-voice cannot check whether that is all of it.
 - When the window is reloaded while you are with another agent, home may not hear of that talk.
@@ -310,6 +321,7 @@ python tests/joro_voice/bar_check.py                                       # sho
 | `speech/talks.py` | Whom he is with, and what goes back and forth there |
 | `speech/agents.py`, `speech/connectors.py`, `speech/workers.py` | Whom he can see, the programs that lead to them, and Einherjar's workers until it has a connector |
 | `speech/progress.py` | What is known about the running reply, in words |
+| `speech/cache.py` | How old a prompt cache is, and whether its lifetime is over |
 | `speech/box.py` | The text box at the bar, and handing the keyboard over and back |
 | `speech/engine.py`, `speech/bridge.py`, `speech/bar.py`, `speech/panel.py`, `speech/editor.py`, `speech/windows.py` | The engine's process, the Bridge, the bar and its window, opening the page, and other calls to Windows |
 

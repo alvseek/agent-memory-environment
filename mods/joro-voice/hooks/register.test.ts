@@ -7,7 +7,7 @@ type Said = { sent: any[]; submitted: any[]; aborted: string[]; opened: string[]
 const plain = (path: string) => path.replace(/\\/g, '/')
 
 function world($: any, on: any, { attended = '1', agents = [] as any[], rows = [] as any[], api = [] as any[], old = [] as string[], box = { text: '', cursor: 0 },
-  fill = { isFilled: true, text: '', cursor: 0 } as any, hasPage = false, pageText = '' } = {}) {
+  fill = { isFilled: true, text: '', cursor: 0 } as any, hasPage = false, pageText = '', store = new Map<string, any>() } = {}) {
   const seen: Said = { sent: [], submitted: [], aborted: [], opened: [], logs: [], removed: [], filled: [], tools: [] }
   const waiting: ((piece: any) => void)[] = []
   const pieces: any[] = []
@@ -15,7 +15,14 @@ function world($: any, on: any, { attended = '1', agents = [] as any[], rows = [
   const held = { isOn: false, waiting: [] as ((drop?: string) => void)[] }
   on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
   on('command.register', () => ({ value: { command: 'talk' } }))
-  on('session.id', () => ({ value: 's1' }))
+  const client = { session: 's1', promptCache: undefined as any }
+  on('session.id', () => ({ value: client.session }))
+  on('session.usage', () => ({ value: { startedAt: 0, context: {}, rateLimits: [], ...(client.promptCache && { promptCache: client.promptCache }) } }) as any)
+  on('session.measure', (_: any, e: any) => ({ changed: e.changed }))
+  on('store.get', (_: any, e: any) => ({ value: store.get(e.key) }))
+  on('store.set', (_: any, e: any) => { store.set(e.key, e.value); return { value: undefined } })
+  on('store.delete', (_: any, e: any) => { store.delete(e.key); return { value: undefined } })
+  on('store.keys', () => ({ value: [...store.keys()] }))
   on('fs.read', (_: any, e: any) => ({ value: e.path.endsWith('.md') ? pageText : '{"python":"C:/py/pythonw.exe"}' }))
   on('process.hookEnv', () => ({ value: { CLAUDE_CODE_SESSION_ATTENDED: attended } }))
   on('process.open', (_: any, e: any) => { seen.opened.push([...e.argv]); return { value: { token: 'c1', pid: 1 } } })
@@ -56,7 +63,7 @@ function world($: any, on: any, { attended = '1', agents = [] as any[], rows = [
   on('prompt.fill', (_: any, e: any) => { seen.filled.push(e); return fill })
   const talk = (args = '', kind = 'composer') => $.command.run({ command: 'talk', args, origin: { kind } })
   const settle = async () => { for (let step = 0; step < 5; step++) await clock.settle() }
-  return { seen, clock, speech, talk, files, held, settle }
+  return { seen, clock, speech, talk, files, held, settle, client, store }
 }
 
 describe('switching', () => {
@@ -360,6 +367,76 @@ describe('how the reply goes on', () => {
     await talk('on')
     await settle()
     expect(worked(seen)).toEqual(['began'])
+  })
+})
+
+describe('the age of the prompt cache', () => {
+  const HOUR = 3_600_000
+  const caches = (seen: Said) => seen.sent.filter(each => each.kind === 'cache').map(({ kind, ...rest }) => rest)
+  const until = (expiresAt: number, ttl = '1h') => ({ isWarm: true, expiresAt, ttl })
+  const measured = ($: any, changed = ['promptCache']) => $.session.measure({ context: {}, rateLimits: [], changed })
+  const step = async ($: any, on: any, more = {}) => {
+    for await (const _ of $.turn.step({ turnId: 't1', index: 0, model: 'x', messageCount: 1, ...more })) { /* read to the end */ }
+  }
+  const answers = (on: any) => on('turn.step', async function* () { return { turnId: 't1', index: 0, answer: '', toolUses: [], stopReason: 'end_turn', usage: null } })
+
+  test('counts from the request, with the lifetime that the client tells', async ($, on) => {
+    const { seen, talk, settle, client } = world($, on)
+    client.promptCache = until(5 * HOUR)
+    await talk('on')
+    await settle()
+    client.promptCache = until(6 * HOUR, '5m')
+    await measured($)
+    await settle()
+    expect(caches(seen)).toEqual([{ at: 4 * HOUR, lifetime: 3600 }, { at: 6 * HOUR - 300_000, lifetime: 300 }])
+  })
+  test('is new with each step of a turn, whoever began it, is told once, and a worker changes nothing', async ($, on) => {
+    const { seen, talk, settle, client } = world($, on)
+    answers(on)
+    await talk('on')
+    await settle()
+    await $.turn.start({ text: '<task-notification>build</task-notification>', turnId: 't1' } as any)
+    client.promptCache = until(5 * HOUR)
+    await step($, on)
+    await settle()
+    await measured($)
+    await settle()
+    client.promptCache = until(6 * HOUR)
+    await step($, on, { agentId: 'a1' })
+    await settle()
+    expect(caches(seen)).toEqual([{ at: 4 * HOUR, lifetime: 3600 }])
+  })
+  test('is right again after a restart, also when the last request came while voice was off', async ($, on) => {
+    const store = new Map<string, any>([['cache-s1', { at: 1, lifetime: 300 }]])
+    const { seen, talk, settle, client } = world($, on, { store })
+    client.promptCache = until(5 * HOUR)
+    await measured($)
+    await settle()
+    expect(store.get('cache-s1')).toEqual({ at: 4 * HOUR, lifetime: 3600 })
+    client.promptCache = undefined      // as the client does in a new process
+    await talk('on')
+    await settle()
+    expect(caches(seen)).toEqual([{ at: 4 * HOUR, lifetime: 3600 }])
+  })
+  test('of another conversation is not shown, and without any nothing is claimed', async ($, on) => {
+    const { seen, talk, settle, client, store } = world($, on, { store: new Map([['cache-other', { at: 4 * HOUR, lifetime: 3600 }]]) })
+    await talk('on')
+    await settle()
+    expect(caches(seen)).toEqual([])
+    client.promptCache = until(5 * HOUR)
+    await measured($)
+    client.promptCache = undefined
+    client.session = 's2'
+    await measured($)
+    await settle()
+    expect(caches(seen)).toEqual([{ at: 4 * HOUR, lifetime: 3600 }, {}])
+    expect(store.has('cache-s2')).toBe(false)
+  })
+  test('old ones are forgotten when voice starts', async ($, on) => {
+    const { talk, settle, store } = world($, on, { store: new Map<string, any>([['cache-old', { at: -30 * 24 * HOUR, lifetime: 3600 }], ['cache-new', { at: 0, lifetime: 3600 }], ['mine', 1]]) })
+    await talk('on')
+    for (let n = 0; n < 5; n++) await settle()
+    expect([...store.keys()]).toEqual(['cache-new', 'mine'])
   })
 })
 
