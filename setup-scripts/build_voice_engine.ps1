@@ -16,11 +16,15 @@ SHA-256. A file that does not match is refused. To move to a newer version, chan
   -Work       where it is built. Downloads that are there already and match are used again.
   -ModelOnly  only downloads the model and puts it beside an engine that is there already. Nothing
               is built, and voice may stay on meanwhile.
+  -Release    a folder to put an engine for other PCs in, for a release of Joro. It runs on every
+              processor with AVX2, which is nearly all since 2013, and has Microsoft's C++ runtime
+              beside it. The model is only used to test it and is not put there.
 #>
 param(
     [string]$Folder = (Join-Path $env:LOCALAPPDATA 'Joro\voice\engine'),
     [string]$Work = (Join-Path $env:TEMP 'joro-voice-engine'),
-    [switch]$ModelOnly
+    [switch]$ModelOnly,
+    [string]$Release
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'   # the progress bar makes downloads many times slower
@@ -56,6 +60,13 @@ function Get-Pinned($File) {
     return $path
 }
 
+if ($Release) {
+    if ($ModelOnly) { throw '-Release and -ModelOnly exclude each other' }
+    if (Test-Path $Release) { throw "$Release is there already; name a new folder" }
+    $Folder = $Release
+    # The programs keep the name of the folder they were built in, and with it the user's name.
+    if (-not $PSBoundParameters.ContainsKey('Work')) { $Work = Join-Path $env:SystemDrive 'joro-engine-build' }
+}
 New-Item -ItemType Directory -Force $Work | Out-Null
 
 if ($ModelOnly) {
@@ -104,8 +115,10 @@ cmd /c "`"$studio\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" | ForEach-Objec
 }
 $env:VULKAN_SDK = $unpacked
 $env:Path = "$cmake\CMake\bin;$cmake\Ninja;$unpacked\Bin;$env:Path"
-$build = Join-Path $Work 'build'
-Invoke-Checked 'cmake' { cmake -G Ninja -S $checkout -B $build -DCMAKE_BUILD_TYPE=Release -DGGML_VULKAN=ON -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=ON }
+# Without this the compiler uses all that this PC's processor can, and the engine crashes on one that cannot.
+$portable = @(if ($Release) { '-DGGML_NATIVE=OFF' })
+$build = Join-Path $Work $(if ($Release) { 'build-release' } else { 'build' })
+Invoke-Checked 'cmake' { cmake -G Ninja -S $checkout -B $build -DCMAKE_BUILD_TYPE=Release -DGGML_VULKAN=ON -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=ON @portable }
 $jobs = [Math]::Max(1, [int]([Environment]::ProcessorCount / 2))   # the PC stays usable
 Invoke-Checked 'the build' { cmake --build $build -j $jobs }
 
@@ -115,11 +128,20 @@ if (Test-Path $new) { Remove-Item $new -Recurse -Force }
 New-Item -ItemType Directory -Force $new | Out-Null
 foreach ($name in $Programs) { Copy-Item (Join-Path $build "bin\$name") $new }
 Copy-Item (Join-Path $checkout 'LICENSE') (Join-Path $new 'LICENSE-whisper.cpp.txt')
+if ($Release) {
+    $runtime = Get-ChildItem "$studio\VC\Redist\MSVC\*\x64\Microsoft.VC*" -Directory | Where-Object { $_.Name -match '\.(CRT|OpenMP)$' }
+    foreach ($name in 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'vcomp140.dll') {
+        $file = $runtime | ForEach-Object { Join-Path $_.FullName $name } | Where-Object { Test-Path $_ } | Select-Object -Last 1
+        if (-not $file) { throw "$name of Microsoft's C++ runtime was not found in $studio" }
+        Copy-Item $file $new
+    }
+}
 Copy-Item $modelFile $new
 $ErrorActionPreference = 'Continue'
 $said = & "$new\whisper-cli.exe" -m "$new\$($Model.Name)" -f "$checkout\samples\jfk.wav" -nt 2>$null
 $ErrorActionPreference = 'Stop'
 if ("$said" -notmatch 'ask not what your country can do for you') { throw "The new engine does not recognize the sample sentence; it was left in $new" }
+if ($Release) { Remove-Item (Join-Path $new $Model.Name) }
 if (Test-Path $Folder) {
     $old = "$Folder.old"
     if (Test-Path $old) { Remove-Item $old -Recurse -Force }

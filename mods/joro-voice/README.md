@@ -168,6 +168,8 @@ After the Bridge was halted it refuses input until the agent resumes it on your 
 
 ## Install
 
+[The setup of a PC](../../README.md#set-up-a-pc) installs voice with an engine that is already built. From a checkout, by hand:
+
 ```powershell
 powershell -ExecutionPolicy Bypass -File setup-scripts/build_voice_engine.ps1   # once: the speech engine
 python setup-scripts/install_joro_voice.py                                      # install or update

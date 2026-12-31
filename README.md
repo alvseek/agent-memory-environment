@@ -10,6 +10,30 @@ Joro Awake is its own MIT-licensed product repository, [alvseek/joro-awake](http
 
 [joro-voice](mods/joro-voice/README.md) is a Claude Code mod to talk to a conversation from any app: hold Caps Lock and speak, or tap it, speak and tap again. A small bar shows who has the PC and the latest reply. Speech is recognized on this PC. It also lives under `mods/`.
 
+## Set up a PC
+
+One line in PowerShell sets up a Windows PC for Claude Code, and the same line updates it later:
+
+```powershell
+irm https://github.com/alvseek/agent-memory-environment/releases/latest/download/install.ps1 | iex
+```
+
+It installs what is missing of Git, uv, Python and Claude Code, then Joro and Einherjar, connects the memory servers Munnin, Hermod and Einherjar, opens the sign-ins that are still needed, and has Claude install the always-on instructions. At the end it lists each part as ready, done, left for you or failed. Running it again changes only what is missing or old.
+
+- **It makes bypass permissions the default:** Claude then acts without asking you first. A mode that you chose before stays, and `--keep-permissions` leaves all as it is. Claude Desktop also needs its own switch, "Allow bypass permissions mode" under Settings > Code.
+- **Voice is asked for,** because it needs a microphone and downloads about 560 MB.
+- **Joro keep-awake starts, and starts with Windows,** when it is installed for the first time.
+- **Claude's model and all other settings stay as they are.**
+- **Einherjar is not replaced while a worker is open or voice runs.** The setup says what to close.
+
+With options, for example only to look (all of them stand at the top of [setup_joro.py](setup-scripts/setup_joro.py)):
+
+```powershell
+& ([scriptblock]::Create((irm https://github.com/alvseek/agent-memory-environment/releases/latest/download/install.ps1))) status
+```
+
+The rest of this page is for working on Joro, or for installing one part of it by hand.
+
 ## Get the checkout
 
 ```powershell
@@ -58,6 +82,25 @@ The helper and tray are separate processes; closing a client does not close eith
 
 ## Package a release
 
+**Joro as a whole,** which is what the line above downloads. Raise `VERSION`, then:
+
+```powershell
+python setup-scripts/build_joro_release.py
+```
+
+This writes `joro-<version>.zip`, `install.ps1` and `SHA256SUMS` to `dist/v<version>/`. All three belong into the GitHub release `v<version>`. The script knows the checksum of its archive, so files of different builds do not work together. The line for users takes the latest release, and GitHub does not count a pre-release as that. To try a release before it is published, serve that folder locally and set `JORO_RELEASE_FROM` to its address.
+
+**The speech engine** has a release of its own, not marked as the latest, because it rarely changes:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File setup-scripts/build_voice_engine.ps1 -Release <new folder>
+python setup-scripts/build_joro_release.py --engine <that folder>
+```
+
+`-Release` matters: an engine built without it uses all that this PC's processor can, and crashes on others. The checksum that the second line prints goes into `ENGINE` in `setup_joro.py`, with the address of the release.
+
+**Joro Awake alone,** for its own repository:
+
 ```powershell
 python setup-scripts/build_joro_awake_package.py
 ```
@@ -71,7 +114,7 @@ python -m unittest discover -s joro-awake/tests -p "test_keep_awake*.py" -v
 python -m unittest discover -s tests -p "test_*.py" -v
 ```
 
-The product suite covers activity ownership, stale notifications, dead/reused processes, tray decisions, log retention and installer preservation, using temporary directories only. The environment suite checks the package build, the installers of joro-context and joro-voice, and joro-voice's speech program with made-up keys and sound. Neither changes installed state. The live tests of the mods run only when asked for, because they cost model tokens; see the README of [joro-context](mods/joro-context/README.md#development) and [joro-voice](mods/joro-voice/README.md#development).
+The product suite covers activity ownership, stale notifications, dead/reused processes, tray decisions, log retention and installer preservation, using temporary directories only. The environment suite checks the package builds, the setup of a PC, the installers of joro-context and joro-voice, and joro-voice's speech program with made-up keys and sound. Neither changes installed state. The live tests of the mods run only when asked for, because they cost model tokens; see the README of [joro-context](mods/joro-context/README.md#development) and [joro-voice](mods/joro-voice/README.md#development).
 
 ## Limits
 
