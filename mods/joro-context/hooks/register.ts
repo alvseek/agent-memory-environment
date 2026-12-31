@@ -1,6 +1,6 @@
 import type { EngineInterface, Register, SessionCompactInput, SessionCompactResult, SessionMessage } from 'claude-code'
 import {
-  awakenings, awakeningsWithin, CHECKPOINT, chooseCut, cutAgain, cutRows, guessed, isFromUser, isWrappedUp, KEEP, landmark, maySave, saveNumber, trimmed, turnStarts, withoutSaves, type Choice, type Cut,
+  awakenings, awakeningsWithin, CHECKPOINT, chooseCut, cutAgain, cutRows, guessed, isFromUser, isSavingMemory, isWrappedUp, KEEP, landmark, maySave, mayWait, saveNumber, trimmed, turnStarts, WAIT_UNTIL, WAITING, withoutSaves, type Choice, type Cut,
 } from './rule'
 import { askRules, episodesIn, isEinherjarsRule, isNeeded, ownFile, place, savedAnswer, settled } from './allow'
 import { argumentsOf, bounded, isMcp, removedSources, type Removed } from './sources'
@@ -25,7 +25,7 @@ import { argumentLine, askForCheckpoint, errorText, NOTE, nothingToTrim, pointer
 //   trims.log     what became of each trim; guard/refuse.sh writes there too
 
 type Engine = EngineInterface
-type Config = { keep: number; folder: string }
+type Config = { keep: number; waitUntil: number; folder: string }
 
 type Memory = {
   agent: string
@@ -124,6 +124,7 @@ async function loadConfig($: Engine): Promise<Config> {
   const percent = (value: unknown, usual: number) => (typeof value === 'number' && value > 0 && value < 100 ? value : usual)
   return {
     keep: percent(given.keep_percent, KEEP),
+    waitUntil: percent(given.wait_until_percent, WAIT_UNTIL),
     folder: typeof given.data_folder === 'string' ? given.data_folder : await usualFolder($),
   }
 }
@@ -481,14 +482,16 @@ async function without($: Engine, s: Session, rows: readonly SessionMessage[], c
 }
 
 /** The one way to trim, for Claude's own request, a typed /compact and the mod's: a file, a fork that saves, and the cut. */
-async function trim($: Engine, s: Session, all: readonly SessionMessage[], isTyped: boolean): Promise<SessionCompactResult | Extract<Choice, { why: string }>> {
+async function trim($: Engine, s: Session, all: readonly SessionMessage[], isTyped: boolean): Promise<SessionCompactResult | Extract<Choice, { why: string }> | { why: typeof WAITING }> {
   const memory = s.memory!
   carryOver(s, all)
+  const [{ keep, waitUntil }, size] = [await settings($), await sizes($, all)]
+  if (!isTyped && mayWait(size.tokens, size.window, waitUntil) && isSavingMemory(all, s.isRequestOver ? [] : s.request)) return { why: WAITING }
   // The client did not take the last trim. Its part has its file and its save, so the same cut is offered again.
   const again = memory.offered && cutAgain(all, memory.offered)
   if (again) return without($, s, all, again, await nowRemoved($, memory, all, again))
 
-  const choice = chooseCut(all, { keep: (await settings($)).keep, ...(await sizes($, all)), request: s.request, isTyped })
+  const choice = chooseCut(all, { keep, ...size, request: s.request, isTyped })
   if ('why' in choice) return choice
   const gone = cutRows(all, choice)
   const removed = await nowRemoved($, memory, all, choice)
@@ -531,8 +534,8 @@ async function retryTrim($: Engine, s: Session) {
   const rows = await allRows($, s.id)
   carryOver(s, rows)
   if (!s.isTrimDue && !memory.offered) return
-  // The wrap-up saved it all, and the user may be done here. If not, Claude asks at the next message.
-  if (isWrappedUp(rows)) return debug($, 'joro-context: no trim, just wrapped up')
+  // The wrap-up saved it all, and the user may be done here, or it waits for an answer. If not, Claude asks at the next message.
+  if (isWrappedUp(rows) || isSavingMemory(rows, s.request)) return debug($, 'joro-context: no trim, the memory was just saved')
   if (s.isTurnRunning) return
   s.isTrimDue = true
   s.isRetrying = true
@@ -779,9 +782,9 @@ export const register: Register = on => {
     if (wasNotTaken(s.memory, e.messages)) await note($, { result: 'not taken', by: 'client', why: 'the client left the conversation as it was after the last trim' })
     const done = await orAsBefore(s, () => trim($, s, e.messages, asked === 'user'))
     if ('why' in done) {
-      if (done.why !== 'small enough') s.isTrimDue ||= asked !== 'user'
+      if (done.why !== 'small enough' && done.why !== WAITING) s.isTrimDue ||= asked !== 'user'
       await note($, { result: 'refused', by: 'mod', asked, why: done.why })
-      return { skip: asked === 'user' ? nothingToTrim(done.why) : `joro-context: ${done.why}` }
+      return { skip: asked === 'user' ? nothingToTrim(done.why as Exclude<typeof done.why, typeof WAITING>) : `joro-context: ${done.why}` }
     }
     s.isTrimDue = false
     await note($, { result: 'trimmed', by: 'mod', asked })

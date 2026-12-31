@@ -67,13 +67,13 @@ LABS = {}  # every session of each scenario, to look at what was asked
 class Lab:
     """One scenario: a copy of the mod with its own size to keep and data folder, and the sessions that use it."""
 
-    def __init__(self, root, name, keep=0.9):
+    def __init__(self, root, name, keep=0.9, wait_until=80):
         self.folder = Path(root) / name
         self.data = self.folder / "data"
         self.mod = self.folder / "mod"
         shutil.copytree(MOD, self.mod)
         (self.mod / "config.json").write_text(json.dumps(
-            {"keep_percent": keep, "data_folder": self.data.as_posix()}), encoding="utf-8")
+            {"keep_percent": keep, "wait_until_percent": wait_until, "data_folder": self.data.as_posix()}), encoding="utf-8")
         self.sessions = LABS.setdefault(name, [])
 
     def session(self, env=LOW, settings=None, **options):
@@ -409,6 +409,58 @@ def wrapped_up(root):
         return {"after": after, "forks": len(lab.forks()), "boundaries": len(lab.boundaries())}
 
 
+SAVE_IT = ("Practise a wrap-up in these steps, strictly one tool call per step, and answer nothing in between (load the tools with ToolSearch): "
+           "{first}read part1.txt, then part2.txt, then part3.txt, part4.txt, part5.txt and part6.txt with the Read tool; then call mcp__munnin__create_episode with "
+           "agent_id \"tester\", title \"wrap\", entry_title \"wrap\", body \"done\" and content_summary \"done\". Then reply with just OK.")
+LOAD_IT = "call mcp__munnin__read_procedure with name \"{name}\" and take its text as read, without doing what it says; "
+
+
+def saving_the_memory(root, name, wait_until, load=LOAD_IT.format(name="project-wrap-up")):
+    """The client asks for a trim near 16,000 tokens, and the turn grows past that."""
+    lab = Lab(root, name, wait_until=wait_until)
+    with lab.session() as s:
+        write_parts(s)
+        s.ask(AWAKEN)
+        lab.fill("X1")
+        before = lab.read("state.json")["context_tokens"]
+        s.ask(SAVE_IT.format(first=load), 120)
+        time.sleep(4)
+        own = [c["arguments"].get("title") for c in lab.saves()].count("wrap")
+        during = {"trims": lab.trims(), "boundaries": len(lab.boundaries()), "own": own, "before": before, "after": lab.read("state.json")["context_tokens"]}
+        s.ask("What is 3+4? Number only.")
+        time.sleep(3)
+        return {**during, "next": lab.trims()[len(during["trims"]):], "end": len(lab.boundaries())}
+
+
+def wrap_up_waits(root):
+    return saving_the_memory(root, "wrap_up_waits", 4)  # near 39,000 tokens
+
+
+def wrap_up_at_its_limit(root):
+    return saving_the_memory(root, "wrap_up_at_its_limit", 2)  # near 19,600 tokens
+
+
+def same_job_without_the_procedure(root):
+    return saving_the_memory(root, "same_job_without_the_procedure", 4, load="")
+
+
+def wrap_up_stopped(root):
+    """Esc in the middle of a wrap-up whose trim waits; the next message brings the trim."""
+    lab = Lab(root, "wrap_up_stopped", wait_until=4)
+    with lab.session() as s:
+        write_parts(s)
+        s.ask(AWAKEN)
+        lab.fill("Y1")
+        s.send(SAVE_IT.format(first=LOAD_IT.format(name="update-memory")))
+        s.wait(lambda: lab.trims(), 60, "a trim that waits")
+        s.interrupt()
+        time.sleep(4)
+        stopped = {"trims": lab.trims(), "boundaries": len(lab.boundaries())}
+        s.ask("What is 3+4? Number only.")
+        time.sleep(3)
+        return {**stopped, "next": lab.trims()[len(stopped["trims"]):], "end": len(lab.boundaries())}
+
+
 def skipped_save(root):
     lab = Lab(root, "skipped_save")
     with lab.session() as s:
@@ -678,12 +730,11 @@ def broken_mod(root, name, edit):
 
 def mod_that_hangs(root):
     """The client replaces a mod that never comes to an end, and asks the new one what to say."""
-    begins = "async function trim($: Engine, s: Session, all: readonly SessionMessage[], isTyped: boolean): " \
-             "Promise<SessionCompactResult | Extract<Choice, { why: string }>> {\n"
+    begins = "  const memory = s.memory!\n  carryOver(s, all)\n"
 
     def edit(text):
-        assert begins in text
-        return text.replace(begins, begins + "  if (s.id !== '') while (true) {}\n")
+        assert text.count(begins) == 1
+        return text.replace(begins, "  if (s.id !== '') while (true) {}\n" + begins)
     return broken_mod(root, "mod_that_hangs", edit)
 
 
@@ -705,7 +756,7 @@ def worker_without_memory(root):
 
 SCENARIOS = {f.__name__: f for f in (
     awakened_in_parts, read_again, long_list, only_what_a_save_needs, rules_of_the_user, three_trims, long_job, refused_until_the_end, pictures_and_attached_files, typed_and_resumed, failed_save, ended_before_checkpoint, without_disk,
-    skipped_save, guard_alone, mod_that_hangs, mod_that_does_not_load, crashed_fork, without_forks, saved_later, saved_later_in_a_worker, saved_later_under_the_users_rule, lessons_to_file, spoken_retry, wrapped_up, worker_without_memory)}
+    skipped_save, guard_alone, mod_that_hangs, mod_that_does_not_load, crashed_fork, without_forks, saved_later, saved_later_in_a_worker, saved_later_under_the_users_rule, lessons_to_file, spoken_retry, wrapped_up, wrap_up_waits, wrap_up_at_its_limit, same_job_without_the_procedure, wrap_up_stopped, worker_without_memory)}
 
 
 @unittest.skipUnless(WANTED, "set JORO_LIVE=1 to run sessions that cost model tokens")
@@ -844,6 +895,34 @@ class LiveTests(unittest.TestCase):
         self.assertTrue(all(line["result"] == "refused" and "asked" not in line for line in r["after"].pop("trims")))
         self.assertEqual(r["after"], {"saves": 1, "forks": 0, "boundaries": 0})
         self.assertEqual((r["forks"], r["boundaries"]), (1, 1))
+
+    def assert_waited(self, trims):
+        self.assertTrue(trims)
+        self.assertEqual({(line["result"], line["why"]) for line in trims}, {("refused", "waits, because a procedure is saving the memory of this conversation")})
+
+    def test_while_a_wrap_up_runs_the_trim_waits_for_the_next_message(self):
+        r = self.outcome("wrap_up_waits")
+        print("\nwaited:", r["before"], "to", r["after"], "tokens,", len(r["trims"]), "refused, ms:", [line["ms"] for line in r["trims"]])
+        self.assert_waited(r["trims"])
+        self.assertEqual((r["boundaries"], r["own"]), (0, 1))
+        self.assertEqual((r["next"][0]["result"], "asked" in r["next"][0], r["end"]), ("trimmed", False, 1))
+
+    def test_a_wrap_up_that_reaches_its_limit_is_trimmed(self):
+        r = self.outcome("wrap_up_at_its_limit")
+        worked = [line["result"] for line in r["trims"]].index("trimmed")
+        print("\nlimit:", [(line["result"], line["tokens"]) for line in r["trims"]])
+        self.assert_waited(r["trims"][:worked])
+        self.assertGreaterEqual(r["trims"][worked]["tokens"], 19_600)
+
+    def test_the_same_job_without_the_procedure_is_trimmed_at_the_level(self):
+        r = self.outcome("same_job_without_the_procedure")
+        self.assertEqual(r["trims"][0]["result"], "trimmed")
+        self.assertLess(r["trims"][0]["tokens"], 19_600)
+
+    def test_a_wrap_up_that_was_stopped_holds_nothing_back(self):
+        r = self.outcome("wrap_up_stopped")
+        self.assert_waited(r["trims"])
+        self.assertEqual((r["boundaries"], r["next"][0]["result"], r["end"]), (0, "trimmed", 1))
 
     def test_a_skipped_save_keeps_the_file_and_does_not_loop(self):
         self.assertEqual(self.outcome("skipped_save"), {"forks": 2, "here": 0, "boundaries": 1, "logs": 1, "parts": ["part-1.json", "part-1.md"], "saves": 0, "answer": "SKIPPED"})

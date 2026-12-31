@@ -260,12 +260,12 @@ describe('trims.log', () => {
   })
 })
 
-/** A client with a conversation that grows, asks for a trim before a step at 80% and does what the mod answers. */
+/** A client with a conversation that grows, asks for a trim before a step at its level, which is 80% unless told otherwise, and does what the mod answers. */
 function talk($: any, on: any, told: Client = {}) {
   let count = 0
   /** Everything that was ever said, to look for what got lost. */
   const said: string[] = []
-  const at = { rows: ROWS.slice(0, 4) as any[], isTaking: true, commands: 0, turn: 0, episodes: 0, canSave: true }
+  const at = { rows: ROWS.slice(0, 4) as any[], isTaking: true, level: 800_000, commands: 0, turn: 0, episodes: 0, canSave: true }
   const size = () => 100_000 + Math.round(at.rows.reduce((sum, row) => sum + JSON.stringify([row.text, row.toolResults ?? '']).length, 0) * 10)
   const saved = () => {
     const text = `{"uuid":"00000000-0000-4000-8000-${String(++at.episodes).padStart(12, '0')}"}`
@@ -299,13 +299,14 @@ function talk($: any, on: any, told: Client = {}) {
     },
     /** One step of a job: Claude's request, before which the client may ask for a trim. */
     async step() {
-      if (size() >= 800_000) await compact('auto')
+      if (size() >= at.level) await compact('auto')
       const name = `step-${count}`
       said.push(name)
       at.rows.push(...call('Read', `t${count++}`, `${name} ${'x'.repeat(4000)}`, { file_path: `C:/${name}` }).map(row => ({ ...row, handle: `n${count++}` })))
     },
     async end(text = 'done', reason = 'answer') {
-      add('assistant', text)
+      if (reason === 'aborted') add('user', '[Request interrupted by user]')
+      else add('assistant', text)
       await $.turn.complete({ turnId: `u${at.turn}`, reason, answer: text })
       await client.clock.advance(2000)
     },
@@ -541,5 +542,84 @@ describe('one trigger, one way', () => {
     const c = talk($, on)
     expect((await c.compact('manual')).skip).toContain('Nothing to trim')
     expect(c.at.commands).toBe(0)
+  })
+})
+
+describe('while a procedure saves the memory, the trim waits', () => {
+  const WAITS = 'waits, because a procedure is saving the memory of this conversation'
+  /** A conversation at 55% with a level of 60%, in the first step of a turn. */
+  const at55 = async ($: any, on: any, words: string) => {
+    const c = talk($, on)
+    c.at.level = 588_000
+    await c.begin('work')
+    while (c.size() < 510_000) await c.step()
+    await c.end()
+    await c.begin(words)
+    return {
+      ...c,
+      load: (name: string) => c.at.rows.push(...call('mcp__hermod__read_procedure', `p-${name}`, '{"served":true}', { name })),
+      save: () => c.at.rows.push(...call('mcp__munnin__create_episode', 'saved', '{}')),
+      /** Steps until the conversation has a size. */
+      grow: async (to: number) => { while (c.size() < to && c.parts().length === 0) await c.step() },
+      results: () => c.lines().map(line => [line.result, line.why]),
+    }
+  }
+
+  test('a wrap-up from 55% to 65% is not cut, and the next message brings the trim', async ($, on) => {
+    const c = await at55($, on, 'wrap up')
+    c.load('project-wrap-up')
+    await c.grow(640_000)
+    c.save()
+    await c.end('Wrap-up complete.')
+    expect(c.results().length > 0 && c.results().every(([result, why]) => result === 'refused' && why === WAITS)).toBe(true)
+    expect([c.parts().length, c.at.commands, c.last.forks.length]).toEqual([0, 0, 0])
+    await c.begin('one more thing')
+    await c.step()
+    expect([c.parts().length, c.results().at(-1)![0]]).toEqual([1, 'trimmed'])
+  })
+
+  test('one that reaches 80% is cut there', async ($, on) => {
+    const c = await at55($, on, 'wrap up')
+    c.load('wrap-up')
+    let last = 0
+    while (c.parts().length === 0) {
+      last = c.size()
+      await c.step()
+    }
+    expect(last >= 784_000 && last < 840_000).toBe(true)
+    expect(c.results().slice(0, -1).every(([, why]) => why === WAITS)).toBe(true)
+  })
+
+  test('an ordinary job of the same size is cut at the level', async ($, on) => {
+    const c = await at55($, on, 'the job, and explain project-wrap-up')
+    c.at.rows.push(...call('Read', 'file', 'text', { file_path: 'C:/procedures/project-wrap-up.md' }))
+    await c.grow(640_000)
+    expect([c.parts().length, c.results()]).toEqual([1, [['trimmed', undefined]]])
+  })
+
+  for (const reason of ['aborted', 'error']) {
+    test(`after one that ended with "${reason}" the next message brings the trim`, async ($, on) => {
+      const c = await at55($, on, 'wrap up')
+      c.load('update-memory')
+      await c.grow(620_000)
+      await c.end('API Error: overloaded', reason)
+      expect([c.parts().length, c.at.commands]).toEqual([0, 0])
+      await c.begin('the next job')
+      await c.step()
+      expect(c.parts().length).toBe(1)
+    })
+  }
+
+  test('the answer to its question still waits, and a typed /compact never does', async ($, on) => {
+    const c = await at55($, on, 'wrap up')
+    c.load('update-project-memory')
+    await c.grow(600_000)
+    await c.end('Append to that one, or start a new episode?')
+    await c.begin('a new one')
+    await c.step()
+    expect([c.parts().length, c.results().at(-1)![1]]).toEqual([0, WAITS])
+    await c.end('Which title?')
+    expect((await c.compact('manual')).skip).toBeUndefined()
+    expect(c.parts().length).toBe(1)
   })
 })

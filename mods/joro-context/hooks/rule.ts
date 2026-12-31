@@ -11,6 +11,14 @@ export type Row = Pick<SessionMessage, 'role' | 'text' | 'toolUses' | 'toolResul
 
 /** Percentage of the window that a trim leaves, unless config.json says otherwise. When to trim is Claude's own setting; see the README. */
 export const KEEP = 30
+/**
+ * How far a conversation may grow while a procedure saves its memory, which needs to see all of it.
+ * Counted as Claude Code counts its own level: from the window without a reserve.
+ */
+export const WAIT_UNTIL = 80
+const RESERVE = 20_000
+/** Why such a trim is refused. */
+export const WAITING = 'waits, because a procedure is saving the memory of this conversation'
 export const MARK = '[joro-context]'
 /** How a request to save begins. */
 export const CHECKPOINT = `${MARK} Checkpoint`
@@ -26,10 +34,13 @@ const FAILED = /^\s*(([^\n]{1,100} · )?API Error|You've hit your [^\n]*limit)/
 // Turns that something other than the user began.
 const NOT_USER = /^\s*(<task-notification|The \S+ plugin sent a message:)/
 
-// How a wrap-up is loaded: from a server, as a skill, or as a command that the client writes down.
-const LOADERS = ['mcp__hermod__read_procedure', 'mcp__munnin__read_procedure', 'Skill']
+// How a procedure is loaded: from a server, as a skill, or as a command that the client writes down.
+const LOADER = /^(mcp__\w+__read_procedure|Skill)$/
+const LOADED_COMMAND = /<command-name>\/?([^<\s]+)( \(MCP\))?<\/command-name>/
+const NOT_SERVED = /^\s*\{\s*"served"\s*:\s*false/
 const WRAP_UP = /(^|[:_])(project-)?wrap-up$/
-const WRAP_UP_COMMAND = /<command-name>\/?(\S*[:_])?(project-)?wrap-up<\/command-name>/
+/** The procedures that save the memory of a conversation. */
+const SAVES_MEMORY = /(^|[:_])((project-)?wrap-up|update-(project-)?memory)$/
 const COMMAND = /<command-name>/
 const EPISODE_SAVES = ['mcp__munnin__create_episode', 'mcp__munnin__prepend_episode_entry']
 
@@ -66,11 +77,11 @@ export function turnStarts(rows: readonly Row[]): number[] {
 }
 
 /** Every call of one of these tools that succeeded, and the row it stands on. */
-function succeeded(rows: readonly Row[], tools: readonly string[]) {
+function succeeded(rows: readonly Row[], tools: readonly string[] | RegExp) {
   const failed = new Set(rows.flatMap(row => (row.toolResults ?? []).filter(r => r.isError).map(r => r.tool_use_id)))
   return rows.flatMap((row, index) =>
     row.toolUses
-      .filter(use => tools.includes(use.tool) && !use.isError && use.text !== undefined && !failed.has(use.tool_use_id))
+      .filter(use => (tools instanceof RegExp ? tools.test(use.tool) : tools.includes(use.tool)) && !use.isError && use.text !== undefined && !failed.has(use.tool_use_id))
       .map(use => ({ index, use })))
 }
 
@@ -166,16 +177,54 @@ function splitting(rows: readonly Row[]): Set<number> {
   return bad
 }
 
+/** The rows on which a procedure of such a name was loaded. */
+function loadedAt(rows: readonly Row[], names: RegExp): number[] {
+  const calls = succeeded(rows, LOADER)
+    .filter(({ use }) => names.test(String(use.input?.name ?? use.input?.skill ?? '')) && !NOT_SERVED.test(use.text ?? ''))
+    .map(call => call.index)
+  const commands = rows.flatMap((row, index) =>
+    row.role === 'user' && COMMAND_ROW.test(row.text) && names.test(LOADED_COMMAND.exec(row.text)?.[1] ?? '') ? [index] : [])
+  return [...calls, ...commands]
+}
+
+/** Whether a turn ended with a question to the user before it had saved anything. */
+function asksFirst(turn: readonly Row[]): boolean {
+  const last = turn.findLast(row => !COMMAND_ROW.test(row.text))
+  return last?.role === 'assistant' && last.toolUses.length === 0 &&
+    /\?[\s*_`"')\]]*$/.test(last.text) && succeeded(turn, EPISODE_SAVES).length === 0
+}
+
+/**
+ * Whether the running turn saves the memory of the conversation: such a procedure was loaded in it, or in the
+ * turn before, which then asked the user something, and so on back. `request` are the rows that began the turn.
+ * That a procedure was loaded only to read it cannot be told.
+ */
+export function isSavingMemory(rows: readonly Row[], request: readonly string[]): boolean {
+  const loaded = loadedAt(rows, SAVES_MEMORY)
+  if (loaded.length === 0) return false
+  const starts = turnStarts(rows)
+  const noted = rows.findIndex(row => row.handle !== undefined && request.includes(row.handle))
+  let start = noted >= 0 ? noted : starts.at(-1) ?? 0
+  for (let end = rows.length; ; ) {
+    let from = start
+    while (COMMAND_ROW.test(rows[from - 1]?.text ?? '')) from--
+    if (loaded.some(index => index >= from && index < end)) return true
+    const before = starts.findLast(index => index < from)
+    if (before === undefined || !asksFirst(rows.slice(before, from))) return false
+    end = from
+    start = before
+  }
+}
+
+/** Whether a conversation of this size may still wait with its trim. */
+export const mayWait = (tokens: number, window: number, until: number): boolean => tokens < ((window - RESERVE) * until) / 100
+
 /**
  * Whether the conversation has just been wrapped up: the wrap-up was loaded, an
  * episode was saved after that, and nothing has come from the user since.
  */
 export function isWrappedUp(rows: readonly Row[]): boolean {
-  const loaded = succeeded(rows, LOADERS)
-    .filter(({ use }) => WRAP_UP.test(String(use.input?.name ?? use.input?.skill ?? '')))
-    .map(call => call.index)
-  const command = rows.findLastIndex(row => row.role === 'user' && COMMAND_ROW.test(row.text) && WRAP_UP_COMMAND.test(row.text))
-  const began = Math.max(command, ...loaded)
+  const began = Math.max(-1, ...loadedAt(rows, WRAP_UP))
   if (began < 0) return false
   const saved = succeeded(rows, EPISODE_SAVES).find(call => call.index > began)?.index
   if (saved === undefined) return false

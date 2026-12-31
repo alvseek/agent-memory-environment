@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'claude-code/testing'
-import { awakeningsWithin, chooseCut, cutAgain, cutRows, isFromUser, isWrappedUp, landmark, maySave, openingEnd, saveNumber, withoutSaves, trimmed, turnStarts, type Cut, type Facts, type Row } from './rule'
+import { awakeningsWithin, chooseCut, cutAgain, cutRows, isFromUser, isSavingMemory, isWrappedUp, landmark, maySave, mayWait, openingEnd, saveNumber, withoutSaves, trimmed, turnStarts, type Cut, type Facts, type Row } from './rule'
 
 let id = 0
 const say = (role: 'user' | 'assistant', text: string): Row => ({ role, text, toolUses: [], handle: `h${id++}` })
@@ -349,5 +349,62 @@ describe('a conversation that was just wrapped up', () => {
     const again = [use('mcp__hermod__read_procedure', 'w2', { name: 'project-wrap-up' }), result('w2'),
       use('mcp__munnin__prepend_episode_entry', 's2', { uuid: 'u' }), result('s2', 10), done]
     expect(isWrappedUp([...wrapUp, ...talk('more'), say('user', 'wrap up again'), ...again])).toBe(true)
+  })
+})
+
+describe('while a procedure saves the memory', () => {
+  const load = (tool: string, input: object, text = '{"served":true}'): Row[] => {
+    const key = `l${id++}`
+    return [{ role: 'assistant', text: '', toolUses: [{ tool_use_id: key, tool, input: input as Record<string, unknown>, text }], handle: `h${id++}` }, result(key)]
+  }
+  const served = (name: string, text?: string) => load('mcp__munnin__read_procedure', { name }, text)
+  const save = () => load('mcp__munnin__create_episode', {}, '{}')
+  const ask = say('assistant', 'Two entries fit.\n\n**Append to one of these, or start a new episode?**')
+  const isSaving = (...rows: Row[][]) => isSavingMemory([...opening(), ...rows.flat()], [])
+
+  test('it is known by the call, whichever way it was loaded', async () => {
+    for (const name of ['project-wrap-up', 'wrap-up', 'update-project-memory', 'update-memory']) {
+      expect(isSaving([say('user', 'go')], served(name))).toBe(true)
+      expect(isSaving([say('user', 'go')], load('mcp__claude_ai_Hermod__read_procedure', { name }))).toBe(true)
+      expect(isSaving([say('user', 'go')], load('Skill', { skill: `hermod:${name}` }))).toBe(true)
+      for (const command of [`/mcp__hermod__${name}`, `/munnin:${name} (MCP)`, `/${name}`]) {
+        expect(isSaving([say('user', `<command-message>x</command-message>\n<command-name>${command}</command-name>`), say('user', '# Text')])).toBe(true)
+      }
+    }
+  })
+  test('other procedures, a file with that name, words, and a load that failed do not count', async () => {
+    for (const name of ['update-episodic', 'awaken-agent', 'my-wrap-up-notes']) expect(isSaving([say('user', 'go')], served(name))).toBe(false)
+    expect(isSaving([say('user', 'read it')], load('Read', { file_path: 'C:/procedures/wrap-up' }))).toBe(false)
+    expect(isSaving([say('user', 'explain wrap-up, /project-wrap-up and <command-name>/wrap-up</command-name>')])).toBe(false)
+    expect(isSaving([say('user', 'go')], served('wrap-up', '{"served": false, "name": "wrap-up"}'))).toBe(false)
+    expect(isSaving([say('user', 'go')], [call('mcp__munnin__read_procedure', 'bad'), result('bad', 10, true)])).toBe(false)
+  })
+  test('one from an earlier turn does not, however that turn ended', async () => {
+    const next = say('user', 'the next job')
+    for (const end of [say('assistant', 'Wrap-up complete.'), interrupted(), say('assistant', 'API Error: overloaded')]) {
+      expect(isSaving([say('user', 'go')], served('wrap-up'), [end, next])).toBe(false)
+    }
+    // Asked after it had saved: that is the end of it.
+    expect(isSaving([say('user', 'go')], served('wrap-up'), save(), [say('assistant', 'Shall I push?'), next])).toBe(false)
+  })
+  test('but the answer to its question goes on with it, also twice', async () => {
+    const asked = [say('user', 'go'), ...served('project-wrap-up'), ask]
+    expect(isSaving(asked, [say('user', 'the first')])).toBe(true)
+    expect(isSaving(asked, [say('user', 'the first'), ask, say('user', 'yes')])).toBe(true)
+    expect(isSaving(asked, [say('user', 'the first'), ...save(), say('assistant', 'done'), say('user', 'now the job')])).toBe(false)
+    expect(isSaving(asked, talk('<task-notification>'), [say('user', 'the job')])).toBe(false)
+  })
+  test('the noted request tells where the turn began when the rows alone do not', async () => {
+    const request = say('user', 'go')
+    const hook = say('user', 'Stop hook feedback: go on')
+    const rows = [...opening(), request, ...served('wrap-up'), say('assistant', 'done'), hook]
+    expect(isSavingMemory(rows, [request.handle!])).toBe(true)
+    // A process that died in the middle leaves a call without a result, and the next message looks like a part of it.
+    const next = say('user', 'the next job')
+    const died = [...opening(), request, ...served('wrap-up'), call('Read', 'never'), next]
+    expect(isSavingMemory(died, [next.handle!])).toBe(false)
+  })
+  test('80 is counted as the client counts its own level', async () => {
+    expect([mayWait(783_999, 1_000_000, 80), mayWait(784_000, 1_000_000, 80)]).toEqual([true, false])
   })
 })

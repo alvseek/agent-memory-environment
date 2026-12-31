@@ -10,12 +10,23 @@ The saving is done by a fork: a background copy of the conversation, with everyt
 |---|---|
 | Every message | Tells the agent its reply number. Every tenth also carries the instruction to recall the reasoning rules. |
 | Claude wants to compact, at 60% | There is no other trigger. It comes before one of Claude's requests: at the start of a reply, or in the middle of a job. The mod writes the older part to a file, checks the file, removes the part, which leaves about 30%, and starts a fork that saves it to Munnin with `update-episodic`. The job goes on. A short note stands where the part was. |
+| Claude wants to compact while a procedure saves the memory of the conversation | The trim waits until that turn ends, because the procedure needs to see all of it. At 80% it comes all the same. See [below](#while-a-wrap-up-runs). |
 | You type `/compact` | The same, at once. Below 30% it trims about half of the conversation. Text after `/compact` is not used. |
 | The save fails, or the fork crashes or skips it | The file stays. When no reply is running, also after Esc or an error, another fork saves the part from the file. If that fails too, the mod says so and tries again after each of your messages, typed or spoken through joro-voice. |
 | The trim is refused, for example because the file cannot be written | Nothing is removed. Claude asks again before its next request, and when the reply ends, the mod asks once more with a `/compact` of its own. If Claude Code did not take a trim, the same one is offered again, without a second save. |
 | A wrap-up has just finished | The mod does not ask for a refused trim, because the wrap-up saved it all. It goes by the calls: the wrap-up procedure was loaded and an episode saved after it. Your next message ends this. A part that still waits in a file is saved all the same. |
 | No fork can be started | Asks the agent in the conversation itself to save from the file, in a turn of its own, after a reply that ended normally. |
 | A session ends before that save | The file stays. The next conversation of the same agent in the same project saves it. Another agent only gets a notice. |
+
+### While a wrap-up runs
+
+A trim in the middle of a wrap-up would save the same part twice, and its "To file" list would come too late for the step that files such lists. So it waits for `project-wrap-up`, `wrap-up`, `update-project-memory` and `update-memory`, from the moment one of them is loaded: through a server's `read_procedure`, as a skill, or as a command. A file of that name, or the words in a message, do not count.
+
+- It waits until the turn ends. If the turn ends with a question to you before it has saved an episode, your answer goes on with it. The mod takes it for a question when the last line ends with a question mark; after any other end, the next message brings the trim.
+- After Esc or an error it does not wait any longer.
+- When it is over, the mod asks for no trim of its own. Your next message brings it.
+- A `/compact` that you type never waits.
+- That a procedure was loaded only to read it cannot be told. The trim then waits too, for that turn at most.
 
 **Workers of Einherjar's.** Einherjar sets `EINHERJAR_WORKER` to the kind of worker. Only an `ask` worker saves, as the agent it is. In any other the mod does nothing, also when it awakened an agent, and Claude compacts by itself.
 
@@ -86,6 +97,7 @@ To set the limits with it: `python setup-scripts/install_joro_context.py --trim-
 |---|---|---|
 | The size at which a conversation is trimmed | 60 | `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` in Claude's settings, and nowhere else |
 | `keep_percent`: what a trim aims to leave | 30 | `config.json` in the installed mod folder |
+| `wait_until_percent`: how far a conversation may grow while a wrap-up runs; counted like the first one | 80 | `config.json`, only when you want another value |
 | `data_folder`: where the files below are kept | `~/.joro/context` | `config.json` |
 
 Set the first two with the installer, as above; it refuses a pair that cannot work. An open conversation can take a new trim level at once, because Claude Code reads its settings again; `keep_percent` counts after a restart.
@@ -120,7 +132,7 @@ Get-ChildItem "$HOME\.joro\context\*\trims.log" | Sort-Object LastWriteTime | Se
 
 | `by` | Meaning |
 |---|---|
-| `mod` | The mod answered. `why` is `small enough`, `no safe cut`, that no agent awakened, that Claude asked ahead of time, or an error in its own words, such as a file that could not be written. `ms` is how long it took. |
+| `mod` | The mod answered. `why` is `small enough`, `no safe cut`, `waits, because a procedure is saving the memory of this conversation`, that no agent awakened, that Claude asked ahead of time, or an error in its own words, such as a file that could not be written. `ms` is how long it took. |
 | `guard` | The mod gave no answer at all, most likely because it was not loaded. The guard refused, so that Claude's own summary does not replace the conversation. |
 | `client` | `not taken`: the mod had answered the trim before this one, and Claude Code left the conversation as it was. |
 
@@ -138,6 +150,7 @@ It reads the transcripts that Claude Code keeps anyway and shows what they would
 
 ## Known limits
 
+- A conversation that is above its level already when you ask for a wrap-up in your own words is trimmed at once, because no procedure is loaded yet. As a command, the wrap-up is known from the start, and the trim waits.
 - Images, and files that a message attached with `@`, are not in the file of a part. The fork that starts with the trim still sees them, so they are lost only when that save fails and the part is saved from its file.
 - With two agents in one conversation, the mod treats the first as the owner when it looks for unsaved parts of earlier conversations.
 - A turn that awakens and then does a long job is protected whole, job included. Awaken in a message of its own.
