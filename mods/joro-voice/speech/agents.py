@@ -51,6 +51,7 @@ class Agent:
     platform: str = ""
     task: str = ""
     state: str = ""
+    caller: str = ""     # the session of the one agent that gave it all its tasks, if that is known
 
     @property
     def key(self):
@@ -71,7 +72,7 @@ class Agent:
 def _agent(connector, given):
     if not isinstance(given, dict) or not isinstance(given.get("id"), str) or not given["id"]:
         return None
-    texts = {name: given[name] for name in ("platform", "task", "state") if isinstance(given.get(name), str)}
+    texts = {name: given[name] for name in ("platform", "task", "state", "caller") if isinstance(given.get(name), str)}
     return Agent(connector, given["id"], _one_line(given.get("name") or "", _NAME_MOST), **texts)
 
 

@@ -150,7 +150,7 @@ class TalksTests(unittest.TestCase):
             self.reach.told.clear()
         self.assertEqual([each["kind"] for each in self.page], ["talk", "part", "part", "over"])
         self.assertTrue(self.page[0]["is_asked"])
-        self.assertEqual(self.page[0]["talk"], {"id": "some-aa75", "name": "Unreal", "about": "build the arena", "is_home": False, "exchanges": [
+        self.assertEqual(self.page[0]["talk"], {"id": "some-aa75", "name": "Unreal", "about": "build the arena", "is_home": False, "caller": "", "asks": None, "exchanges": [
             {"number": 1, "at": 1798689900000, "parts": [{"who": "other", "text": "Build the arena."}, {"who": "tools", "calls": [{"name": "Bash", "text": "git status"}]},
                                                          {"who": "claude", "text": "The arena is half built."}]}]})
         self.assertEqual([(each["number"], each["index"], each["part"]["text"]) for each in self.page[1:3]], [(2, 0, "Bring me back, nothing to report."), (2, 1, "You are on your way.")])
@@ -203,12 +203,24 @@ class TalksTests(unittest.TestCase):
         self.says(1, "agent", "I push.")
         self.ask(text="Bash: git push \u202e", whole=False)
         self.hear("history_ready")
-        self.assertEqual(self.page[0]["talk"]["exchanges"][0]["parts"][1], {"who": "asks", "text": "Bash: git push <202E>"})
+        self.assertEqual(self.page[0]["talk"]["asks"], "Bash: git push <202E>")
+        self.says(2, "user", "Now?")                            # his words come after it, though he said them before
+        self.assertEqual([len(each["parts"]) for each in self.program._talks._talks["some", UNREAL["id"]].reading.talk()["exchanges"]], [1, 1])
         self.hear("question", question=None)
         self.hear("question", question=None)
-        self.assertEqual([each["part"] for each in self.page[1:]], [{"who": "asks", "text": ""}])
+        self.assertEqual([(each["kind"], each.get("text")) for each in self.page[1:]], [("part", None), ("asks", None)])
         self.ask(number="q2", text="Bash: x", **{"for": "show"})
-        self.assertEqual(len(self.page), 2)                     # that one is answered by somebody else
+        self.assertEqual(len(self.page), 3)                     # that one is answered by somebody else
+
+    def test_the_page_names_the_one_who_gave_it_its_tasks_when_that_is_home(self):
+        for caller, name in (("s1", "Admiral"), ("another", ""), ("", "")):
+            self.here({**UNREAL, "caller": caller})
+            self.with_page()
+            self.join()
+            self.program.read()
+            self.hear("history_ready")
+            self.assertEqual(self.page[0]["talk"]["caller"], name)
+            self.program.typed("/talk --switch home")
 
     def test_the_agent_brings_him_home_with_or_without_a_note(self):
         for report, asks_note, outcome in (("note", True, []), ("nothing", False, ["nothing"])):

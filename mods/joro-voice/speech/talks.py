@@ -303,7 +303,8 @@ class Talks:
             self._tell_page(change)
 
     def _ask_history(self, talk, is_asked):
-        talk.reading = said.Said(self._key[0], talk.agent)
+        home = self._agents.home
+        talk.reading = said.Said(self._key[0], talk.agent, home.name if home.id and talk.agent.caller == home.id else "")
         talk.reads_since = self._clock() if is_asked else None
         self._tell(self._key[0], {"kind": "history", "agent": self._key[1]})
 

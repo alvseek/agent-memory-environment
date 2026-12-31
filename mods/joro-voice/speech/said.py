@@ -18,16 +18,17 @@ def talk_id(connector, agent):
 
 
 class Said:
-    def __init__(self, connector, agent):
+    def __init__(self, connector, agent, caller=""):
+        """`caller`: the name of the one agent that gave it all its tasks, if that is known."""
         self.id = talk_id(connector, agent.id)
-        self._head = {"id": self.id, "name": agent.title, "about": agent.task if agent.name else "", "is_home": False}
+        self._head = {"id": self.id, "name": agent.title, "about": agent.task if agent.name else "", "is_home": False, "caller": caller}
         self._exchanges = []
         self._places = {}        # number: its exchange, its part, and which call of that part
-        self._question = None    # its exchange and part, while one is open
+        self._question = None    # the text of the open one
         self.is_whole = False    # all that was said before has come
 
     def talk(self):
-        return {**self._head, "exchanges": self._exchanges}
+        return {**self._head, "exchanges": self._exchanges, "asks": self._question}
 
     def take(self, message):
         """The change for the page, or None when the message does not have the agreed form."""
@@ -68,19 +69,12 @@ class Said:
         return self._change(exchange, part)
 
     def asks(self, text):
-        """What it asks him now, or None. An answered question goes from the page. None too when nothing changed."""
-        if self._question:
-            exchange, part = self._question
-            if part["text"] == (text or ""):
-                return None
-        elif text is None:
+        """What it asks him now, or None. The change for the page, or None when nothing changed. It is in no exchange, because it
+        comes sooner than the words before it, and because it stands at the end as long as it waits for him."""
+        if text == self._question:
             return None
-        else:
-            exchange, part = self._exchange(), {"who": "asks"}
-            exchange["parts"].append(part)
-        part["text"] = text or ""
-        self._question = (exchange, part) if text else None
-        return self._change(exchange, part)
+        self._question = text
+        return {"kind": "asks", "id": self.id, "text": text}
 
     def _exchange(self, at=None, is_new=False):
         if is_new or not self._exchanges:

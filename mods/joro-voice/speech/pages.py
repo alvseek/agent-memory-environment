@@ -1,10 +1,11 @@
 """The talks as he reads them: kept in a file each, and told to the open page at once.
 
-A talk is {id, name, is_home, about, exchanges}. An exchange is what he said and everything until he says something else:
+A talk is {id, name, is_home, about, caller?, exchanges, asks?}. An exchange is what he said and everything until he says something else:
 {number, at?, time?, parts}, and hooks/reading.ts says what a part is. This passes them on as they are.
 
   {kind: "talk", talk, is_asked}                    a whole talk; `is_asked`: he pressed the key for it
   {kind: "part", id, first, number, at?, index, part}   one part is new or has changed; exchanges before `first` are gone
+  {kind: "asks", id, text}                          what the agent asks him now, or null; it stands below everything
   {kind: "over", id}                                he is not in this talk any more, so nothing new comes to its page
 
 The page (page/talk.js) reads the file when it opens, and gets the same two messages while voice is on. It changes
@@ -81,6 +82,10 @@ class Pages:
             elif message["kind"] == "over":
                 self._over.add(message["id"])
                 self._live.send(message)
+            elif message["kind"] == "asks":
+                if message["id"] in self._talks:
+                    self._talks[message["id"]]["asks"] = message["text"]
+                    self._live.send(message)
             elif message.get("id") in self._talks:
                 self._put(self._talks[message["id"]], message)
                 self._live.send(message)
@@ -150,7 +155,8 @@ class Pages:
             with self._changing:
                 due, self._due = self._due, {}
                 self._has_due.clear()
-                texts = {talk_id: f"talk({json.dumps(self._talks[talk_id])})\n" for talk_id in due}
+                # Without what is asked: whoever reads the file later could take it for open.
+                texts = {talk_id: f"talk({json.dumps({**self._talks[talk_id], 'asks': None})})\n" for talk_id in due}
             for talk_id, is_asked in due.items():
                 self._write_one(talk_id, texts[talk_id], is_asked)
 

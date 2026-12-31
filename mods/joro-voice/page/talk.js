@@ -7,7 +7,7 @@ const READING = '../../reading/' // beside the mod
 const LOOK_AGAIN_MS = 2000 // for voice, only while there is no connection
 
 const byId = id => document.getElementById(id)
-const [place, newest, state] = ['talk', 'newest', 'state'].map(byId)
+const [place, question, newest, state] = ['talk', 'asks', 'newest', 'state'].map(byId)
 
 function make(name, className, text) {
   const element = document.createElement(name)
@@ -157,9 +157,8 @@ function draw(element, part, exchange) {
   }
   element.hidden = part.text === ''
   if (!element.firstElementChild) element.append(make('span', 'label'), make('div', 'said'))
-  const who = part.who === 'you' ? `You ${part.isSpoken ? 'said' : 'typed'}` : { other: `Another agent to ${shown.name}`, asks: `${shown.name} asks for permission. Answer at the bar` }[part.who] ?? shown.name
+  const who = part.who === 'you' ? `You ${part.isSpoken ? 'said' : 'typed'}` : part.who === 'other' ? `${shown.caller || 'Another agent'} to ${shown.name}` : shown.name
   element.firstElementChild.textContent = [who, part === exchange.parts[0] && time(exchange), STATE[part.state]].filter(Boolean).join(' · ')
-  if (part.who === 'asks') return element.lastElementChild.replaceChildren(make('pre', '', part.text)) // as it is, never as Markdown
   fill(element.lastElementChild, part.text, part.who === 'you') // what he typed keeps its lines
 }
 
@@ -182,23 +181,36 @@ function forget(first) {
   if (first > 1 && !place.querySelector('.older')) place.prepend(make('p', 'older', shown.is_home ? 'Older exchanges are in the chat.' : 'Older exchanges are not shown.'))
 }
 
+/** What the agent asks him now, below everything, because it waits for him. */
+function ask(text) {
+  if (question.hidden ? !text : question.lastElementChild?.textContent === text) return
+  const follows = keep(() => {
+    question.hidden = !text
+    // The text as it is, never as Markdown.
+    question.replaceChildren(...(text ? [make('span', 'label', `${shown.name} asks for permission. Answer at the bar`), make('pre', '', text)] : []))
+  })
+  if (text && !follows) newest.hidden = false
+}
+
 /** The whole talk. The same one again changes only what differs. */
 function show(given) {
   const isNew = shown?.id !== given.id
   if (isNew) {
     place.replaceChildren()
     sections = new Map()
-    newest.hidden = true
+    newest.hidden = question.hidden = true
     if (id !== given.id) history.replaceState(null, '', `#${given.id}`)
     id = given.id
   }
-  const before = isNew ? '' : JSON.stringify(shown.exchanges)
+  const drawn = () => JSON.stringify([shown.caller, shown.exchanges])
+  const before = isNew ? '' : drawn()
   shown = given
   document.title = `${shown.name} · Joro`
   byId('who').textContent = shown.name
   byId('who').className = shown.is_home ? 'home' : ''
   byId('about').textContent = shown.about
-  if (JSON.stringify(shown.exchanges) === before) return
+  ask(shown.asks)
+  if (drawn() === before) return
   const follows = keep(() => {
     forget(shown.exchanges[0]?.number ?? 1)
     for (const exchange of shown.exchanges) exchange.parts.forEach((_, index) => drawPart(exchange, index))
@@ -248,12 +260,16 @@ function connect({ port, secret }) {
     if (message.kind === 'talk' && (message.is_asked || message.talk.id === id)) {
       show(message.talk)
       say('Live')
-    } else if (message.kind === 'over' && message.id === id) say(ELSEWHERE, true)
+    } else if (message.kind === 'over' && message.id === id) {
+      ask(null)
+      say(ELSEWHERE, true)
+    } else if (message.kind === 'asks' && message.id === id) ask(message.text)
     else if (message.kind === 'part' && message.id === id) part(message)
   }
   mine.onclose = () => {
     if (socket !== mine) return
     socket = undefined
+    if (shown) ask(null) // nobody tells any more whether it is still open
     say('Not live: voice is off', true)
     setTimeout(look, LOOK_AGAIN_MS)
   }

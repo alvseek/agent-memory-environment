@@ -532,20 +532,38 @@ class PageTests(Case):
         page.wait_for_selector("text=Home goes on.")
 
     def test_the_talk_of_another_agent_with_its_task_and_its_question(self):
-        given = talk([{"who": "other", "text": "Build **it**."}, claude("I begin.")], [you("How far?", isSpoken=True), {"who": "asks", "text": "Bash: rm **x**\n<b>y</b>"}], id="unreal-1", name="Unreal", is_home=False)
+        given = talk([{"who": "other", "text": "Build **it**."}, claude("I begin.")], [you("How far?", isSpoken=True)], id="unreal-1", name="Unreal", is_home=False)
+        given["asks"] = "Bash: rm **x**\n<b>y</b>"
         made, page = self.start(given)
         self.assertEqual(page.locator(".label").all_inner_texts()[0].split(" · ")[0], "Another agent to Unreal")
         self.assertEqual(page.locator(".asks .label").inner_text(), "Unreal asks for permission. Answer at the bar")
         self.assertEqual(page.locator(".asks pre").inner_text(), "Bash: rm **x**\n<b>y</b>")
-        made.told(news(2, 1, {"who": "asks", "text": ""}, id="unreal-1"))
+        self.assertNotIn("rm **x**", self.stored("unreal-1"))               # in the file it would look open for ever
+        painted = lambda: page.evaluate("""[...document.querySelectorAll('main article')].filter(each => each.offsetParent)
+            .sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top).map(each => each.innerText.split('\\n').at(-1))""")
+        self.assertEqual(painted(), ["Build it.", "I begin.", "How far?", "<b>y</b>"])
+        # It came before the words that led to it, and stays at the end when they come: a new exchange, a reply, a longer one.
+        made.told(news(3, 0, you("And now?"), id="unreal-1"))
+        made.told(news(3, 1, claude("I remove"), id="unreal-1"))
+        made.told(news(3, 1, claude("I remove the log."), id="unreal-1"))
+        drawn(page, "document.body.innerText.includes('the log.')")
+        self.assertEqual(painted()[-3:], ["And now?", "I remove the log.", "<b>y</b>"])
+        self.assertLess(self.rest(page), 2)                                # he sits at the bottom, and sees it
+        self.assertTrue(page.evaluate("(({ bottom }) => bottom <= innerHeight)(document.querySelector('#asks').getBoundingClientRect())"))
+        made.told({"kind": "asks", "id": "unreal-1", "text": None})
         drawn(page, "document.querySelector('.asks').hidden")
+        made.told({"kind": "asks", "id": "unreal-1", "text": "Bash: ls"})
+        drawn(page, "!document.querySelector('.asks').hidden")
         made.told({"kind": "over", "id": "unreal-1"})                       # he left it
         over = "document.querySelector('#state').textContent === 'Not live: voice is not in this talk now'"
         drawn(page, over)
+        self.assertTrue(page.evaluate("document.querySelector('.asks').hidden"))
         page.reload()
         drawn(page, over)
         self.assertIn("I begin.", self.text(page))
+        given["caller"] = "Admiral"
         made.told(whole(given))                                            # and is there again
+        drawn(page, "document.querySelector('.label').textContent.startsWith('Admiral to Unreal')")
         drawn(page, "document.querySelector('#state').textContent === 'Live'")
 
     def test_a_talk_that_is_gone_or_has_no_name(self):
@@ -564,7 +582,7 @@ class PageTests(Case):
         # The time of the page's clock when the new text has been painted.
         page.evaluate("""() => { window.seen = {}
           new MutationObserver(() => {
-            const text = document.querySelector('main').lastElementChild.textContent, found = /Number (\\d+)\\./.exec(text)
+            const text = document.querySelector('#talk').lastElementChild.textContent, found = /Number (\\d+)\\./.exec(text)
             if (found && !(found[1] in seen)) requestAnimationFrame(() => setTimeout(() => { seen[found[1]] ??= performance.timeOrigin + performance.now() }))
           }).observe(document.querySelector('main'), { childList: true, subtree: true, characterData: true }) }""")
         waits = []
