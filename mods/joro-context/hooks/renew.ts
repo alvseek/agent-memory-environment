@@ -1,5 +1,5 @@
 import { savedAnswer } from './allow'
-import { AWAKENED_AGAIN, awakeningsOf, awakeningTurns, isAwakening, isByUser, isPointer, isResult, placeOf, splitting, type Row, type WrapUp } from './rule'
+import { AWAKENED_AGAIN, agentsOf, awakeningsOf, awakeningTurns, isAwakening, isByUser, isPointer, isResult, placeOf, splitting, type Row, type WrapUp } from './rule'
 import { sameInput } from './sources'
 
 // After a wrap-up the awakening is out of date: which rows of it go, and what
@@ -31,7 +31,7 @@ export const isRenewed = (rows: readonly Row[]) => rows.some(row => row.toolUses
  * What a fresh awakening of the agent that wrapped up replaces. Undefined when
  * there is nothing old, or when another agent awakened in the same turn.
  */
-export function renewalOf(rows: readonly Row[], wrapUp: Pick<WrapUp, 'id' | 'agent' | 'before'>): Renewal | undefined {
+export function renewalOf(rows: readonly Row[], wrapUp: Pick<WrapUp, 'id' | 'agent' | 'before'>, mine: readonly string[] = agentsOf(rows).mine): Renewal | undefined {
   const old = awakeningsOf(rows, wrapUp.agent)
   if (old.length === 0 || old.some(({ use }) => !wrapUp.before.includes(use.tool_use_id))) return undefined
   // Only what the wrap-up saved may go, and no call without its result.
@@ -42,25 +42,25 @@ export function renewalOf(rows: readonly Row[], wrapUp: Pick<WrapUp, 'id' | 'age
   const groups: Group[] = []
   const seen = new Set<string>()
   let isMine = false
-  for (const turn of awakeningTurns(rows)) {
-    const awakens = rows.slice(turn.start, turn.to).flatMap(row => row.toolUses.filter(isAwakening))
-    const mine = old.filter(({ index }) => index >= turn.start && index < turn.to)
+  for (const turn of awakeningTurns(rows, mine)) {
+    const awakens = rows.slice(turn.start, turn.to).flatMap(row => row.toolUses.filter(use => isAwakening(use) && mine.includes(String(use.input.domain))))
+    const own = old.filter(({ index }) => index >= turn.start && index < turn.to)
     // A turn that awakens nobody continues the one before it.
-    if (awakens.length > 0) isMine = mine.length > 0
+    if (awakens.length > 0) isMine = own.length > 0
     if (!isMine || turn.start >= end) continue
     if (awakens.some(use => String(use.input.domain) !== wrapUp.agent)) return undefined
     const all = Array.from({ length: Math.min(turn.to, end) - turn.from }, (_, n) => turn.from + n)
     const isMade = isRenewed(rows.slice(turn.start, turn.to))
     const isHis = (index: number) => index <= turn.start || (isMade && rows[index]!.role === 'user' && !isResult(rows[index]!))
     const gone = all.filter(index => !isHis(index))
-    if (mine.length === 0) {
+    if (own.length === 0) {
       const group = groups.at(-1)!
       group.gone.push(...gone)
       group.later.push(turn.start)
       if (turn.from < turn.start) group.gone.push(...all.filter(index => index < turn.start))
       continue
     }
-    const calls = mine.map(({ use }) => ({ tool: use.tool, input: use.input })).filter(call => {
+    const calls = own.map(({ use }) => ({ tool: use.tool, input: use.input })).filter(call => {
       const key = `${call.tool} ${sameInput(call.input)}`
       return !seen.has(key) && seen.add(key)
     })

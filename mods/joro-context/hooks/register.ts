@@ -1,6 +1,6 @@
 import type { EngineInterface, Register, SessionCompactInput, SessionCompactResult, SessionMessage } from 'claude-code'
 import {
-  awakenings, awakeningsWithin, CHECKPOINT, chooseCut, cutAgain, cutRows, guessed, isFromUser, isOutdated, isSavingMemory, isWrappedUp, KEEP, landmark, lastWrapUp, length, openingEnd, maySave, mayWait, placeOf, saveNumber, trimmed, turnStarts, WAIT_UNTIL, WAITING, withoutSaves, type Choice, type Cut, type WrapUp,
+  agentsOf, awakenings, awakeningsWithin, CHECKPOINT, chooseCut, cutAgain, cutRows, guessed, isFromUser, isOutdated, isSavingMemory, isWrappedUp, KEEP, landmark, lastSave, lastWrapUp, length, openingEnd, maySave, mayWait, notRecognised, placeOf, saveNumber, trimmed, turnStarts, WAIT_UNTIL, WAITING, withoutSaves, type Choice, type Cut, type WrapUp,
 } from './rule'
 import { askRules, episodesIn, isEinherjarsRule, isNeeded, ownFile, place, savedAnswer, settled } from './allow'
 import { isHisText, isRenewed, renewalOf, renewed, type Call } from './renew'
@@ -32,6 +32,8 @@ type Memory = {
   agent: string
   /** Every agent that awakened here; the first is `agent`. */
   agents: string[]
+  /** Its own agent and those that the user asked for, as the last trim saw them. */
+  joined?: string[]
   cwd: string
   replies: number
   parts: Part[]
@@ -106,6 +108,10 @@ type Session = {
   isRetrying: boolean
   /** What the trim that runs now did about an awakening from before a wrap-up, for the log. */
   awakening: string | undefined
+  /** Why what looks like a wrap-up is not taken for one, for the log. */
+  unrecognised: string | undefined
+  /** Why the awakening of another agent stays, for the log. */
+  others: string | undefined
   /** The calls of a fresh awakening that run now: the user approved the same ones the first time. */
   renewing: readonly Call[]
   hasJustAwakened: boolean
@@ -209,17 +215,17 @@ const wasNotTaken = ({ offered }: Memory, rows: readonly SessionMessage[]) =>
   offered !== undefined && rows.some(row => row.handle !== undefined && offered.includes(row.handle))
 
 /** Adds a line to this session's log. Never throws, and never holds up a trim for long: a trim matters more than its log. */
-async function note($: Engine, line: Pick<TrimLine, 'result' | 'by' | 'asked' | 'why' | 'awakening'>) {
+async function note($: Engine, line: Pick<TrimLine, 'result' | 'by' | 'asked' | 'why' | 'awakening' | 'wrapUp' | 'others'>) {
   const write = async () => {
     const now = Date.now()
     const { context } = await $.session.usage()
     const folder = await settings($).then(({ folder }) => folder, () => usualFolder($))
     const path = `${folder}/${await $.session.id()}/trims.log`
     const log = (await $.fs.exists(path)) ? await $.fs.read(path) : ''
-    const { result, by, asked, why, awakening } = line
+    const { result, by, asked, why, awakening, wrapUp, others } = line
     await $.fs.write(path, withLine(log, {
       at: new Date(now).toISOString(), result, by, ...(asked && { asked }), tokens: context.tokens ?? null,
-      ...(by === 'mod' && askedAt !== undefined && { ms: now - askedAt }), ...(why !== undefined && { why }), ...(awakening && { awakening }),
+      ...(by === 'mod' && askedAt !== undefined && { ms: now - askedAt }), ...(why !== undefined && { why }), ...(awakening && { awakening }), ...(wrapUp && { wrapUp: `not recognised: ${wrapUp}` }), ...(others && { others }),
     }))
   }
   await Promise.race([write(), $.clock.sleep(1000)]).catch(error => debug($, `joro-context: trims.log, ${errorText(error)}`))
@@ -286,7 +292,7 @@ async function openSession($: Engine, id: string): Promise<Session> {
   return {
     id, memory, replies: memory?.replies ?? 0, request: [], repeated: [], isMidJob: false, keptTexts: new Set(), isRequestOver: true, isTurnRunning: false,
     saves: [], savedBy: new Map(), ended: new Set(), hasAsked: false, isLooking: false, isCheckpointTurn: false,
-    savedInTurn: undefined, onlySaving: undefined, isTrimDue: false, isRetrying: false, awakening: undefined, renewing: [], hasJustAwakened: false,
+    savedInTurn: undefined, onlySaving: undefined, isTrimDue: false, isRetrying: false, awakening: undefined, unrecognised: undefined, others: undefined, renewing: [], hasJustAwakened: false,
   }
 }
 
@@ -526,11 +532,11 @@ async function wholeAnswer($: Engine, { tool, input }: Call, signal: AbortSignal
  * The conversation with a fresh awakening where the one from before the last
  * wrap-up stood: every half of it, or undefined and everything as it was.
  */
-async function awakenAgain($: Engine, s: Session, rows: readonly SessionMessage[], room: number) {
+async function awakenAgain($: Engine, s: Session, rows: readonly SessionMessage[], room: number, mine: readonly string[]) {
   const { wrapUp, arrivals } = s.memory!
   if (!wrapUp || !isOutdated(rows, wrapUp)) return undefined
   if (!(await settings($)).renews) return void (s.awakening = 'kept: renewing is switched off')
-  const renewal = renewalOf(rows, wrapUp)
+  const renewal = renewalOf(rows, wrapUp, mine)
   if (!renewal) return void (s.awakening = 'kept: another agent awakened in the same turn')
   const stop = new AbortController()
   s.renewing = renewal.calls
@@ -559,7 +565,13 @@ async function trim($: Engine, s: Session, all: readonly SessionMessage[], asked
   const isMidJob = s.isTurnRunning // now, because Esc can end the turn while this waits
   const [{ keep, waitUntil }, size] = [await settings($), await sizes($, all)]
   if (asked === undefined && mayWait(size.tokens, size.window, waitUntil) && isSavingMemory(all, s.isRequestOver ? [] : s.request)) return { why: WAITING }
-  const found = lastWrapUp(all, memory.agents)
+  const { mine, unsure } = agentsOf(all, memory.arrivals, memory.joined)
+  memory.joined = mine.filter(agent => !unsure.includes(agent)) // his words may go with this trim
+  s.others = unsure.length > 0 ? `kept: it is not certain whether the user asked for the awakening of ${unsure.join(', ')}` : undefined
+  const save = lastSave(all)
+  const file = savedAnswer(save?.text ?? '')
+  const answer = file ? await $.fs.read(file).catch(() => undefined) : undefined
+  const found = lastWrapUp(all, mine, answer)
   if (found && found.id !== memory.wrapUp?.id) {
     const { id, episode, agent, before } = found
     const at = memory.savedAt?.[id]
@@ -567,24 +579,25 @@ async function trim($: Engine, s: Session, all: readonly SessionMessage[], asked
     delete memory.savedAt
     memory.episode = episode
   }
+  s.unrecognised = notRecognised(all, mine, memory.wrapUp?.id, answer)
   // An earlier trim may have taken the call that loaded the procedure, and left the save.
   const wrapUp = memory.wrapUp && placeOf(all, memory.wrapUp.id)
 
   // The client did not take the last trim. Its part has its file and its save, so the same cut is offered again.
-  const again = memory.offered && cutAgain(all, memory.offered)
+  const again = memory.offered && cutAgain(all, memory.offered, mine)
   if (again) return without($, s, all, again, await nowRemoved($, memory, all, cutRows(all, again)))
 
   s.isMidJob = isMidJob
-  const facts = { keep, ...size, request: s.request, isTyped: asked === 'user' }
+  const facts = { keep, ...size, request: s.request, isTyped: asked === 'user', mine }
   const plain = chooseCut(all, facts)
   if ('why' in plain && plain.why !== 'no safe cut') return plain
-  const fresh = await awakenAgain($, s, all, (size.window * keep) / 100)
+  const fresh = await awakenAgain($, s, all, (size.window * keep) / 100, mine)
   const whole = fresh?.rows ?? all
   let choice = plain
   if (fresh) {
     const long = (some: readonly SessionMessage[]) => some.reduce((sum, row) => sum + length(row), 0)
     choice = chooseCut(whole, { ...facts, tokens: size.fixed + (Math.max(size.tokens - size.fixed, 0) * long(whole)) / Math.max(long(all), 1) })
-    const end = openingEnd(whole)!
+    const end = openingEnd(whole, mine)!
     if ('why' in choice) choice = { from: end, to: end, kept: [] } // the old awakening was enough
     memory.wrapUp!.renewedAt = await now($)
     s.awakening = 'renewed'
@@ -638,10 +651,10 @@ async function trim($: Engine, s: Session, all: readonly SessionMessage[], asked
 
   // Last, so that a trim that fails before has no save running, and the next one does not save the same part again.
   // The client has trimmed nothing yet, so the fork still holds what is about to go.
-  const from = Math.min(openingEnd(all)!, all.indexOf(gone[0]!))
+  const from = Math.min(openingEnd(all, mine)!, all.indexOf(gone[0]!))
   const after = wrapUp && wrapUp.row >= from ? landmark(all, wrapUp.call) : undefined
   const what = {
-    before: landmark(all, next), ...(after && { after }), awakenings: awakeningsWithin(all, after ? wrapUp!.row : from, next),
+    before: landmark(all, next), ...(after && { after }), awakenings: awakeningsWithin(all, after ? wrapUp!.row : from, next, mine),
     hasSaves: said.length < gone.length,
   }
   const isSaving = await startFork($, s, newSave(memory, [part]), what)
@@ -914,15 +927,15 @@ export const register: Register = on => {
     }
     const asked = isAuto ? undefined : s.isRetrying ? 'mod' : 'user'
     if (wasNotTaken(s.memory, e.messages)) await note($, { result: 'not taken', by: 'client', why: 'the client left the conversation as it was after the last trim' })
-    s.awakening = undefined
+    s.awakening = s.unrecognised = s.others = undefined
     const done = await orAsBefore(s, () => trim($, s, e.messages, asked))
     if ('why' in done) {
       if (done.why !== 'small enough' && done.why !== WAITING) s.isTrimDue ||= asked !== 'user'
-      await note($, { result: 'refused', by: 'mod', asked, why: done.why, awakening: s.awakening })
+      await note($, { result: 'refused', by: 'mod', asked, why: done.why, awakening: s.awakening, wrapUp: s.unrecognised, others: s.others })
       return { skip: asked === 'user' ? nothingToTrim(done.why as Exclude<typeof done.why, typeof WAITING>) : `joro-context: ${done.why}` }
     }
     s.isTrimDue = false
-    await note($, { result: 'trimmed', by: 'mod', asked, awakening: s.awakening })
+    await note($, { result: 'trimmed', by: 'mod', asked, awakening: s.awakening, wrapUp: s.unrecognised, others: s.others })
     return done
   }).catch(async ($, e, next) => {
     debug($, `joro-context: ${errorText(next.error)}`)
