@@ -1,4 +1,4 @@
-"""Opens the conversation for reading, in VS Code when it is there."""
+"""Opens the conversation for reading: a web page in the browser, anything else in VS Code when it is there."""
 
 import os
 import subprocess
@@ -16,10 +16,10 @@ def command_for(program, path, environment):
 
 
 def open_file(program, path):
-    """`program` is VS Code's own; without one, Windows chooses."""
+    """`program` is VS Code's own, which would show the source of a web page. Without it, and for those, Windows chooses."""
     path = os.path.normpath(path)
     windows.let_another_come_forward()
-    if not program:
+    if not program or path.lower().endswith((".html", ".htm")):
         os.startfile(path)
         return
     command, environment = command_for(program, path, os.environ)

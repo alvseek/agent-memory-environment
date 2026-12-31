@@ -13,6 +13,7 @@ import threading
 import time
 import types
 import unittest
+from unittest import mock
 
 SPEECH = Path(__file__).resolve().parents[1] / "mods/joro-voice/speech"
 DRIVEN = Path(__file__).resolve().parent / "joro_voice/driven.py"
@@ -1630,6 +1631,16 @@ class EditorTests(unittest.TestCase):
             "PATH": "p", "ELECTRON_RUN_AS_NODE": "1", "VSCODE_PID": "7", "CLAUDE_CODE_SESSION_ID": "s", "NODE_OPTIONS": "x"})
         self.assertEqual(command, ["C:/Apps/Code.exe", "--reuse-window", "C:/x/a.md"])
         self.assertEqual(environment, {"PATH": "p"})
+
+    def test_a_web_page_goes_to_the_browser(self):
+        import editor
+        with mock.patch.object(editor.windows, "let_another_come_forward"), mock.patch.object(editor.os, "startfile") as start, \
+                mock.patch.object(editor.subprocess, "Popen") as run:
+            editor.open_file("C:/Apps/Code.exe", "C:/x/a.HTML")
+            start.assert_called_once_with("C:\\x\\a.HTML")
+            run.assert_not_called()
+            editor.open_file("C:/Apps/Code.exe", "C:/x/a.md")
+            self.assertEqual((start.call_count, run.call_count), (1, 1))
 
 
 class ProgramTests(unittest.TestCase):
