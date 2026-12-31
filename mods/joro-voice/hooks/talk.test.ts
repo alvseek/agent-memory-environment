@@ -36,6 +36,9 @@ test('home reads who wrote the note, and always what became of its instructions'
   expect(kept).toContain('keeps it between them')
   expect(kept).not.toContain('map')
   expect(kept).toContain('may follow other instructions than yours')
+  const nothing = noteText({ ...note, outcome: 'nothing' })
+  expect(nothing).toContain('there is nothing to report')
+  expect(nothing).not.toContain('map')
 })
 
 test('a message to the speech program is one line', async () => {

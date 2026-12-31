@@ -499,7 +499,7 @@ class PageTests(Case):
         self.assertEqual(page.inner_text("#state"), "Not live: voice is off")
         again = self.begin()
         self.assertNotEqual(again._live.port, port)
-        drawn(page, "document.querySelector('#state').textContent === 'Not live: voice is on in another conversation'")
+        drawn(page, "document.querySelector('#state').textContent === 'Not live: voice is not in this talk now'")
         again.told(whole(talk([you("Other")], id="ffff0000", name="Other")))     # not asked for, so it changes nothing here
         again.told(whole(talk([you("Hi"), claude("Hello.")], [you("Meanwhile")])))
         page.wait_for_selector("text=Meanwhile")
@@ -530,6 +530,23 @@ class PageTests(Case):
         drawn(page, "document.title === 'Admiral · Joro'")
         page.reload()                                                        # it keeps its talk
         page.wait_for_selector("text=Home goes on.")
+
+    def test_the_talk_of_another_agent_with_its_task_and_its_question(self):
+        given = talk([{"who": "other", "text": "Build **it**."}, claude("I begin.")], [you("How far?", isSpoken=True), {"who": "asks", "text": "Bash: rm **x**\n<b>y</b>"}], id="unreal-1", name="Unreal", is_home=False)
+        made, page = self.start(given)
+        self.assertEqual(page.locator(".label").all_inner_texts()[0].split(" · ")[0], "Another agent to Unreal")
+        self.assertEqual(page.locator(".asks .label").inner_text(), "Unreal asks for permission. Answer at the bar")
+        self.assertEqual(page.locator(".asks pre").inner_text(), "Bash: rm **x**\n<b>y</b>")
+        made.told(news(2, 1, {"who": "asks", "text": ""}, id="unreal-1"))
+        drawn(page, "document.querySelector('.asks').hidden")
+        made.told({"kind": "over", "id": "unreal-1"})                       # he left it
+        over = "document.querySelector('#state').textContent === 'Not live: voice is not in this talk now'"
+        drawn(page, over)
+        page.reload()
+        drawn(page, over)
+        self.assertIn("I begin.", self.text(page))
+        made.told(whole(given))                                            # and is there again
+        drawn(page, "document.querySelector('#state').textContent === 'Live'")
 
     def test_a_talk_that_is_gone_or_has_no_name(self):
         page = self.open((self.root / "mod/page/talk.html").as_uri() + "#gone", is_live=False)

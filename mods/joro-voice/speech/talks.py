@@ -12,10 +12,12 @@ import time
 import agents
 import cache
 import progress
+import said
 import words
 
 AT_HOME = (agents.HOME, "")
 JOINED_IN = 5.0          # seconds
+HISTORY_IN = 10.0        # until a talk that does not come is given up
 RETURNED_IN = 10.0       # after he left: a connector tells at once what became of his words
 UNANSWERED = 2.0         # until words that a connector says nothing about are shown as not there yet
 MOST_CHOICES = 9
@@ -25,6 +27,7 @@ _TASK_MOST = 16
 
 HOW = "Write /talk --switch claude, then an id or a name. /talk --switch home brings you back"
 MOST_NAMED = 6
+LAST_MOST = 120          # signs of the last thing that an agent said, after it brought him home
 
 
 @dataclass(frozen=True)
@@ -49,6 +52,10 @@ class Talk:
     has_replied: bool = False    # in the turn that runs
     prompt_cache: cache.Cache | None = None  # None: when its last request went out is not known
     asked: float | None = None   # when the newest request of this turn went out, if that was told
+    is_cache_told: bool = False  # by the connector itself, so nothing is concluded from its work
+    has_nothing: bool = False    # he said that there is nothing to report
+    reading: object = None       # what was said here, for the page; see said.Said
+    reads_since: float | None = None     # he pressed the key, and the talk has not come yet
 
 
 @dataclass(frozen=True)
@@ -89,10 +96,12 @@ class Talks:
 
     `tell(connector, message)` reaches a connector, and `tell_home(message)` the conversation at home. `give_back(words, why)` gets words that did not get in, and
     `open_page(path)` a page to show. `lifetimes` are the minutes that a prompt cache lives, by platform.
+    `tell_page(message)` tells the page for reading what pages.py describes, and `is_kept(id)` whether he has read this talk there before.
     """
 
-    def __init__(self, view, clock, tell, tell_home, give_back, open_page, lifetimes=None, wall=time.time):
-        self._lifetimes, self._wall = lifetimes or {}, wall
+    def __init__(self, view, clock, tell, tell_home, give_back, open_page, lifetimes=None, wall=time.time, tell_page=lambda message: None,
+                 is_kept=lambda talk: False):
+        self._lifetimes, self._wall, self._tell_page, self._is_kept = lifetimes or {}, wall, tell_page, is_kept
         self._view, self._clock, self._tell, self._tell_home, self._give_back, self._open = view, clock, tell, tell_home, give_back, open_page
         self._agents = agents.Agents()
         self._talks = {AT_HOME: Talk()}
@@ -197,6 +206,8 @@ class Talks:
     def _requested(self, talk, now):
         """A connector tells no time, but each request as it goes out, if it knows. One that nothing answered has renewed nothing.
         One that was answered and not told makes the older time wrong, so then nobody knows it."""
+        if talk.is_cache_told:
+            return
         if now in ("began", "asked"):
             talk.asked = self._wall() if now == "asked" else None
         elif now in ("thinks", "writes", "wants", "tool", "answer", "refusal"):
@@ -228,6 +239,9 @@ class Talks:
         elif kind == "note":
             self._heard_note(key, message)
         elif kind == "refused":
+            if message.get("to") == "history":
+                self._no_history(key, message)
+                return
             if message.get("to") == "join" and self._joining and self._joining[0] == key:
                 self._joining = None
                 self._tell_who_asked(False, f"It was refused: {message.get('why', '')}")
@@ -248,12 +262,68 @@ class Talks:
             self._show()
             if not self._talks[key].work.is_running and self._held:
                 self._say(self._take_held(), "ask")      # its turn is over, so there is nothing left to choose
+        elif kind == "cache":
+            self._heard_cache(self._talks[key], message)
+        elif kind in ("said", "history_ready"):
+            self._heard_said(self._talks[key], message)
+        elif kind == "go_home":
+            self._brought_home(self._talks[key], message)
         elif kind == "page_ready":
             path = Path(str(message.get("path", "")))
             if path.suffix.lower() in PAGES and path.is_absolute():
                 self._open(str(path))
             else:
                 self.note("The page could not be opened: it is no page")
+
+    def _heard_cache(self, talk, message):
+        at, lifetime = (value if isinstance(value, (int, float)) else None for value in (message.get("at"), message.get("lifetime")))
+        if at is not None:
+            talk.prompt_cache, talk.is_cache_told = cache.Cache(at / 1000, lifetime), True
+            self._show()
+
+    # ---- the page of a talk ------------------------------------------------------------------
+    def _heard_said(self, talk, message):
+        reading = talk.reading
+        if not reading:
+            return
+        if message["kind"] == "said":
+            change = reading.take(message)
+            if change and reading.is_whole:
+                self._tell_page(change)
+        else:
+            self._ask_on_page(talk)
+            reading.is_whole, is_asked, talk.reads_since = True, talk.reads_since is not None, None
+            self._tell_page({"kind": "talk", "is_asked": is_asked, "talk": reading.talk()})
+
+    def _ask_on_page(self, talk):
+        """The question that he answers is there too, whole, because the bar can be too small for it."""
+        asked = self._agents.question(self._key)
+        change = talk.reading and talk.reading.asks(asked.text if asked and asked.is_his else None)
+        if change and talk.reading.is_whole:
+            self._tell_page(change)
+
+    def _ask_history(self, talk, is_asked):
+        talk.reading = said.Said(self._key[0], talk.agent)
+        talk.reads_since = self._clock() if is_asked else None
+        self._tell(self._key[0], {"kind": "history", "agent": self._key[1]})
+
+    def _no_history(self, key, message):
+        talk = self._talks.get(key)
+        if key != self._key or not talk or not talk.reading or talk.reading.is_whole:
+            return
+        is_asked, talk.reading, talk.reads_since = talk.reads_since is not None, None, None
+        if is_asked and message.get("code") == "older":
+            self._tell(key[0], {"kind": "page", "agent": key[1]})
+        elif is_asked:
+            self.note(str(message.get("why", "")))
+
+    def _brought_home(self, talk, message):
+        """The agent did what he asked for. Not when he has begun something new there meanwhile."""
+        if self._held or self._view.listening or self._view.is_writing or any(out[0] == self._key for out in self._out.values()):
+            self.note(f"You stay with {talk.agent.title}, because you went on. Say back to {self._home_name()} when you want to go.")
+            return
+        talk.has_nothing = message.get("report") == "nothing"
+        self._go_home(progress.short(f"{talk.agent.title}: {talk.reply}" if talk.reply else f"{talk.agent.title} brought you back.", LAST_MOST), is_there=True)
 
     def _after_agents(self):
         """An agent may have closed that he is with, that he is about to join, or that is on the list."""
@@ -266,6 +336,8 @@ class Talks:
             self._go_home(f"{self._talks[self._key].work.who} has closed.")
         for number in [number for number, (writer, _) in self._notes.items() if not self._agents.get(writer.key)]:
             self._report(self._notes.pop(number)[0], "none")
+        if self._key != AT_HOME:
+            self._ask_on_page(self._talks[self._key])
         for number in [number for number, out in self._out.items() if not self._agents.get(out[0])]:
             self._come_back(number, "That agent has closed.")          # he had left it already
         self._show()
@@ -371,6 +443,8 @@ class Talks:
         self._talks[key] = Talk(agent, progress.Progress(progress.short(agent.title, progress.WHO_MOST), is_home=False))
         self._show(said="", note=f"{self._home_name()} switched you to {agent.title}." if self._asked_by_home else "")
         self._tell_who_asked(True, f"The user talks to {agent.title} now, and the bar shows it. What they say next goes there and not to you.")
+        if self._gives_history() and self._is_kept(said.talk_id(*key)):
+            self._ask_history(self._talks[key], is_asked=False)      # the page may still be open, and goes on
 
     def _give_up_joining(self, why):
         (connector, agent), self._joining = self._joining[0], None
@@ -383,14 +457,16 @@ class Talks:
         (connector, agent), talk = self._key, self._talks[self._key]
         # Words that wait there come back. Of others nobody knows yet whether the agent has them.
         has_talked = talk.has_talked or any(out[0] == self._key and not out[3] for out in self._out.values())
-        is_asked = is_there and has_talked and not talk.is_private and "note" in self._can.get(connector, ())
+        is_asked = is_there and has_talked and not talk.is_private and not talk.has_nothing and "note" in self._can.get(connector, ())
         number = {"id": str(next(self._numbers))} if is_asked else {}
         if is_there:
             self._tell(connector, {"kind": "leave", "agent": agent, "note": is_asked, **number})
         if is_asked:
             self._notes[number["id"]] = talk.agent, self._clock() + NOTE_IN
         elif has_talked:
-            self._report(talk.agent, "private" if talk.is_private else "none")
+            self._report(talk.agent, "private" if talk.is_private else "nothing" if talk.has_nothing else "none")
+        if talk.reading:
+            self._tell_page({"kind": "over", "id": talk.reading.id})
 
     def _report(self, agent, outcome, text="", changed=None):
         self._tell_home({"kind": "note", "from": agent.title, "agent": agent.id, "platform": agent.platform, "outcome": outcome, "text": text, "changed": changed})
@@ -535,8 +611,19 @@ class Talks:
         """Whether the page is that of another agent, which was asked for it."""
         if self._key == AT_HOME:
             return False
-        self._tell(self._key[0], {"kind": "page", "agent": self._key[1]})
+        talk = self._talks[self._key]
+        if not self._gives_history():
+            self._tell(self._key[0], {"kind": "page", "agent": self._key[1]})
+        elif not talk.reading:
+            self._ask_history(talk, is_asked=True)
+        elif talk.reading.is_whole:
+            self._tell_page({"kind": "talk", "is_asked": True, "talk": talk.reading.talk()})
+        elif talk.reads_since is None:
+            talk.reads_since = self._clock()
         return True
+
+    def _gives_history(self):
+        return "said" in self._can.get(self._key[0], ())
 
     def stops(self):
         """He ends what the agent does. Whoever began that has to know."""
@@ -553,6 +640,10 @@ class Talks:
             elif now > until:
                 del self._notes[number]
                 self._report(writer, "none")
+        talk = self._talks[self._key]
+        if talk.reads_since is not None and now - talk.reads_since > HISTORY_IN:
+            talk.reading = talk.reads_since = None
+            self.note("This agent did not give its conversation to read. Press the key to try again.")
         if self._joining and now > self._joining[1]:
             self._give_up_joining("That agent did not answer. You are where you were.")
         for number in [number for number, out in self._out.items() if out[0] != self._key and now - out[2] > RETURNED_IN]:

@@ -86,7 +86,7 @@ class Connector:
         if self._is_closing:
             self._end("")
         self._late.start()
-        self.tell({"kind": "hello", "protocol": PROTOCOL})
+        self.tell({"kind": "hello", "protocol": PROTOCOL, "can": ["go_home"]})
         self._read()
         self._late.cancel()
         self._process.kill()     # its output is closed, so nothing can come from it any more

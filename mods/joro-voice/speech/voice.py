@@ -81,7 +81,7 @@ class Conversation:
         self._send, self._bridge, self._view, self._options, self._clock = send, there, view, options, clock
         self._reach = reach               # the other agents; see connectors.Connectors
         self._talks = talks.Talks(view, clock, lambda *said: reach.tell(*said) if reach else None, send, self._give_back, self._open,
-                                  options.cache_minutes, wall)
+                                  options.cache_minutes, wall, self._tell_page, lambda talk: bool(self.pages) and self.pages.is_kept(talk))
         self._session = ""
         self._posts = []
         self.control = None
@@ -140,10 +140,13 @@ class Conversation:
                 self._keep(text, _UNKNOWN)
             self._show(note=str(message.get("why", "")))
         elif kind in ("talk", "part"):
-            if not self.pages and message.get("is_asked"):
-                self.pages = self.open_pages()       # it could not start before
-            if self.pages:
-                self.pages.told(message)
+            self._tell_page(message)
+
+    def _tell_page(self, message):
+        if not self.pages and message.get("is_asked"):
+            self.pages = self.open_pages()       # it could not start before
+        if self.pages:
+            self.pages.told(message)
 
     def _open(self, path):
         try:

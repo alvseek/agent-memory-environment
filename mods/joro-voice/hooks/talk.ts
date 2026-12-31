@@ -9,7 +9,7 @@ import type { Exchange, Part } from './reading'
  */
 export type Note = {
   kind: 'note'; from: string; agent: string; platform: string
-  outcome: 'note' | 'none' | 'private'; text: string; changed: string[] | null
+  outcome: 'note' | 'none' | 'private' | 'nothing'; text: string; changed: string[] | null
 }
 
 /** A line from the speech program; speech/voice.py describes them all. */
@@ -107,7 +107,7 @@ function parse(text: string): FromSpeech | undefined {
     ((kind === 'heard' || kind === 'typed' || kind === 'draft') && isText(value.text) && value.text.trim() !== '' && isText(value.session_id)) ||
     (kind === 'switched' && isText(value.id) && typeof value.is_done === 'boolean' && isText(value.text)) ||
     (kind === 'note' && isText(value.from) && isText(value.agent) && isText(value.platform) && isText(value.text) &&
-      (value.outcome === 'note' || value.outcome === 'none' || value.outcome === 'private') &&
+      ['note', 'none', 'private', 'nothing'].includes(String(value.outcome)) &&
       (value.changed === null || (Array.isArray(value.changed) && value.changed.every(isText)))) ||
     (kind === 'stop' && (value.scope === 'reply' || value.scope === 'everything') && isText(value.session_id))
   return isKnown ? (value as FromSpeech) : undefined
@@ -134,6 +134,9 @@ export function noteText({ from, agent, platform, outcome, text, changed }: Note
   const head = `[note from ${from}] The user talked directly with this agent (${platform}, ${agent}) through the voice bar. They have left it, and it is yours again.`
   if (outcome === 'private') {
     return `${head} They talked, and the user keeps it between them, so do not ask for it. The agent may follow other instructions than yours now: if its work differs from them, ask the user.`
+  }
+  if (outcome === 'nothing') {
+    return `${head} They talked, and the user says that there is nothing to report. The agent brought them back.`
   }
   if (outcome === 'none') {
     return `${head} They talked, no note came. Nobody has said whether the user changed one of your instructions, so ask before you rely on them.`

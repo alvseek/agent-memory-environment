@@ -4,11 +4,14 @@ import json
 from pathlib import Path
 import sys
 import unittest
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent / "joro_voice"
 sys.path[:0] = [str(HERE.parents[1] / "mods/joro-voice/speech"), str(HERE)]
 import bar  # noqa: E402
+import agents  # noqa: E402
 import contract  # noqa: E402
+import said  # noqa: E402
 import settings  # noqa: E402
 import voice  # noqa: E402
 import words  # noqa: E402
@@ -121,6 +124,137 @@ class TalksTests(unittest.TestCase):
             self.reach.told.clear()
         self.assertEqual((self.reach.told, self.to_home(), self.view.agent), ([], [], "Admiral"))
 
+    # ---- the page of a talk, and the way home that the agent takes ----------------------------
+    def with_page(self, is_kept=False):
+        """What the page is told, by its kind and as it stands at that moment."""
+        self.page, self.program.pages = [], mock.Mock()
+        self.program.pages.told = lambda message: self.page.append(json.loads(json.dumps(message)))
+        self.program.pages.is_kept.return_value = is_kept
+        self.program.able("some", {"talk", "stop", "questions", "page", "note", "said"})
+
+    def says(self, number, who, text, **more):
+        self.hear("said", number=number, who=who, text=text, **more)
+
+    def test_the_conversation_on_the_page_in_the_contract(self):
+        self.here({**UNREAL, "id": "aa75"})
+        self.with_page()
+        does = iter((lambda: self.program.typed("/talk --switch claude aa75"), self.program.read, lambda: self.speak("Bring me back, nothing to report.")))
+        for line in contract.CONTRACT["conversation_on_the_page"]:
+            message = json.loads(line[2:])
+            if line[0] == ">":
+                self.program.heard_from("some", message)
+                continue
+            if not self.reach.told:
+                next(does)()
+            self.assertEqual(self.reach.told, [message])
+            self.reach.told.clear()
+        self.assertEqual([each["kind"] for each in self.page], ["talk", "part", "part", "over"])
+        self.assertTrue(self.page[0]["is_asked"])
+        self.assertEqual(self.page[0]["talk"], {"id": "some-aa75", "name": "Unreal", "about": "build the arena", "is_home": False, "exchanges": [
+            {"number": 1, "at": 1798689900000, "parts": [{"who": "other", "text": "Build the arena."}, {"who": "tools", "calls": [{"name": "Bash", "text": "git status"}]},
+                                                         {"who": "claude", "text": "The arena is half built."}]}]})
+        self.assertEqual([(each["number"], each["index"], each["part"]["text"]) for each in self.page[1:3]], [(2, 0, "Bring me back, nothing to report."), (2, 1, "You are on your way.")])
+        self.assertEqual((self.notes(), self.view.agent, self.view.note), ([("Unreal", "nothing", "", None)], "Admiral", "Unreal: You are on your way."))
+
+    def test_the_key_brings_the_page_and_asks_only_once(self):
+        self.with_page()
+        self.join()
+        self.program.read()
+        self.program.read()
+        self.assertEqual([each["kind"] for each in self.reach.told], ["history"])
+        self.says(1, "agent", "Half.", state="running")
+        self.assertEqual(self.page, [])                        # not before all of it is there
+        self.hear("history_ready")
+        self.says(1, "agent", "Half. And whole.")
+        self.program.read()
+        self.assertEqual([(each["kind"], each.get("is_asked")) for each in self.page], [("talk", True), ("part", None), ("talk", True)])
+        self.assertEqual(self.page[2]["talk"]["exchanges"][0]["parts"], [{"who": "claude", "text": "Half. And whole."}])
+        self.assertEqual(self.reach.told[1:], [])
+
+    def test_an_older_agent_or_a_silent_one_gives_no_talk(self):
+        self.with_page()
+        self.join()
+        self.program.read()
+        self.hear("refused", to="history", code="older", why="x")
+        self.assertEqual([each["kind"] for each in self.reach.told], ["history", "page"])
+        self.program.read()
+        self.hear("refused", to="history", code="failed", why="There is nothing to read yet.")
+        self.assertEqual(self.view.note, "There is nothing to read yet.")
+        self.program.read()
+        self.now += 11
+        self.program.tick()
+        self.assertIn("did not give its conversation", self.view.note)
+        self.hear("history_ready")                              # too late
+        self.assertEqual(self.page, [])
+
+    def test_a_page_that_he_has_read_goes_on_when_he_is_there_again(self):
+        self.with_page(is_kept=True)
+        self.program.typed("/talk --switch claude unreal")
+        self.hear("joined")
+        self.assertEqual(self.reach.told[-1]["kind"], "history")
+        self.says(1, "other", "Build it.")
+        self.hear("history_ready")
+        self.assertEqual([(each["kind"], each["is_asked"]) for each in self.page], [("talk", False)])
+
+    def test_its_question_stands_whole_on_the_page_until_it_is_answered(self):
+        self.with_page()
+        self.join()
+        self.program.read()
+        self.says(1, "agent", "I push.")
+        self.ask(text="Bash: git push \u202e", whole=False)
+        self.hear("history_ready")
+        self.assertEqual(self.page[0]["talk"]["exchanges"][0]["parts"][1], {"who": "asks", "text": "Bash: git push <202E>"})
+        self.hear("question", question=None)
+        self.hear("question", question=None)
+        self.assertEqual([each["part"] for each in self.page[1:]], [{"who": "asks", "text": ""}])
+        self.ask(number="q2", text="Bash: x", **{"for": "show"})
+        self.assertEqual(len(self.page), 2)                     # that one is answered by somebody else
+
+    def test_the_agent_brings_him_home_with_or_without_a_note(self):
+        for report, asks_note, outcome in (("note", True, []), ("nothing", False, ["nothing"])):
+            with self.subTest(report):
+                self.home.clear()
+                self.with_notes()
+                self.talk()
+                self.hear("reply", text="**Bye**. Good luck.")
+                self.reach.told.clear()
+                self.hear("go_home", report=report)
+                self.assertEqual([(each["kind"], each["note"]) for each in self.reach.told], [("leave", asks_note)])
+                self.assertEqual(([each[1] for each in self.notes()], self.view.agent), (outcome, "Admiral"))
+
+    def test_what_he_keeps_to_himself_stays_so_also_with_nothing_to_report(self):
+        self.with_notes()
+        self.talk()
+        self.speak("Keep it between you.")
+        self.hear("go_home", report="nothing")
+        self.assertEqual([each[1] for each in self.notes()], ["private"])
+
+    def test_he_stays_when_he_has_gone_on_meanwhile(self):
+        for goes_on in (self.program.pressed, lambda: self.program.writes(True), lambda: self.program.typed("One more thing.")):
+            self.with_notes()
+            self.talk()
+            goes_on()
+            self.hear("go_home", report="note")
+            self.assertEqual(self.view.agent, "Unreal")
+            self.assertIn("You stay with Unreal", self.view.note)
+            self.program.ended("drop")
+            self.program.finished(words.interpret("x"))
+            self.program.writes(False)
+            self.leave()
+
+    def test_a_time_that_the_connector_tells_goes_before_what_its_work_shows(self):
+        self.join()
+        self.hear("cache", at=1_000_000, lifetime=300)
+        self.now = 240
+        self.assertEqual(self.view.age(1240), (("4m",), False))
+        self.hear("work", now="began", seconds=0)
+        self.hear("work", now="answer")
+        self.assertEqual(self.view.age(1240), (("4m",), False))
+        self.now = 400
+        self.assertEqual(self.view.age(1400), (("6m",), True))
+        self.hear("cache", at=1_390_000)
+        self.assertEqual(self.view.age(1400), ((), False))
+
     # ---- switching ---------------------------------------------------------------------------
     def test_he_switches_by_id_or_name_and_comes_back(self):
         for to in ("claude aa75", "claude unreal", " CLAUDE   Un-Real "):
@@ -162,11 +296,11 @@ class TalksTests(unittest.TestCase):
 
     def test_who_cannot_be_reached_is_told(self):
         self.program.heard_from("inside", {"kind": "here", "agents": [{**NAMELESS, "id": "cc", "name": "Old"}]})
-        for to, said in (("claude zz", "called zz"), ("opencode x", "No open agent of opencode"), ("claude old", "cannot be reached"), ("", "/talk --switch claude"),
+        for to, told in (("claude zz", "called zz"), ("opencode x", "No open agent of opencode"), ("claude old", "cannot be reached"), ("", "/talk --switch claude"),
                          ("unreal", "/talk --switch claude"), ("home", "at home already")):
             with self.subTest(to):
                 self.program.told({"kind": "switch", "to": to})
-                self.assertIn(said, self.view.note)
+                self.assertIn(told, self.view.note)
         self.assertEqual(self.reach.told, [])
         self.program.typed("/talk --switch claude aa75")
         self.hear("refused", to="join", code="older", why="Close it and start it again.")
@@ -981,6 +1115,47 @@ class TalksTests(unittest.TestCase):
         for kind, more in (("reply", {"text": "x"}), ("work", {"now": "began"}), ("joined", {}), ("left", {"why": "x"}), ("page_ready", {"path": "C:\\x.md"})):
             self.hear(kind, **more)
         self.assertEqual((self.view.reply, self.view.agent, self.view.status_line(0), self.opened), ("", "Admiral", "", []))
+
+
+class SaidTests(unittest.TestCase):
+    def setUp(self):
+        self.said = said.Said("some", agents.Agent("some", "aa75", "Unreal", task="build"))
+
+    def take(self, number, who, text="x", **more):
+        return self.said.take({"kind": "said", "number": number, "who": who, "text": text, **more})
+
+    def parts(self):
+        return [[part["who"] for part in each["parts"]] for each in self.said.talk()["exchanges"]]
+
+    def test_what_begins_an_exchange_and_what_is_one_part(self):
+        for number, who in enumerate(("agent", "other", "tool", "tool", "agent", "tool", "user", "user", "agent"), 1):
+            change = self.take(number, who)
+        self.assertEqual(self.parts(), [["claude"], ["other", "tools", "claude", "tools"], ["you"], ["you", "claude"]])
+        self.assertEqual({name: change[name] for name in ("id", "first", "number", "index")}, {"id": "some-aa75", "first": 1, "number": 4, "index": 1})
+
+    def test_the_same_number_takes_the_place_of_the_older_one(self):
+        self.take(1, "agent", "Half", state="running")
+        self.take(2, "tool", "a")
+        self.take(3, "tool", "b")
+        self.assertEqual(self.take(1, "agent", "Whole")["part"], {"who": "claude", "text": "Whole"})
+        self.assertEqual(self.take(2, "tool", "c", name="Bash")["part"]["calls"], [{"name": "Bash", "text": "c"}, {"name": "a tool", "text": "b"}])
+        self.assertEqual(self.parts(), [["claude", "tools"]])
+
+    def test_the_oldest_leave(self):
+        for number in range(1, 451):
+            change = self.take(number, "user" if number % 2 else "agent")
+        self.assertEqual((len(self.parts()), change["first"], change["number"]), (200, 26, 225))
+        self.assertLessEqual(len(self.said._places), 400)
+
+    def test_what_is_not_as_agreed_changes_nothing(self):
+        for wrong in ((None, "user"), ("1", "user"), (1, "god"), (1, "user", 7)):
+            self.assertIsNone(self.take(*wrong))
+        self.assertEqual(self.parts(), [])
+
+    def test_a_talk_has_a_name_that_a_file_can_have(self):
+        for agent in ("aa75", "../../x", "a" * 200, "é", "a.b"):
+            self.assertRegex(said.talk_id("some", agent), r"^[A-Za-z0-9-]{1,80}$")
+        self.assertNotEqual(said.talk_id("some", "a.b"), said.talk_id("some", "a/b"))
 
 
 if __name__ == "__main__":

@@ -88,12 +88,13 @@ You can speak while the box is open, and Caps Lock alone, held or tapped, works 
 
 ### Talking to another agent
 
-There are three ways, and each needs a connector that can do it, see [How it works](#how-it-works):
+There are several ways, and each needs a connector that can do it, see [How it works](#how-it-works):
 
 | Way | For example |
 |---|---|
 | Say it, or type it in the box at the bar, as all you say | "Talk to the architect", "Switch to Unreal", "Let me speak with Unreal"; "Back to Admiral" or "Back home" |
 | Ask the agent at home | "Let me talk to the one who builds the text box." The bar then says who switched you |
+| Ask the agent that you are with, only to bring you back | "Okay, bring me back to Admiral, nothing to report." It needs a connector that can do it |
 | The command, in the chat or in the box | `/talk --switch claude aa75`, `/talk --switch claude` for a list of all, `/talk --switch home` |
 
 A name counts by whole words of it: "architect" finds "Software Architect". When several match, the bar lists them with numbers; say or type one. A name that fits nobody is never guessed: the bar tells who is open, and your words stay with you, not sent. A sentence such as "Switch to dark mode" or "Tell the architect to switch to Unreal" is a message like any other.
@@ -104,6 +105,7 @@ While you are there, its name stands in violet in the first line, and everything
 - **It asks for permission:** the question stands in pink with "yes or no?". Any word that agrees or refuses answers it, such as yes, go, proceed, allow, okay, or no, don't, deny. It has to be all you say. A longer sentence approves nothing and goes to the agent. Your answer counts only for the question that stood there when you began to speak or to type. That holds also when the words had to wait: a "yes" that you send with a later tap, or that lay in the closed box, never answers something newer. The bar then says so, and you say it again.
 - **You see all of what you allow.** The question is shown whole, however tall the bar gets, and what cannot be seen gets a sign: a blank at the end of a line is `␣`, and others appear by their number, such as `<202E>`. A tab inside a line looks like four blanks, so a change from one to the other cannot be seen. If it is taller than the screen, or the connector says that something is missing in it, the bar tells you, and only a no counts. For a yes, read it with Ctrl + Caps Lock, then go back home and say it there.
 - **When you leave,** the agent writes a short note, and home gets it: what was decided, what is open, and which of its instructions you changed. It goes in as written by that agent, not by you. When none comes, home reads "They talked, no note came". When you said nothing there, home hears nothing.
+- **The agent brings you back** when you ask it to in your own words. The bar shows the last thing it said. With "nothing to report" nobody writes a note, and home reads only that you talked and that there is nothing to report. If you go on speaking or typing before it has finished, you stay. The exact "Back to Admiral" needs no agent, so it also works while one is busy or hangs.
 - **"Keep it between you"** is a word to the bar, and the agent does not hear it. "private" stands beside the name, no note is asked for, and home reads only that you talked and keep it to yourselves. It holds for this talk; "not private any more" takes it back.
 - **At home something happens:** the last line tells "Admiral has a new reply" when a reply is finished, or "Admiral asks you something" while a permission question waits in Claude's panel.
 - **It closes:** you are at home again, and the bar says so. Words that did not get in come back to you, also when you had left it already, and never go to somebody else.
@@ -140,7 +142,7 @@ Ctrl + Caps Lock opens the conversation as a page, in a window of its own in you
 
 A `/compact` or a trim by joro-context takes nothing from the page. After a restart the client itself gives back only what lies after the last trim, so what is stored is kept, and what is newer is added. From the start of a conversation, the mod keeps its last exchanges in memory, also while voice is off, so that `/talk` finds them.
 
-The page of another agent comes from its connector, and opens with the program that Windows uses for such a file.
+The page of another agent looks the same, in the same window, with its name in violet. It also shows what others told that agent, such as its task, and the question that it asks you, whole. You answer at the bar. When you leave, the page keeps the conversation and says that it is not live; when you are there again, it goes on. A connector that cannot do this writes a page of its own, which opens with the program that Windows uses for such a file.
 
 **What is on disk:** one file for each conversation in which you pressed Ctrl + Caps Lock, `%LOCALAPPDATA%\Joro\voice\reading\joro-talk-<id>.js`, with the last 200 exchanges and the commands of the tools, but not their results. Credentials that the client finds in them are masked, and so are values whose name says password, secret, token or the like; a command can still hold what you would not show to others. The file lies in your Windows profile, so other accounts cannot read it, except administrators; any program of yours can. Files not changed for 14 days are removed when voice starts anywhere, and uninstall removes all. If you delete one, it comes back only when you press the key again. Until 2026-12-31 the page was Markdown for VS Code; such a file is taken over the next time voice is on in its conversation. Claude Code keeps its own transcripts of every conversation in any case.
 
@@ -317,6 +319,7 @@ python tests/joro_voice/bar_check.py                                       # sho
 | `hooks/old-page.ts` | Takes over a page from before 2026-12-31; not needed any more from 2027-01-15 on |
 | `page/` | The page that shows a conversation, with [markdown-it](https://github.com/markdown-it/markdown-it) 15.3.0 and [Mermaid](https://github.com/mermaid-js/mermaid) 13.0.0, both MIT, unchanged. Its colors are GitHub Primer's |
 | `speech/pages.py`, `speech/live.py`, `speech/browser.py` | The conversations in their files and on the page; the connection to it; its window |
+| `speech/said.py` | The conversation with another agent, put together from what its connector tells |
 | `speech/voice.py` | The program: connects the parts, and describes the messages |
 | `speech/listen.py`, `speech/words.py` | When to ask the engine, and where to cut; what the words mean |
 | `speech/sound.py`, `speech/talk_key.py` | Microphone and voice check; the key |

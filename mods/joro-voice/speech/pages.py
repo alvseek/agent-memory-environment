@@ -5,6 +5,7 @@ A talk is {id, name, is_home, about, exchanges}. An exchange is what he said and
 
   {kind: "talk", talk, is_asked}                    a whole talk; `is_asked`: he pressed the key for it
   {kind: "part", id, first, number, at?, index, part}   one part is new or has changed; exchanges before `first` are gone
+  {kind: "over", id}                                he is not in this talk any more, so nothing new comes to its page
 
 The page (page/talk.js) reads the file when it opens, and gets the same two messages while voice is on. It changes
 to another talk only with one that he asked for.
@@ -54,6 +55,7 @@ class Pages:
     def __init__(self, where, on_problem, window=browser, page=_PAGE):
         self._folder, self._on_problem, self._window, self._page = Path(where), on_problem, window, page
         self._talks, self._changing = {}, threading.RLock()
+        self._over = set()
         self._due, self._has_due, self._is_over = {}, threading.Event(), threading.Event()
         self._opening, self._writing = threading.Lock(), threading.Lock()
         self._opened, self._wanted = float("-inf"), None      # the talk that he asked for while no page was there to hear it
@@ -68,17 +70,25 @@ class Pages:
                 talk, is_asked = message["talk"], message.get("is_asked") is True
                 if not re.fullmatch(r"[A-Za-z0-9-]{1,80}", str(talk["id"])):
                     raise ValueError("a talk has a name that cannot be that of a file")
-                self._talks[talk["id"]] = talk
+                self._talks[talk["id"]] = json.loads(json.dumps(talk))       # ours, whatever becomes of the other
+                self._over.discard(talk["id"])
                 if is_asked and not self._live.is_seen:
                     self._wanted = talk["id"]
                 self._live.send({"kind": "talk", "talk": talk, "is_asked": is_asked})
                 self._keep(talk["id"], is_asked)
                 if is_asked:
                     threading.Thread(target=self._show, args=(talk["id"],), name="open the page", daemon=True).start()
+            elif message["kind"] == "over":
+                self._over.add(message["id"])
+                self._live.send(message)
             elif message.get("id") in self._talks:
                 self._put(self._talks[message["id"]], message)
                 self._live.send(message)
                 self._keep(message["id"], False)
+
+    def is_kept(self, talk_id):
+        """He has read this talk here before."""
+        return (self._folder / f"{PREFIX}{talk_id}.js").exists()
 
     @staticmethod
     def _put(talk, message):
@@ -87,12 +97,14 @@ class Pages:
         if exchange is None:
             exchange = {"number": message["number"], **({"at": message["at"]} if "at" in message else {}), "parts": []}
             exchanges.append(exchange)
-        exchange["parts"][message["index"]:message["index"] + 1] = [message["part"]]
+        exchange["parts"][message["index"]:message["index"] + 1] = [json.loads(json.dumps(message["part"]))]
         talk["exchanges"] = exchanges
 
     def _first(self, talk_id):
         """For a page that has just come."""
         wanted, self._wanted = self._wanted, None
+        if wanted is None and talk_id in self._over:
+            return {"kind": "over", "id": talk_id}
         talk = self._talks.get(wanted or talk_id)
         return {"kind": "talk", "talk": talk, "is_asked": wanted is not None} if talk else None
 

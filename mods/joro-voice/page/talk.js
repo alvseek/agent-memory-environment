@@ -157,8 +157,9 @@ function draw(element, part, exchange) {
   }
   element.hidden = part.text === ''
   if (!element.firstElementChild) element.append(make('span', 'label'), make('div', 'said'))
-  const who = part.who === 'you' ? `You ${part.isSpoken ? 'said' : 'typed'}` : shown.name
+  const who = part.who === 'you' ? `You ${part.isSpoken ? 'said' : 'typed'}` : { other: `Another agent to ${shown.name}`, asks: `${shown.name} asks for permission. Answer at the bar` }[part.who] ?? shown.name
   element.firstElementChild.textContent = [who, part === exchange.parts[0] && time(exchange), STATE[part.state]].filter(Boolean).join(' · ')
+  if (part.who === 'asks') return element.lastElementChild.replaceChildren(make('pre', '', part.text)) // as it is, never as Markdown
   fill(element.lastElementChild, part.text, part.who === 'you') // what he typed keeps its lines
 }
 
@@ -178,7 +179,7 @@ function forget(first) {
     element.remove()
     sections.delete(number)
   }
-  if (first > 1 && !place.querySelector('.older')) place.prepend(make('p', 'older', 'Older exchanges are in the chat.'))
+  if (first > 1 && !place.querySelector('.older')) place.prepend(make('p', 'older', shown.is_home ? 'Older exchanges are in the chat.' : 'Older exchanges are not shown.'))
 }
 
 /** The whole talk. The same one again changes only what differs. */
@@ -237,16 +238,18 @@ function say(text, isOff) {
 }
 
 let socket
+const ELSEWHERE = 'Not live: voice is not in this talk now'
 
 function connect({ port, secret }) {
   const mine = socket = new WebSocket(`ws://127.0.0.1:${port}/${secret}/${id}`)
-  mine.onopen = () => say('Not live: voice is on in another conversation', true) // until this talk comes
+  mine.onopen = () => say(ELSEWHERE, true) // until this talk comes
   mine.onmessage = event => {
     const message = JSON.parse(event.data)
     if (message.kind === 'talk' && (message.is_asked || message.talk.id === id)) {
       show(message.talk)
       say('Live')
-    } else if (message.kind === 'part' && message.id === id) part(message)
+    } else if (message.kind === 'over' && message.id === id) say(ELSEWHERE, true)
+    else if (message.kind === 'part' && message.id === id) part(message)
   }
   mine.onclose = () => {
     if (socket !== mine) return
