@@ -635,6 +635,28 @@ def read_inside_the_awakening(root):
         return {"codes": codes, "sent": last_sent(lab), "note": pointer_in(lab), "trims": lab.trims(), "asked": [c["arguments"]["domain"] for c in s.calls("awaken")]}
 
 
+def read_beside_the_awakening(root):
+    """The same with calls side by side in one reply, and another trim after a resume, when the client orders the rows differently."""
+    lab = Lab(root, "read_beside_the_awakening")
+    options = {"env": None, "keep": True, "hermod": True}
+    with lab.session(**options) as s:
+        identity(s, "OLDID-1111")
+        coder(s, "OLDCODER-2222")
+        (s.cwd / "steps.txt").write_text(
+            'Load the tools with one ToolSearch call first. Then make these three calls side by side, in parallel, in one single reply: mcp__munnin__awaken '
+            'with domain "tester"; mcp__hermod__awaken_coder with domain "reader" and projects ["home"], only to know where that agent stands; '
+            'mcp__hermod__awaken_coder with domain "tester" and projects ["home"].', encoding="utf-8")
+        s.ask("Read steps.txt with the Read tool and do what it says. Then reply with just OK.")
+        replies = [e["message"]["id"] for e in s.events if e.get("type") == "assistant" and "awaken" in json.dumps(
+            [block.get("name") for block in e["message"]["content"] if block["type"] == "tool_use"])]
+        lab.fill("B1")
+    with lab.session(resume=s.id, **options) as s:
+        lab.fill("B2")
+        s.ask("/compact")
+        codes = s.ask(CODES)
+        return {"codes": codes, "sent": last_sent(lab), "replies": replies}
+
+
 def read_another_agent(root):
     """Hermod's half of another agent was only read; then the agent wraps up into an episode that it had already."""
     lab = Lab(root, "read_another_agent")
@@ -1016,7 +1038,7 @@ def worker_without_memory(root):
 
 SCENARIOS = {f.__name__: f for f in (
     awakened_in_parts, read_again, long_list, only_what_a_save_needs, rules_of_the_user, three_trims, long_job, refused_until_the_end, pictures_and_attached_files, typed_and_resumed, failed_save, ended_before_checkpoint, without_disk,
-    skipped_save, guard_alone, mod_that_hangs, mod_that_does_not_load, crashed_fork, without_forks, saved_later, saved_later_in_a_worker, saved_later_under_the_users_rule, lessons_to_file, spoken_retry, wrapped_up, talk_after_a_wrap_up, renewed_twice, renewed_in_a_job, hermod_fails, hermod_hangs, message_while_it_waits, message_in_a_job_while_it_waits, stopped_while_it_waits, read_another_agent, read_inside_the_awakening, two_agents, wrap_up_waits, wrap_up_at_its_limit, same_job_without_the_procedure, wrap_up_stopped, worker_without_memory)}
+    skipped_save, guard_alone, mod_that_hangs, mod_that_does_not_load, crashed_fork, without_forks, saved_later, saved_later_in_a_worker, saved_later_under_the_users_rule, lessons_to_file, spoken_retry, wrapped_up, talk_after_a_wrap_up, renewed_twice, renewed_in_a_job, hermod_fails, hermod_hangs, message_while_it_waits, message_in_a_job_while_it_waits, stopped_while_it_waits, read_another_agent, read_inside_the_awakening, read_beside_the_awakening, two_agents, wrap_up_waits, wrap_up_at_its_limit, same_job_without_the_procedure, wrap_up_stopped, worker_without_memory)}
 
 
 @unittest.skipUnless(WANTED, "set JORO_LIVE=1 to run sessions that cost model tokens")
@@ -1290,6 +1312,15 @@ class LiveTests(unittest.TestCase):
         self.assertIn("OLDID-1111", r["codes"])
         self.assertIn("OLDCODER-2222", r["codes"])
         self.assertTrue(is_paired(r["sent"]))
+
+    def test_calls_side_by_side_keep_their_results(self):
+        r = self.outcome("read_beside_the_awakening")
+        self.assertEqual((len(r["replies"]), len(set(r["replies"]))), (3, 1), "the calls were not made side by side")
+        self.assertTrue(is_paired(r["sent"]))
+        left = [block["input"]["domain"] for m in r["sent"] for block in blocks(m) if block["type"] == "tool_use" and "awaken" in block["name"]]
+        self.assertEqual(left, ["tester", "tester"])
+        self.assertIn("OLDID-1111", r["codes"])
+        self.assertIn("OLDCODER-2222", r["codes"])
 
     def test_only_the_agent_that_wrapped_up_is_renewed(self):
         r = self.outcome("two_agents")

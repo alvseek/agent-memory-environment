@@ -49,7 +49,7 @@ describe('whose conversation it is', () => {
     const cut = asCut(chooseCut(rows, facts({ keep: 1, tokens: 1000 })))
     const after = trimmed(rows, cut, say('user', '[joro-context] pointer'))
     const [calls, results] = [after.flatMap(row => row.toolUses.map(use => use.tool_use_id)), after.flatMap(row => (row.toolResults ?? []).map(each => each.tool_use_id))]
-    expect(calls).toEqual(results)
+    expect([...calls].sort()).toEqual([...results].sort())
     return after.flatMap(row => row.toolUses.map(use => `${use.tool.split('__')[1]} ${use.input.domain}`))
   }
 
@@ -71,6 +71,33 @@ describe('whose conversation it is', () => {
     expect(left(apart)).toEqual(['munnin admiral', 'hermod admiral'])
     const later = [...turn('awaken as admiral', ...awaken('admiral')), ...talk('x'), ...turn('go on', ...code('aqua'), ...code('admiral')), ...talk('a'), ...talk('b')]
     expect(left(later)).toEqual(['munnin admiral', 'hermod admiral'])
+  })
+  test('calls side by side: no call is ever parted from its result, however the client puts them into rows', async () => {
+    const use = (key: string, tool: string, domain: string) => ({ tool_use_id: key, tool, input: { domain }, text: 'x' })
+    const [a, r, c] = [use('a', 'mcp__munnin__awaken', 'admiral'), use('r', 'mcp__hermod__awaken_coder', 'aqua'), use('c', 'mcp__hermod__awaken_coder', 'admiral')]
+    const calls = (...some: Row['toolUses'][number][]): Row => ({ role: 'assistant', text: '', toolUses: some, handle: `h${id++}` })
+    const results = (text: string, ...keys: string[]): Row =>
+      ({ role: 'user', text, toolUses: [], toolResults: keys.map(key => ({ tool_use_id: key, text: 'r', isError: false })), handle: `h${id++}` })
+    const both = ['munnin admiral', 'hermod admiral']
+    const all = ['munnin admiral', 'hermod aqua', 'hermod admiral']
+    const shapes: [string, Row[], string[]][] = [
+      ['a row for each', [calls(a), results('', 'a'), calls(r), results('', 'r'), calls(c), results('', 'c')], both],
+      ['a row for each, calls first', [calls(a), calls(r), calls(c), results('', 'a'), results('', 'r'), results('', 'c')], both],
+      ['one row of calls', [calls(a, r, c), results('', 'a'), results('', 'r'), results('', 'c')], all],
+      ['one row of results', [calls(a), calls(r), calls(c), results('', 'a', 'r', 'c')], all],
+      ['one row of each', [calls(a, r, c), results('', 'a', 'r', 'c')], all],
+      ['his words on the result', [calls(a), results('', 'a'), calls(r), results('and use PLUM', 'r'), calls(c), results('', 'c')], all],
+    ]
+    for (const [name, some, stays] of shapes) {
+      const rows = [say('user', 'awaken as admiral'), ...some, say('assistant', 'here'), ...talk('a'), ...talk('b')]
+      expect([name, left(rows)]).toEqual([name, stays])
+      const cut = asCut(chooseCut(rows, facts({ keep: 1, tokens: 1000 })))
+      expect(cutAgain(rows, cutRows(rows, cut).map(row => row.handle!))).toEqual(cut)
+    }
+    // Two readings: what holds the one back holds back the other that shares a row with it.
+    const s = use('s', 'mcp__munnin__awaken', 'aqua')
+    const chain = [say('user', 'awaken as admiral'), calls(a, r), results('', 'a'), results('', 'r', 's'), calls(s), say('assistant', 'here'), ...talk('a'), ...talk('b')]
+    expect(left(chain).length).toBe(3)
   })
   test('with nothing else to cut it still goes, but not while it is the newest', async () => {
     const start = [say('user', 'awaken as admiral'), ...awaken('admiral'), ...awaken('aqua'), say('assistant', 'here')]

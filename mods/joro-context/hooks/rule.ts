@@ -152,13 +152,22 @@ export function agentsOf(rows: readonly Row[], arrivals: readonly Arrival[] = []
   return { mine: [...mine, ...unsure], unsure: [...unsure] }
 }
 
-/** The rows that hold nothing but such readings of other agents, calls and results. */
+/**
+ * The rows that hold nothing but such readings of other agents, calls and results. Claude Code 2.1.357 gives every
+ * call and every result a row of its own. Should several share one, a reading that shares it with anything else stays.
+ */
 function readings(rows: readonly Row[], mine: readonly string[]): Set<number> {
   const ids = new Set(succeeded(rows, AWAKENINGS).filter(({ use }) => !mine.includes(domainOf(use))).map(({ use }) => use.tool_use_id))
-  return new Set(rows.flatMap((row, index) => {
+  const held = rows.flatMap((row, index) => {
     const own = [...row.toolUses, ...(row.toolResults ?? [])].map(each => each.tool_use_id)
-    return own.length > 0 && own.every(id => ids.has(id)) ? [index] : []
-  }))
+    return own.some(id => ids.has(id)) ? [{ index, own, hasText: row.text.trim() !== '' }] : []
+  })
+  // What stays on one row keeps its other half, and all that shares a row with that.
+  for (let before = -1; before !== ids.size;) {
+    before = ids.size
+    for (const { own, hasText } of held) if (hasText || own.some(id => !ids.has(id))) own.forEach(id => ids.delete(id))
+  }
+  return new Set(held.filter(({ own }) => own.every(id => ids.has(id))).map(({ index }) => index))
 }
 
 type Turn = { start: number; from: number; to: number }
