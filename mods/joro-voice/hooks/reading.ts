@@ -159,16 +159,21 @@ export function joined(earlier: readonly Exchange[], now: readonly Exchange[]): 
   if (earlier.length === 0) return [...now]
   const texts = ({ parts }: Exchange) => {
     const of = (who: string) => parts.flatMap(part => (part.who === who && part.who !== 'tools' ? [part.text] : [])).join('\n\n').replace(/[ \t]+$/gm, '').trim()
-    return { his: of('you'), rest: of('claude') }
+    const used = parts.flatMap(part => (part.who === 'tools' ? part.calls.map(({ name, text }) => `${name}: ${text}`) : [])).join('\n\n')
+    return { his: of('you'), rest: of('claude') || used }
   }
   const newer = now.map(texts)
-  const isSame = (old: ReturnType<typeof texts>, one: ReturnType<typeof texts>) =>
-    old.his === one.his && (old.his !== '' || old.rest !== '') && (old.rest.startsWith(one.rest) || one.rest.startsWith(old.rest))
+  type Texts = ReturnType<typeof texts>
+  // One of them can have more, but only whole parts more: "Done. And that." is another answer than "Done."
+  const goesOn = (one: string, other: string) => one === '' || other.startsWith(`${one}\n\n`)
+  const isEqual = (old: Texts, one: Texts) => old.his === one.his && old.rest === one.rest
+  const isSame = (old: Texts, one: Texts) => old.his === one.his && old.his + old.rest !== '' && old.his + one.rest !== '' && (goesOn(old.rest, one.rest) || goesOn(one.rest, old.rest))
   const result = [...earlier]
   let from = 0
   for (let index = earlier.length - 1; index >= 0; index--) {
     const old = texts(earlier[index]!)
-    const place = newer.findLastIndex(one => isSame(old, one))
+    const exact = newer.findLastIndex(one => isEqual(old, one))
+    const place = exact < 0 ? newer.findLastIndex(one => isSame(old, one)) : exact
     if (place < 0) continue
     from = place + 1
     // It may have been answered further while voice was off.

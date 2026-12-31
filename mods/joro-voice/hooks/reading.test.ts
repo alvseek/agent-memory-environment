@@ -107,6 +107,22 @@ describe('a talk that is stored', () => {
     expect(joined([], rows(8))).toEqual(rows(8))
     expect(joined(old, [])).toEqual(old)
   })
+  test('an exchange with tools only is found again after a restart', async () => {
+    const used = (...texts: string[]) => ({ number: 1, parts: [{ who: 'tools' as const, calls: texts.map(text => ({ name: 'Bash', text })) }] })
+    const said = { number: 2, parts: [{ who: 'you' as const, text: 'Hi' }] }
+    expect(joined([used('ls')], [used('ls')]).length).toBe(1)
+    expect(joined([used('ls')], [used('ls'), said]).map(each => each.number)).toEqual([1, 2])
+    expect(joined([used('ls')], [used('ls', 'pwd')])).toEqual([used('ls', 'pwd')])      // it went on while voice was off
+    expect(joined([used('ls')], [used('git status')]).length).toBe(2)
+  })
+  test('a later exchange with the same words does not take the place of an older one', async () => {
+    const go = (number: number, ...texts: string[]) => ({ number, parts: [{ who: 'you' as const, text: 'Go on.' }, ...texts.map(text => ({ who: 'claude' as const, text }))] })
+    const replies = (each: { parts: any[] }[]) => each.map(({ parts }) => parts.slice(1).map(part => part.text).join('|'))
+    expect(replies(joined([go(1, 'Done.')], [go(1, 'Done.'), go(2, 'Done.', 'And more.')]))).toEqual(['Done.', 'Done.|And more.'])
+    expect(replies(joined([go(1, 'Done.')], [go(1, 'Done. And more.')]))).toEqual(['Done.', 'Done. And more.'])       // the older one was trimmed away
+    expect(replies(joined([go(1, 'Done. And more.')], [go(1, 'Done.')]))).toEqual(['Done. And more.', 'Done.'])
+    expect(replies(joined([go(1, 'Done.')], [go(1, 'Done.', 'And more.')]))).toEqual(['Done.|And more.'])            // the same one, answered further
+  })
 })
 
 describe('a page from before, in Markdown', () => {
