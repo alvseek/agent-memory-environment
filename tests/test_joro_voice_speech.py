@@ -1903,7 +1903,7 @@ class ProgramTests(unittest.TestCase):
 
     # ---- the takeover question -------------------------------------------------------------
     def test_yes_and_no_answer_the_takeover_question_only_while_it_is_asked(self):
-        asking = {"state": "checking_with_user"}
+        asking = self.fresh = {"state": "checking_with_user"}
         self.finish(words.Meaning("Yes."), asking)
         self.finish(words.Meaning("No."), asking)
         self.assertEqual((self.posts, self.sent), (["takeover", "resume"], []))

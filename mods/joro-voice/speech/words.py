@@ -91,7 +91,7 @@ _TALK_TO = re.compile(rf"{_POLITE}{_ASKS}(?:(?P<sure>(?:talk|speak|chat) (?:to|w
                       r"(?P<me>switch me(?: back| over)?|(?:take|bring) me(?: back)?) to|(?:switch(?: back| over)?|(?:go |come )?back|return) to) (?P<who>.+)", re.I)
 _BACK_HOME = re.compile(rf"{_POLITE}{_ASKS}(?:(?:go|come|switch|take me|bring me) )?back home{_AFTER}", re.I)
 _ARTICLE = re.compile(r"^(?:the|my|our|agent)\s+(?:agent\s+)?", re.I)
-_NOBODY = re.compile(r"(?:me|you|him|her|it|them|us|this|that|someone|somebody|everyone|everybody|sleep|bed|work)", re.I)
+_NOBODY = re.compile(r"(?:me|you|ya|u|y'all|him|her|it|them|us|this|that|these|those|someone|somebody|anyone|anybody|everyone|everybody)\b.*|sleep|bed|work", re.I)
 _PRIVATE = re.compile(rf"{_POLITE}(?:(?:let['\u2019]?s )?keep (?:it|this|that|all of this) (?:just |only )?(?:between (?:you|us|you and me|the two of us|ourselves)|private|secret)|"
                       rf"(?:it|this|that) (?:stays|is) (?:just |only )?between us){_AFTER}", re.I)
 _NOT_PRIVATE = re.compile(rf"{_POLITE}(?:(?:it|this|that)(?:['\u2019]s| is) )?(?:not|no longer) (?:private|secret)(?: any ?more)?{_AFTER}", re.I)

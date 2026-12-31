@@ -4,7 +4,7 @@ Every talk has its own reply, status and waiting words, so switching only change
 nobody but the one he was with when he began them. The messages are those of tests/joro_voice/agent-connector.yaml.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import itertools
 from pathlib import Path
 
@@ -14,6 +14,7 @@ import words
 
 AT_HOME = (agents.HOME, "")
 JOINED_IN = 5.0          # seconds
+RETURNED_IN = 10.0       # after he left: a connector tells at once what became of his words
 UNANSWERED = 2.0         # until words that a connector says nothing about are shown as not there yet
 MOST_CHOICES = 9
 NOTE_IN = 150.0          # until a note that does not come is given up; not while the agent is at work
@@ -38,6 +39,7 @@ class Talk:
     agent: agents.Agent | None = None
     work: progress.Progress = field(default_factory=progress.Progress)
     reply: str = ""
+    replies: int = 0             # two with the same text are two
     said: str = ""
     waiting: int = 0             # counted by the mod; for others see Talks
     has_talked: bool = False     # he said or decided something there, so home has to know
@@ -47,13 +49,18 @@ class Talk:
 
 @dataclass(frozen=True)
 class Begun:
-    """What stood in the bar when he began to speak or type. Only that can be answered by it."""
+    """What stood in the bar when he began to speak or type. Only that can be answered by it, however late the words are sent."""
 
-    to: tuple
-    question: str | None = None  # of the agent he is with
+    to: tuple | None
+    question: tuple | None = None  # of the agent he is with
     has_seen: bool = False       # all of it, so that a yes counts
     choices: tuple = ()
     held: object = None
+    stood: object = None         # all that a yes or no could mean there
+    is_late: bool = False        # the words had to wait, and go out by another tap
+
+
+UNKNOWN = Begun(None)            # nobody knows any more when these words were begun, so they answer nothing
 
 
 @dataclass(frozen=True)
@@ -147,6 +154,7 @@ class Talks:
         for name, value in values.items():
             setattr(talk, name, value)
         talk.has_replied = talk.has_replied or "reply" in values
+        talk.replies += "reply" in values
         self._show()
 
     def home_worked(self, message):
@@ -207,6 +215,7 @@ class Talks:
             self._go_home(str(message.get("why", "")))
         elif kind == "reply" and isinstance(message.get("text"), str):
             self._talks[key].reply = message["text"]
+            self._talks[key].replies += 1
             self._show()
         elif kind == "work":
             self._worked(key, message)
@@ -230,6 +239,8 @@ class Talks:
             self._go_home(f"{self._talks[self._key].work.who} has closed.")
         for number in [number for number, (writer, _) in self._notes.items() if not self._agents.get(writer.key)]:
             self._report(self._notes.pop(number)[0], "none")
+        for number in [number for number, out in self._out.items() if not self._agents.get(out[0])]:
+            self._come_back(number, "That agent has closed.")          # he had left it already
         self._show()
 
     # ---- switching ---------------------------------------------------------------------------
@@ -377,15 +388,28 @@ class Talks:
         self._show(said=self._talks[AT_HOME].said, note=why)
         if held:
             self._give_back(held.words, why or "These words were not sent.")
-        if not self._agents.get(left):
-            for number in [number for number, out in self._out.items() if out[0] == left]:
-                self._give_back(self._out.pop(number)[1], f"{why} It did not say whether it got these words.".strip())
+        for number in [number for number, out in self._out.items() if out[0] == left]:
+            if self._agents.get(left):
+                self._out[number] = (*self._out[number][:2], self._clock(), self._out[number][3])     # from now on it has to say what became of them
+            else:
+                self._come_back(number, why)
+
+    def _come_back(self, number, why):
+        self._give_back(self._out.pop(number)[1], f"{why} It did not say whether it got these words.".strip())
 
     # ---- his words ---------------------------------------------------------------------------
     def begin(self):
         """He begins to speak or type."""
         asked = self._agents.question(self._key)
-        return Begun(self._key, self._agents.asks_him(self._key), bool(asked) and asked.is_whole and self._view.has_seen(), self._choices, self._held)
+        return Begun(self._key, self._agents.asks_him(self._key), bool(asked) and asked.is_whole and self._view.has_seen(), self._choices, self._held, self._stands())
+
+    def _stands(self):
+        return self._key, self._agents.question(self._key), self._talks[self._key].replies
+
+    def later(self, begun):
+        """The same words, sent only now. They go to the one he is with now, because he sees that and taps. What they answer does not move on."""
+        is_same = begun.to == self._key
+        return replace(begun, to=self._key, question=begun.question if is_same else None, has_seen=is_same and begun.has_seen, is_late=True)
 
     def said(self, text):
         self._talks[self._key].said = text
@@ -421,16 +445,21 @@ class Talks:
             return False
         now = self._agents.asks_him(self._key)
         if begun.question is None and now is None:
+            if begun.is_late and begun.stood != self._stands():
+                self.note("You said that before what stands here now, so nothing was done. Say it again.")
+                return True
             return False
         if now is None or now != begun.question:
-            self.note("That question is no longer open, so nothing was done." if begun.question else "This question came while you answered. Say it again.")
+            is_changed = now and begun.question and now[0] == begun.question[0]
+            self.note("The question has changed since you began, so nothing was done. Say it again." if is_changed else
+                      "That question is no longer open, so nothing was done." if begun.question else "This question came after you began, so nothing was done. Say it again.")
             return True
         if verdict and not begun.has_seen:
             self.note("A yes does not count here, because you have not seen all of it. No does.")
             return True
         self.said(text)
         self._talks[self._key].has_talked = True
-        self._tell(self._key[0], {"kind": "answer", "agent": self._key[1], "question": now, "allow": verdict})
+        self._tell(self._key[0], {"kind": "answer", "agent": self._key[1], "question": now[0], "allow": verdict})
         return True
 
     def takes(self, text, is_spoken, begun):
@@ -499,6 +528,8 @@ class Talks:
                 self._report(writer, "none")
         if self._joining and now > self._joining[1]:
             self._give_up_joining("That agent did not answer. You are where you were.")
+        for number in [number for number, out in self._out.items() if out[0] != self._key and now - out[2] > RETURNED_IN]:
+            self._come_back(number, "The agent that you left is silent.")
         if any(not out[3] and UNANSWERED < now - out[2] < 2 * UNANSWERED for out in self._out.values()):
             self._show()
 

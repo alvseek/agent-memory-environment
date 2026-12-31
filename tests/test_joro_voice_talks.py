@@ -39,10 +39,11 @@ class Reach:
 
 class Bridge:
     def __init__(self):
-        self.posts, self.state = [], {"state": "running"}
+        self.posts, self.state, self.fresh, self.asked_for = [], {"state": "running"}, None, 0
 
     def control(self):
-        return self.state
+        self.asked_for += 1
+        return self.fresh or self.state
 
     def send(self, name):
         self.posts.append(name)
@@ -211,7 +212,8 @@ class TalksTests(unittest.TestCase):
 
     def test_a_sentence_that_only_holds_such_words_is_a_message(self):
         for text in ("Switch to dark mode.", "Switch to the other map.", "Go back to the old version.", "Talk to the user about the bug we had.", "Tell the architect to switch to Unreal.",
-                     "Switch to Unreal and run the test.", "I talked to Unreal.", "Let's talk about Unreal.", "Go to sleep.", "Talk to me.", "Back to the drawing board.", "switch to main", "Switch to the French version."):
+                     "Switch to Unreal and run the test.", "I talked to Unreal.", "Let's talk about Unreal.", "Go to sleep.", "Talk to me.", "Back to the drawing board.", "switch to main", "Switch to the French version.",
+                     "Talk to you later.", "Talk to you soon!", "Speak to you tomorrow.", "Talk to ya later.", "I will talk to you.", "Chat with you Monday.", "Talk to someone else.", "Back to you."):
             for give in (self.speak, self.program.typed):
                 give(text)
                 self.assertEqual((self.to_home()[-1:], self.reach.told, self.view.unsent), ([text], [], ""))
@@ -411,6 +413,37 @@ class TalksTests(unittest.TestCase):
         self.assertEqual(self.box[1:], ["Unknown."])
         self.assertIn("did not say whether", self.view.note)
 
+    def test_words_on_their_way_come_back_also_when_he_is_already_home(self):
+        for close in (lambda: self.program.lost("some"), lambda: self.here(INVINTIRY)):
+            for is_waiting in (False, True):
+                with self.subTest(is_waiting=is_waiting):
+                    self.here(UNREAL, INVINTIRY)
+                    self.program.able("some", {"talk"})
+                    self.join()
+                    self.speak("Use the other map.")
+                    if is_waiting:
+                        self.hear("waiting", id=self.last())
+                    number = self.last()
+                    self.program.typed("/talk --switch home")
+                    self.assertEqual(self.view.unsent, "")        # the connector still has to say what became of them
+                    close()
+                    self.assertEqual((self.view.unsent, "did not say whether" in self.view.note), ("Use the other map.", True))
+                    self.hear("returned", id=number, why="Late.")
+                    self.assertEqual(self.view.unsent, "Use the other map.")      # and only once
+                    self.program.typed("cancel")
+
+    def test_a_connector_that_says_nothing_does_not_hide_his_words(self):
+        self.join()
+        self.program.typed("Use the other map.")
+        self.now = 100.0                                          # long ago, while he was with it
+        self.program.typed("/talk --switch home")
+        self.program.tick()
+        self.assertEqual(self.box, [])
+        self.now += 11
+        self.program.tick()
+        self.program.tick()
+        self.assertEqual((self.box, "did not say whether" in self.view.note), (["Use the other map."], True))
+
     def test_when_voice_ends_words_that_did_not_arrive_are_told(self):
         self.join()
         self.speak("Held.")
@@ -454,7 +487,7 @@ class TalksTests(unittest.TestCase):
     def test_an_answer_belongs_to_the_question_that_stood_there_when_he_began(self):
         self.join()
         self.speak("Yes.", meanwhile=self.ask)
-        self.assertEqual((self.reach.told, self.view.note), ([], "This question came while you answered. Say it again."))
+        self.assertEqual((self.reach.told, self.view.note), ([], "This question came after you began, so nothing was done. Say it again."))
         self.speak("Yes.", meanwhile=lambda: self.ask("q2", "Bash: rm x"))
         self.assertEqual((self.reach.told, self.view.note), ([], "That question is no longer open, so nothing was done."))
         self.program.writes(True)
@@ -499,9 +532,155 @@ class TalksTests(unittest.TestCase):
     def test_the_bridges_question_comes_first(self):
         self.join()
         self.ask()
-        self.program.saw({"state": "checking_with_user"})
+        self.checking("1")
         self.speak("Yes.")
         self.assertEqual((self.bridge.posts, self.reach.told), (["takeover"], []))
+        self.assertEqual(self.view.question, "Unreal asks: Bash: git push · yes or no?")      # that one still stands there
+
+    # ---- an answer belongs to what stood there when he began ----------------------------------
+    def checking(self, until):
+        """The Bridge asks "did you mean to take over?". `quiet_until` is set once for each time it asks."""
+        self.bridge.state = {"state": "checking_with_user", "quiet_until": until}
+        self.program.saw(self.bridge.state)
+
+    def keep(self, text, is_late=False, meanwhile=lambda: None):
+        """A listening that ended by silence or by the limit: the words wait for a tap. `is_late`: he taps before the engine has them."""
+        self.look()
+        self.program.pressed()
+        self.program.ended("keep")
+        if not is_late:
+            self.program.finished(words.interpret(text))
+        meanwhile()
+        self.look()
+        self.program.send_unsent()
+        if is_late:
+            self.program.finished(words.interpret(text))
+        self.program.wait()
+
+    def answers(self):
+        return [(message["question"], message["allow"]) for message in self.reach.told if message["kind"] == "answer"]
+
+    def test_a_kept_yes_never_answers_a_newer_question(self):
+        for is_late in (False, True):
+            with self.subTest(is_late=is_late):
+                self.join()
+                self.ask("q1")
+                self.keep("Yes.", is_late, meanwhile=lambda: self.ask("q2", "Bash: rm -r build"))
+                self.assertEqual((self.reach.told, self.to_home(), self.view.unsent), ([], [], ""))
+                self.assertIn("nothing was done", self.view.note)
+                self.hear("question", question=None)
+                self.keep("Yes.", is_late, meanwhile=lambda: self.ask("q3"))
+                self.assertEqual(self.reach.told, [])
+                self.program.typed("/talk --switch home")
+
+    def test_a_kept_yes_answers_the_question_that_still_stands_there(self):
+        for is_late in (False, True):
+            self.join()
+            self.ask("q1")
+            self.keep("Yes.", is_late)
+            self.assertEqual((self.answers(), self.said()), ([("q1", True)], []))
+            self.hear("question", question=None)
+            self.program.typed("/talk --switch home")
+
+    def test_a_kept_yes_goes_to_nobody_else(self):
+        for is_late in (False, True):
+            with self.subTest(is_late=is_late):
+                self.home.clear()
+                self.join()
+                self.ask("q1")
+                self.keep("Yes.", is_late, meanwhile=lambda: self.program.typed("/talk --switch home"))
+                self.assertEqual((self.answers(), self.to_home()), ([], []))
+                self.keep("Yes.", is_late, meanwhile=lambda: self.program.told({"kind": "reply", "text": "Shall I delete the branch?"}))
+                self.assertEqual(self.to_home(), [])              # the question at home came after his yes
+                self.keep("Yes.", is_late)
+                self.assertEqual(self.to_home(), ["Yes."])        # nothing has changed since
+
+    def test_a_kept_yes_is_no_answer_to_a_later_question_of_the_bridge(self):
+        for is_late in (False, True):
+            self.home.clear()
+            self.bridge.state = {"state": "running"}
+            self.program.saw(self.bridge.state)
+            self.keep("Yes.", is_late, meanwhile=lambda: self.checking("1"))
+            self.assertEqual(self.bridge.posts, [])
+            self.keep("Yes.", is_late, meanwhile=lambda: self.checking("2"))
+            self.assertEqual(self.bridge.posts, [])
+            self.keep("Yes.", is_late)
+            self.assertEqual(self.bridge.posts, ["takeover"])     # the same question still stands
+            self.bridge.posts.clear()
+
+    def test_other_kept_words_go_to_the_one_he_is_with_when_he_taps(self):
+        self.keep("Use the other map.", meanwhile=self.join)
+        self.assertEqual((self.said(), self.to_home()), ([("Use the other map.", True, "ask")], []))
+
+    def test_a_draft_or_words_that_came_back_answer_nothing_new(self):
+        self.join()
+        self.ask("q1")
+        self.look()
+        self.program.writes(True)
+        self.program.writes(False, "yes")                         # typed, and the box closed with it
+        self.ask("q2", "Bash: rm -r build")
+        self.look()
+        self.program.writes(True)
+        self.program.typed("yes")
+        self.program.writes(False, "")
+        self.assertEqual((self.answers(), self.said(), "nothing was done" in self.view.note), ([], [], True))
+        self.look()
+        self.program.writes(True)                                 # an empty box is a new beginning
+        self.program.typed("yes")
+        self.program.writes(False, "")
+        self.assertEqual(self.answers(), [("q2", True)])
+        self.hear("question", question=None)
+        self.program.typed("yes")
+        self.hear("returned", id=self.last(), why="It was interrupted.")
+        self.program.writes(False, "yes")
+        self.ask("q3")
+        self.look()
+        self.program.writes(True)
+        self.program.typed("yes")
+        self.speak("Yes.", meanwhile=lambda: None)
+        self.assertEqual(self.answers(), [("q2", True), ("q3", True)])      # only the spoken one, begun before q3
+
+    def test_a_kept_yes_is_not_sent_after_the_agent_said_something_new(self):
+        self.join()
+        self.hear("reply", text="Shall I go on?")
+        self.keep("Yes.", meanwhile=lambda: self.hear("reply", text="Shall I go on?"))      # the same words are another question
+        self.assertEqual((self.reach.told, "nothing was done" in self.view.note), ([], True))
+
+    def test_two_kept_yeses_are_no_answer(self):
+        self.join()
+        self.ask("q1")
+        self.keep("Yes.", meanwhile=lambda: (self.ask("q2"), self.look(), self.program.pressed(), self.program.ended("keep"), self.program.finished(words.interpret("Yes."))))
+        self.assertEqual((self.answers(), self.said()), ([], []))
+
+    def test_words_that_come_back_into_the_open_box_answer_nothing(self):
+        self.join()
+        self.program.typed("yes")
+        self.ask("q1")
+        self.look()
+        self.program.writes(True)
+        self.hear("returned", id=self.last(), why="It was interrupted.")
+        self.program.typed("yes")
+        self.assertEqual(self.answers(), [])
+
+    def test_a_newer_question_of_the_bridge_is_not_answered(self):
+        for first, then in (("1", "2"), ("5", "6")):
+            self.checking(first)
+            self.speak("Yes.", meanwhile=lambda: self.checking(then))
+            self.assertEqual((self.bridge.posts, "no longer open" in self.view.said), ([], True))
+        self.checking("3")
+        self.bridge.fresh = {"state": "checking_with_user", "quiet_until": "4"}   # voice asks twice a second, so it has not seen this one
+        self.speak("Yes.")
+        self.assertEqual((self.bridge.posts, "no longer open" in self.view.said), ([], True))
+        self.bridge.fresh = None
+        self.speak("No.")
+        self.assertEqual(self.bridge.posts, ["resume"])
+
+    def test_a_question_whose_text_changed_needs_a_new_yes(self):
+        self.join()
+        for change in ({"text": "Bash: git push --force"}, {"whole": False}):
+            self.ask("q1")
+            self.speak("Yes.", meanwhile=lambda more=change: self.ask("q1", **more))
+            self.assertEqual((self.reach.told, "nothing was done" in self.view.note), ([], True))
 
     def test_at_home_a_yes_is_talk_and_a_question_is_only_shown(self):
         self.hear("question", question={"id": "q", "text": "Bash: git push", "for": "show"})

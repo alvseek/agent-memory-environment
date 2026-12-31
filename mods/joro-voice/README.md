@@ -93,12 +93,12 @@ A name counts by whole words of it: "architect" finds "Software Architect". When
 While you are there, its name stands in violet in the first line, and everything is about that agent: your words, "stop", the reply, the line that tells how it goes on, and the page that Ctrl + Caps Lock opens.
 
 - **It is at work:** the bar asks "Say wait or interrupt". Wait: your words go in when it has finished. Interrupt: they go in at once, and what it did ends. If it finishes before you choose, they go in then. "Cancel" drops them.
-- **It asks for permission:** the question stands in pink with "yes or no?". Any word that agrees or refuses answers it, such as yes, go, proceed, allow, okay, or no, don't, deny. It has to be all you say. A longer sentence approves nothing and goes to the agent. Your answer counts only for the question that stood there when you began to speak or opened the box.
+- **It asks for permission:** the question stands in pink with "yes or no?". Any word that agrees or refuses answers it, such as yes, go, proceed, allow, okay, or no, don't, deny. It has to be all you say. A longer sentence approves nothing and goes to the agent. Your answer counts only for the question that stood there when you began to speak or to type. That holds also when the words had to wait: a "yes" that you send with a later tap, or that lay in the closed box, never answers something newer. The bar then says so, and you say it again.
 - **You see all of what you allow.** The question is shown whole, however tall the bar gets, and signs that cannot be seen appear by their number, such as `<202E>`. If it is taller than the screen, or the connector says that something is missing in it, the bar tells you, and only a no counts. For a yes, read it with Ctrl + Caps Lock, then go back home and say it there.
 - **When you leave,** the agent writes a short note, and home gets it: what was decided, what is open, and which of its instructions you changed. It goes in as written by that agent, not by you. When none comes, home reads "They talked, no note came". When you said nothing there, home hears nothing.
 - **"Keep it between you"** is a word to the bar, and the agent does not hear it. "private" stands beside the name, no note is asked for, and home reads only that you talked and keep it to yourselves. It holds for this talk; "not private any more" takes it back.
 - **At home something happens:** the last line tells "Admiral has a new reply" when a reply is finished, or "Admiral asks you something" while a permission question waits in Claude's panel.
-- **It closes:** you are at home again, and the bar says so. Words that did not get in come back to you, and never go to somebody else.
+- **It closes:** you are at home again, and the bar says so. Words that did not get in come back to you, also when you had left it already, and never go to somebody else.
 
 ### While you wait for the answer
 

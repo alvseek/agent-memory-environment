@@ -88,9 +88,10 @@ class Agents:
         return None if key[0] in self._hidden else self._there.get(key[0], {}).get(key[1])
 
     def asks_him(self, key):
-        """The id of the question that this agent asks him, and that he answers himself."""
+        """The question that this agent asks him, and that he answers himself: its id and all that a yes would depend on. A
+        connector keeps the text of an id; if one does not, the changed text is another question here."""
         question = self._questions.get(key, {})
-        return question.get("id") if question.get("for") == "user" else None
+        return tuple(question.get(name) for name in ("id", "text", "whole")) if question.get("for") == "user" else None
 
     def at_home(self, session, name):
         self.home = Agent(HOME, session, _one_line(name, _NAME_MOST), "claude")

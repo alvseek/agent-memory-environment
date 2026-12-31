@@ -30,6 +30,7 @@ listening ended is written down; see journal.py.
 """
 
 from collections import deque
+from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
@@ -55,6 +56,17 @@ import words
 import workers
 
 
+@dataclass(frozen=True)
+class Stood:
+    """What asked for an answer when he began to speak or type: the Bridge, and the one he was with."""
+
+    bridge: object
+    talk: talks.Begun
+
+
+_UNKNOWN = Stood(None, talks.UNKNOWN)
+
+
 class Conversation:
     """What a finished sentence, a stop or a message from the mod leads to.
 
@@ -69,7 +81,8 @@ class Conversation:
         self._session = ""
         self._posts = []
         self.control = None
-        self._begun = self._typing = None  # what stood in the bar when he began to speak, and to type
+        self._begun = self._typing = None  # what stood in the bar when he began to speak, and to type: a Stood each
+        self._kept_from = self._draft_from = _UNKNOWN      # the same for the words that wait, and for what lies in the closed box
         self._purposes = deque()          # of the listenings that ended and whose text is still to come, and what stood there
         self._live, self._unsent_since = "", 0.0
         self.open_file = lambda path: editor.open_file(options.editor, path)
@@ -115,7 +128,7 @@ class Conversation:
             if message.get("typed"):
                 self._return_typed(text)
             else:
-                self._keep(text)
+                self._keep(text, _UNKNOWN)
             self._show(note=str(message.get("why", "")))
         elif kind == "show":
             self._open(str(message["path"]))
@@ -159,17 +172,22 @@ class Conversation:
     def _give_back(self, his, why):
         """Words for another agent that did not get in. What he typed goes back into the box, and never becomes spoken."""
         if his.is_spoken:
-            self._keep(his.text)
+            self._keep(his.text, _UNKNOWN)
         else:
             self._return_typed(his.text)
         self._show(note=why)
 
     def _begin(self):
         """He answers what the bar asked when he began."""
-        return self._is_asking(), self._talks.begin()
+        return Stood(self._asked_by(self.control), self._talks.begin())
 
-    def _is_asking(self):
-        return bool(self.control) and self.control.get("state") == "checking_with_user"
+    def _later(self, stood):
+        return Stood(stood.bridge, self._talks.later(stood.talk))
+
+    @staticmethod
+    def _asked_by(control):
+        """Which question of the Bridge this is, or None: it sets the end of its waiting once for each time it asks."""
+        return (control.get("quiet_until") or "asks",) if control and control.get("state") == "checking_with_user" else None
 
     # ---- a listening -------------------------------------------------------------------------
     def pressed(self):
@@ -200,7 +218,7 @@ class Conversation:
         if purpose == "drop":
             return
         if isinstance(result, Exception):
-            self._keep(getattr(result, "text", ""))
+            self._keep(getattr(result, "text", ""), begun)
             self.problem(str(result))
             return
         if result.has_cancel:
@@ -209,7 +227,7 @@ class Conversation:
         if result.dropped:
             self._tell_unsent(result.dropped)
         if result.text and purpose == "keep":
-            self._keep(result.text)
+            self._keep(result.text, begun)
         elif result.text and purpose == "send" and self._decides(result.text, begun):
             pass                                   # words that wait are no part of a yes, and go on waiting
         elif result.text and result.stop:
@@ -225,12 +243,10 @@ class Conversation:
 
     def _decides(self, text, begun):
         """Whether it answered what an agent or the bar asked. The Bridge's question comes first; `_deliver` has it."""
-        was_asked, talk = begun
-        return not (was_asked and words.yes_or_no(text) is not None) and self._talks.decides(text, talk)
+        return not (begun.bridge and words.yes_or_no(text) is not None) and self._talks.decides(text, begun.talk)
 
     def _deliver(self, text, purpose, begun):
         """To the text box, to the one he is with, or to the Bridge when it answers the bar's question."""
-        was_asked, talk = begun
         self._show(said=text)
         if purpose == "edit" and self._talks.away:
             self._return_typed(text)     # another agent has no text box of its own
@@ -238,20 +254,28 @@ class Conversation:
         if purpose == "edit":
             self._send({"kind": "draft", "text": text, "session_id": self._session})
             return
-        answer = words.yes_or_no(text) if was_asked else None
+        answer = words.yes_or_no(text) if begun.bridge else None
         if answer is None:
-            if not self._talks.takes(text, True, talk):
+            if not self._talks.takes(text, True, begun.talk):
                 self._talks.said(text)
                 self._send({"kind": "heard", "text": text, "session_id": self._session})
-        elif self._is_asking():
-            self._beside(lambda: self._bridge.send("takeover" if answer else "resume"))
+        else:
+            self._beside(lambda: self._answer_bridge(begun.bridge, answer))
+
+    def _answer_bridge(self, asked, answer):
+        """Looks once more, because what the bar shows can be half a second old and the Bridge takes any answer."""
+        if self._asked_by(self._bridge.control()) == asked:
+            self._bridge.send("takeover" if answer else "resume")
         else:
             self._show(said="That question is no longer open, so nothing was done.")
 
     # ---- what he types -------------------------------------------------------------------------
     def writes(self, is_open, text=""):
         """The box opened, or closed with this text in it."""
-        self._typing = self._begin() if is_open else None
+        if is_open:
+            self._typing = self._later(self._draft_from) if self._view.has_draft else self._begin()
+        else:
+            self._typing, self._draft_from = None, self._typing or _UNKNOWN
         self._show(is_writing=is_open, has_draft=bool(text.strip()))
 
     def typed(self, text):
@@ -266,7 +290,7 @@ class Conversation:
         elif wish is not None:
             self._show(note="")
             self._talks.switch(wish)
-        elif self._talks.decides(text, begun[1], is_spoken=False) or self._talks.takes(text, False, begun[1]):
+        elif self._talks.decides(text, begun.talk, is_spoken=False) or self._talks.takes(text, False, begun.talk):
             pass
         elif not self._takes_typed:
             self._return_typed(text)
@@ -278,11 +302,14 @@ class Conversation:
 
     def _return_typed(self, text):
         self.put_back(text)
+        self._draft_from = _UNKNOWN
+        self._typing = self._typing and self._later(_UNKNOWN)
         self._show(has_draft=True)
 
     # ---- words that are not sent ---------------------------------------------------------------
-    def _keep(self, text):
+    def _keep(self, text, begun):
         if text:
+            self._kept_from = _UNKNOWN if self._view.unsent else begun      # several pieces together are no answer
             self._unsent_since = self._clock()
             self._show(unsent=f"{self._view.unsent} {text}".strip(), said="")
 
@@ -293,12 +320,13 @@ class Conversation:
         purpose = "edit" if to_box else "send"
         for number in range(len(self._purposes) - 1, -1, -1):
             if self._purposes[number][0] == "keep":  # its text is still to come
-                self._purposes[number] = purpose, self._begin()
+                self._purposes[number] = purpose, self._later(self._purposes[number][1])
                 return
         text = self._view.unsent
         self._show(unsent="")
-        if text:
-            self._deliver(text, purpose, self._begin())
+        begun = self._later(self._kept_from)
+        if text and not (purpose == "send" and self._decides(text, begun)):
+            self._deliver(text, purpose, begun)
 
     def _tell_unsent(self, text):
         self._send({"kind": "unsent", "text": text})
