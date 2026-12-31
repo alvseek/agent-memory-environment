@@ -1,6 +1,6 @@
 import type { EngineInterface, Register, SessionCompactInput, SessionCompactResult, SessionMessage } from 'claude-code'
 import {
-  awakenings, awakeningsWithin, CHECKPOINT, chooseCut, cutAgain, cutRows, guessed, isFromUser, isWrappedUp, KEEP, landmark, maySave, trimmed, turnStarts, withoutSaves, type Choice, type Cut,
+  awakenings, awakeningsWithin, CHECKPOINT, chooseCut, cutAgain, cutRows, guessed, isFromUser, isWrappedUp, KEEP, landmark, maySave, saveNumber, trimmed, turnStarts, withoutSaves, type Choice, type Cut,
 } from './rule'
 import { askRules, episodesIn, isEinherjarsRule, isNeeded, ownFile, place, savedAnswer, settled } from './allow'
 import { argumentsOf, bounded, isMcp, removedSources, type Removed } from './sources'
@@ -47,6 +47,8 @@ type Memory = {
   removed: Removed[]
   /** MCP tools of which the client said that a call only read. */
   readers: string[]
+  /** Turns in which the conversation itself saved and nobody wrote meanwhile; see withoutSaves. */
+  onlySaved?: number[]
   savedThrough?: string
   episode?: string
   /** Last sign of life of a session that still holds an unsaved raw part. */
@@ -89,6 +91,8 @@ type Session = {
   isLooking: boolean
   isCheckpointTurn: boolean
   savedInTurn: string | undefined
+  /** The number of the running checkpoint turn, until someone writes during it. */
+  onlySaving: number | undefined
   /** A trim was refused and none has worked since. */
   isTrimDue: boolean
   /** Set during the mod's own /compact; a person's looks the same otherwise. */
@@ -263,7 +267,7 @@ async function openSession($: Engine, id: string): Promise<Session> {
   return {
     id, memory, replies: memory?.replies ?? 0, request: [], repeated: [], keptTexts: new Set(), isRequestOver: true, isTurnRunning: false,
     saves: [], savedBy: new Map(), ended: new Set(), hasAsked: false, isLooking: false, isCheckpointTurn: false,
-    savedInTurn: undefined, isTrimDue: false, isRetrying: false, hasJustAwakened: false,
+    savedInTurn: undefined, onlySaving: undefined, isTrimDue: false, isRetrying: false, hasJustAwakened: false,
   }
 }
 
@@ -354,8 +358,11 @@ async function askHere($: Engine, s: Session, save: Save, what: Request['what'])
   }
 }
 
-/** Saves the parts that still wait in files, once after each message of the user, and never two saves at a time. */
-async function saveLeft($: Engine, s: Session) {
+/**
+ * Saves the parts that still wait in files, once after each message of the user, and never two saves at a time.
+ * Without `mayAsk` only a fork may do it, since the conversation itself was just stopped.
+ */
+async function saveLeft($: Engine, s: Session, mayAsk = true) {
   if (s.isLooking || s.hasAsked || s.isTurnRunning || s.saves.length > 0) return
   s.isLooking = true
   try {
@@ -368,7 +375,9 @@ async function saveLeft($: Engine, s: Session) {
     if (parts.length === 0) return
     s.hasAsked = true
     const save: Save = { ...newSave(memory, parts), isFromFile: true }
-    if (!(await startFork($, s, save, parts))) await askHere($, s, save, parts)
+    if (await startFork($, s, save, parts)) return
+    if (mayAsk) await askHere($, s, save, parts)
+    else s.hasAsked = false
   } finally {
     s.isLooking = false
   }
@@ -483,7 +492,7 @@ async function trim($: Engine, s: Session, all: readonly SessionMessage[], isTyp
   if ('why' in choice) return choice
   const gone = cutRows(all, choice)
   const removed = await nowRemoved($, memory, all, choice)
-  const rows = withoutSaves(all, gone)
+  const rows = withoutSaves(all, gone, [...(memory.onlySaved ?? []), ...(s.onlySaving === undefined ? [] : [s.onlySaving])])
   if (rows.length === 0) return without($, s, all, choice, removed) // nothing that is not saved, or in a file already
   const number = memory.rawCount + 1
   const base = `${await folderOf($, s.id)}/part-${number}`
@@ -579,6 +588,8 @@ async function afterReply($: Engine, s: Session, reason: string) {
   const memory = s.memory
   const checkpoint = s.isCheckpointTurn ? s.saves.find(save => save.isMainTurn) : undefined
   s.isCheckpointTurn = false
+  if (memory && s.onlySaving !== undefined) memory.onlySaved = [...(memory.onlySaved ?? []), s.onlySaving]
+  s.onlySaving = undefined
   s.isRequestOver = true
   s.isTurnRunning = false
   if (!memory) return
@@ -593,7 +604,7 @@ async function afterReply($: Engine, s: Session, reason: string) {
       await adopt($, s)
     }
     await retryTrim($, s)
-    if (reason === 'answer') await saveLeft($, s)
+    await saveLeft($, s, reason === 'answer')
   })
 }
 
@@ -622,7 +633,11 @@ export const register: Register = on => {
   on('prompt.submit', async ($, e, next) => {
     const s = await current($)
     if (isFromUser(e.origin)) s.hasAsked = false
-    if (e.turnId !== undefined) return next(e) // joins the running job; no reply of its own
+    if (e.turnId !== undefined) { // joins the running job; no reply of its own
+      s.onlySaving = undefined
+      return next(e)
+    }
+    s.keptTexts.clear() // the client has appended the old rows by now
     s.replies += 1
     if (!s.memory) return next(e)
     await remember($, s)
@@ -644,6 +659,7 @@ export const register: Register = on => {
       s.request.push(e.uuid)
       if (s.memory) s.memory.sent[e.uuid] = await now($)
     } else if (s.memory) {
+      s.onlySaving = undefined
       const last = await $.session.messages({ last: 1 })
       const after = 'deny' in last ? undefined : last.at(-1)?.uuid
       if (after) s.memory.arrivals.push({ after, text })
@@ -658,6 +674,7 @@ export const register: Register = on => {
       s.isTurnRunning = true
       s.isCheckpointTurn = s.saves.some(save => save.isMainTurn) && e.text.includes(CHECKPOINT)
       if (s.isCheckpointTurn) s.savedInTurn = undefined
+      s.onlySaving = s.isCheckpointTurn ? saveNumber(e.text) : undefined
     }
     return next(e)
   }).catch(($, e, next) => next(e))

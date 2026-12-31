@@ -11,10 +11,10 @@ The saving is done by a fork: a background copy of the conversation, with everyt
 | Every message | Tells the agent its reply number. Every tenth also carries the instruction to recall the reasoning rules. |
 | Claude wants to compact, at 60% | There is no other trigger. It comes before one of Claude's requests: at the start of a reply, or in the middle of a job. The mod writes the older part to a file, checks the file, removes the part, which leaves about 30%, and starts a fork that saves it to Munnin with `update-episodic`. The job goes on. A short note stands where the part was. |
 | You type `/compact` | The same, at once. Below 30% it trims about half of the conversation. Text after `/compact` is not used. |
-| The save fails, or the fork crashes or skips it | The file stays. When no reply is running, another fork saves the part from the file. If that fails too, the mod says so and tries again after each of your messages, typed or spoken through joro-voice. |
+| The save fails, or the fork crashes or skips it | The file stays. When no reply is running, also after Esc or an error, another fork saves the part from the file. If that fails too, the mod says so and tries again after each of your messages, typed or spoken through joro-voice. |
 | The trim is refused, for example because the file cannot be written | Nothing is removed. Claude asks again before its next request, and when the reply ends, the mod asks once more with a `/compact` of its own. If Claude Code did not take a trim, the same one is offered again, without a second save. |
 | A wrap-up has just finished | The mod does not ask for a refused trim, because the wrap-up saved it all. It goes by the calls: the wrap-up procedure was loaded and an episode saved after it. Your next message ends this. A part that still waits in a file is saved all the same. |
-| No fork can be started | Asks the agent in the conversation itself to save from the file, in a turn of its own, when no reply is running. |
+| No fork can be started | Asks the agent in the conversation itself to save from the file, in a turn of its own, after a reply that ended normally. |
 | A session ends before that save | The file stays. The next conversation of the same agent in the same project saves it. Another agent only gets a notice. |
 
 **Workers of Einherjar's.** Einherjar sets `EINHERJAR_WORKER` to the kind of worker. Only an `ask` worker saves, as the agent it is. In any other the mod does nothing, also when it awakened an agent, and Claude compacts by itself.
@@ -144,13 +144,13 @@ It reads the transcripts that Claude Code keeps anyway and shows what they would
 - A failed request counts as an interruption when the client says "API Error" or "You've hit your ... limit". After another kind of failure, a next message that awakens nothing itself is not protected.
 - The list of removed sources knows Claude's own file tools and MCP calls. A file that was only shown by a shell command or a search is not on it.
 - The rule is for a Munnin server that is named `munnin` in Claude's settings.
-- When no fork can be started, a message you type during the checkpoint turn joins that turn, and the same Munnin calls are allowed for it.
+- When no fork can be started, a message you type during the checkpoint turn joins that turn, and the same Munnin calls are allowed for it. If that turn is removed later, it is saved whole, so the part that it read from its file may reach Munnin twice.
 - A save may add to any episode that it listed, not only to the one that fits best.
 - In plan mode the client does not let a mod allow a call that writes, so a save cannot succeed there.
 - A forked conversation starts its own count.
 - Every step of a fork reads the whole conversation from the prompt cache. A checkpoint took four or five steps in the tests.
 - The dates of a part that was cut in the middle of a job end at the time of the trim, not of its last step.
-- If a conversation closes while a fork is saving, the save is started again later, and Munnin may then hold it twice.
+- If a conversation closes while a fork or the conversation itself is saving, the save is started again later, and Munnin may then hold it twice.
 - The first message after a trim writes most of what was kept to the prompt cache again.
 
 ## Development
