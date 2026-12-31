@@ -1,6 +1,6 @@
 import type { EngineInterface, Register, SessionCompactInput, SessionCompactResult, SessionMessage } from 'claude-code'
 import {
-  awakenings, awakeningsWithin, CHECKPOINT, chooseCut, cutAgain, cutRows, guessed, isFromUser, isOutdated, isSavingMemory, isWrappedUp, KEEP, landmark, lastWrapUp, length, openingEnd, maySave, mayWait, placeOf, saveNumber, trimmed, turnStarts, WAIT_UNTIL, WAITING, withoutSaves, type Choice, type Cut, type WrapUp,
+  awakenings, awakeningsWithin, CHECKPOINT, chooseCut, cutAgain, cutRows, guessed, isFromUser, isOutdated, isSavingMemory, isWrappedUp, KEEP, landmark, lastWrapUp, length, openingEnd, maySave, mayWait, notRecognised, placeOf, saveNumber, trimmed, turnStarts, WAIT_UNTIL, WAITING, withoutSaves, type Choice, type Cut, type WrapUp,
 } from './rule'
 import { askRules, episodesIn, isEinherjarsRule, isNeeded, ownFile, place, savedAnswer, settled } from './allow'
 import { isHisText, isRenewed, renewalOf, renewed, type Call } from './renew'
@@ -106,6 +106,8 @@ type Session = {
   isRetrying: boolean
   /** What the trim that runs now did about an awakening from before a wrap-up, for the log. */
   awakening: string | undefined
+  /** Why what looks like a wrap-up is not taken for one, for the log. */
+  unrecognised: string | undefined
   /** The calls of a fresh awakening that run now: the user approved the same ones the first time. */
   renewing: readonly Call[]
   hasJustAwakened: boolean
@@ -209,17 +211,17 @@ const wasNotTaken = ({ offered }: Memory, rows: readonly SessionMessage[]) =>
   offered !== undefined && rows.some(row => row.handle !== undefined && offered.includes(row.handle))
 
 /** Adds a line to this session's log. Never throws, and never holds up a trim for long: a trim matters more than its log. */
-async function note($: Engine, line: Pick<TrimLine, 'result' | 'by' | 'asked' | 'why' | 'awakening'>) {
+async function note($: Engine, line: Pick<TrimLine, 'result' | 'by' | 'asked' | 'why' | 'awakening' | 'wrapUp'>) {
   const write = async () => {
     const now = Date.now()
     const { context } = await $.session.usage()
     const folder = await settings($).then(({ folder }) => folder, () => usualFolder($))
     const path = `${folder}/${await $.session.id()}/trims.log`
     const log = (await $.fs.exists(path)) ? await $.fs.read(path) : ''
-    const { result, by, asked, why, awakening } = line
+    const { result, by, asked, why, awakening, wrapUp } = line
     await $.fs.write(path, withLine(log, {
       at: new Date(now).toISOString(), result, by, ...(asked && { asked }), tokens: context.tokens ?? null,
-      ...(by === 'mod' && askedAt !== undefined && { ms: now - askedAt }), ...(why !== undefined && { why }), ...(awakening && { awakening }),
+      ...(by === 'mod' && askedAt !== undefined && { ms: now - askedAt }), ...(why !== undefined && { why }), ...(awakening && { awakening }), ...(wrapUp && { wrapUp: `not recognised: ${wrapUp}` }),
     }))
   }
   await Promise.race([write(), $.clock.sleep(1000)]).catch(error => debug($, `joro-context: trims.log, ${errorText(error)}`))
@@ -286,7 +288,7 @@ async function openSession($: Engine, id: string): Promise<Session> {
   return {
     id, memory, replies: memory?.replies ?? 0, request: [], repeated: [], isMidJob: false, keptTexts: new Set(), isRequestOver: true, isTurnRunning: false,
     saves: [], savedBy: new Map(), ended: new Set(), hasAsked: false, isLooking: false, isCheckpointTurn: false,
-    savedInTurn: undefined, onlySaving: undefined, isTrimDue: false, isRetrying: false, awakening: undefined, renewing: [], hasJustAwakened: false,
+    savedInTurn: undefined, onlySaving: undefined, isTrimDue: false, isRetrying: false, awakening: undefined, unrecognised: undefined, renewing: [], hasJustAwakened: false,
   }
 }
 
@@ -567,6 +569,7 @@ async function trim($: Engine, s: Session, all: readonly SessionMessage[], asked
     delete memory.savedAt
     memory.episode = episode
   }
+  s.unrecognised = notRecognised(all, memory.agents, memory.wrapUp?.id)
   // An earlier trim may have taken the call that loaded the procedure, and left the save.
   const wrapUp = memory.wrapUp && placeOf(all, memory.wrapUp.id)
 
@@ -914,15 +917,15 @@ export const register: Register = on => {
     }
     const asked = isAuto ? undefined : s.isRetrying ? 'mod' : 'user'
     if (wasNotTaken(s.memory, e.messages)) await note($, { result: 'not taken', by: 'client', why: 'the client left the conversation as it was after the last trim' })
-    s.awakening = undefined
+    s.awakening = s.unrecognised = undefined
     const done = await orAsBefore(s, () => trim($, s, e.messages, asked))
     if ('why' in done) {
       if (done.why !== 'small enough' && done.why !== WAITING) s.isTrimDue ||= asked !== 'user'
-      await note($, { result: 'refused', by: 'mod', asked, why: done.why, awakening: s.awakening })
+      await note($, { result: 'refused', by: 'mod', asked, why: done.why, awakening: s.awakening, wrapUp: s.unrecognised })
       return { skip: asked === 'user' ? nothingToTrim(done.why as Exclude<typeof done.why, typeof WAITING>) : `joro-context: ${done.why}` }
     }
     s.isTrimDue = false
-    await note($, { result: 'trimmed', by: 'mod', asked, awakening: s.awakening })
+    await note($, { result: 'trimmed', by: 'mod', asked, awakening: s.awakening, wrapUp: s.unrecognised })
     return done
   }).catch(async ($, e, next) => {
     debug($, `joro-context: ${errorText(next.error)}`)

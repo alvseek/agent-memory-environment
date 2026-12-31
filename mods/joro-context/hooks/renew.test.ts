@@ -64,6 +64,9 @@ describe('a fresh awakening', () => {
     expect(after.slice(4, 8)).toEqual(other)
     const both = [say('user', 'go'), ...munnin('a'), ...munnin('b'), say('assistant', 'ok'), ...wrapUp('a')]
     expect(plan(both)).toBeUndefined()
+    // Its coding half alone was only read.
+    const read = [say('user', 'go'), ...munnin('a'), ...hermod('a'), ...hermod('b'), say('assistant', 'ok'), ...wrapUp('a')]
+    expect(plan(read)!.calls.map(call => call.input.domain)).toEqual(['a', 'a'])
   })
   test('is not needed when the agent awakened after its wrap-up', async () => {
     expect(plan([say('user', 'go'), ...munnin(), say('assistant', 'ok'), ...wrapUp(), say('user', 'again'), ...munnin(), say('assistant', 'ok')])).toBeUndefined()

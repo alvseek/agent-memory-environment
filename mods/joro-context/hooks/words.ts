@@ -123,6 +123,8 @@ export type TrimLine = {
   why?: string
   /** After a wrap-up: whether the awakening was renewed, or why it was not. */
   awakening?: string
+  /** Why what looks like a wrap-up was not taken for one. */
+  wrapUp?: string
 }
 
 const TRIM_LINES = 200

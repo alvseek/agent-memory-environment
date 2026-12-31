@@ -45,7 +45,7 @@ The next trim looks whether one of these procedures has saved an episode in the 
 
 `"renew_awakening": false` in `config.json` switches the renewal off. The boundary and the line in the note stay.
 
-With several agents in one conversation, it has to be certain which one saved: by the agent that `create_episode` names, or because `list_memories` showed the episode as this agent's. If it is not, the trim goes on as if there had been no wrap-up, and nothing is renewed.
+With several agents in one conversation, it has to be certain which one saved: by the agent that the call names, or Munnin's answer to it. If it is not, the trim goes on as if there had been no wrap-up, nothing is renewed, and `trims.log` says so. Only an agent that awakened with Munnin's `awaken` counts; `awaken_coder` alone, for another agent, only reads its notes.
 
 **Workers of Einherjar's.** Einherjar sets `EINHERJAR_WORKER` to the kind of worker. Only an `ask` worker saves, as the agent it is. In any other the mod does nothing, also when it awakened an agent, and Claude compacts by itself.
 
@@ -159,7 +159,7 @@ Get-ChildItem "$HOME\.joro\context\*\trims.log" | Sort-Object LastWriteTime | Se
 | `guard` | The mod gave no answer at all, most likely because it was not loaded. The guard refused, so that Claude's own summary does not replace the conversation. |
 | `client` | `not taken`: the mod had answered the trim before this one, and Claude Code left the conversation as it was. |
 
-`asked` is there when it was not Claude that asked: `user` for your `/compact`, `mod` for the mod's own after a reply. `awakening` is there after a wrap-up: `renewed`, or `kept:` and why. `tokens` is the size after Claude's last answer, or `null` when that is not known. No line at all means that nobody asked, that the log could not be written, or that Claude Code ended before the mod did. A mod that hangs is replaced by Claude Code after 20 seconds and then gets its line. Agents in the background are not noted.
+`asked` is there when it was not Claude that asked: `user` for your `/compact`, `mod` for the mod's own after a reply. `awakening` is there after a wrap-up: `renewed`, or `kept:` and why. `wrapUp` is there when something looked like a wrap-up and was not taken for one: `not recognised:` and why, for example because an episode was saved without such a procedure. `tokens` is the size after Claude's last answer, or `null` when that is not known. No line at all means that nobody asked, that the log could not be written, or that Claude Code ended before the mod did. A mod that hangs is replaced by Claude Code after 20 seconds and then gets its line. Agents in the background are not noted.
 
 ## What does a conversation cost?
 

@@ -1,5 +1,5 @@
 import { savedAnswer } from './allow'
-import { AWAKENED_AGAIN, awakeningsOf, awakeningTurns, isAwakening, isByUser, isPointer, isResult, placeOf, splitting, type Row, type WrapUp } from './rule'
+import { AWAKENED_AGAIN, agentsIn, awakeningsOf, awakeningTurns, isAwakening, isByUser, isPointer, isResult, placeOf, splitting, type Row, type WrapUp } from './rule'
 import { sameInput } from './sources'
 
 // After a wrap-up the awakening is out of date: which rows of it go, and what
@@ -39,6 +39,7 @@ export function renewalOf(rows: readonly Row[], wrapUp: Pick<WrapUp, 'id' | 'age
   let end = (placeOf(rows, wrapUp.id)?.row ?? rows.length - 1) + 1
   while (bad.has(end)) end--
 
+  const agents = agentsIn(rows)
   const groups: Group[] = []
   const seen = new Set<string>()
   let isMine = false
@@ -48,7 +49,7 @@ export function renewalOf(rows: readonly Row[], wrapUp: Pick<WrapUp, 'id' | 'age
     // A turn that awakens nobody continues the one before it.
     if (awakens.length > 0) isMine = mine.length > 0
     if (!isMine || turn.start >= end) continue
-    if (awakens.some(use => String(use.input.domain) !== wrapUp.agent)) return undefined
+    if (awakens.some(use => String(use.input.domain) !== wrapUp.agent && agents.includes(String(use.input.domain)))) return undefined
     const all = Array.from({ length: Math.min(turn.to, end) - turn.from }, (_, n) => turn.from + n)
     const isMade = isRenewed(rows.slice(turn.start, turn.to))
     const isHis = (index: number) => index <= turn.start || (isMade && rows[index]!.role === 'user' && !isResult(rows[index]!))

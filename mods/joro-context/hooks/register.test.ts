@@ -843,6 +843,25 @@ describe('after a wrap-up', () => {
       expect(l.note()).toContain('Your awakening was renewed after it')
     })
 
+    test('also when it read another agent before, and a wrap-up that is not recognised is named in the log', async ($, on) => {
+      const l = await lived($, on)
+      const reading = [say('user', 'where is b?', 'w1'), ...call('mcp__hermod__awaken_coder', 'other', 'NOTES-OF-B', { domain: 'b' }), say('assistant', 'there', 'w2')]
+      l.at.rows.splice(8, 0, ...reading)
+      const save = l.at.rows.find(row => row.toolUses[0]?.tool_use_id === 'save1').toolUses[0]
+      save.tool = 'mcp__munnin__prepend_episode_entry'
+      save.input = { uuid: '11111111-2222-4333-8444-555555555555' }
+      l.at.isTaking = false
+      save.text = '{"uuid":"11111111-2222-4333-8444-555555555555","agent_id":"stranger"}'
+      await l.compact('manual')
+      expect([l.trims()[0].wrapUp, l.trims()[0].awakening]).toEqual(['not recognised: it is not certain which agent saved the episode', undefined])
+      l.at.isTaking = true
+      save.text = '{"uuid":"11111111-2222-4333-8444-555555555555","agent_id":"architect"}'
+      await l.begin('next'); while (l.trims().length < 3) await l.step()
+      const last = l.trims().find(line => line.awakening)
+      expect([last.awakening, last.wrapUp]).toEqual(['renewed', undefined])
+      expect([l.asked.map(({ input }) => input.domain), l.text().includes('NOTES-OF-B')]).toEqual([['architect', 'architect'], true])
+    })
+
     test('again after the second wrap-up, with trims after each', async ($, on) => {
       const l = await lived($, on)
       await l.begin('two'); while (l.trims().length < 1) await l.step()

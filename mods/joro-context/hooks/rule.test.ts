@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'claude-code/testing'
-import { awakeningsWithin, chooseCut, cutAgain, cutRows, isFromUser, isSavingMemory, isWrappedUp, landmark, lastWrapUp, maySave, mayWait, openingEnd, saveNumber, withoutSaves, trimmed, turnStarts, type Cut, type Facts, type Row } from './rule'
+import { awakeningsWithin, chooseCut, cutAgain, cutRows, isFromUser, isSavingMemory, isWrappedUp, landmark, lastWrapUp, maySave, notRecognised, mayWait, openingEnd, saveNumber, withoutSaves, trimmed, turnStarts, type Cut, type Facts, type Row } from './rule'
 
 let id = 0
 const say = (role: 'user' | 'assistant', text: string): Row => ({ role, text, toolUses: [], handle: `h${id++}` })
@@ -420,7 +420,6 @@ describe('while a procedure saves the memory', () => {
 
 describe('the last wrap-up that saved', () => {
   const E1 = '11111111-2222-4333-8444-555555555555'
-  const E2 = '99999999-2222-4333-8444-555555555555'
   const use = (tool: string, input: object, text = '{}'): Row[] => {
     const key = `u${id++}`
     return [{ role: 'assistant', text: '', toolUses: [{ tool_use_id: key, tool, input: input as Record<string, unknown>, text }], handle: `h${id++}` }, result(key)]
@@ -429,7 +428,6 @@ describe('the last wrap-up that saved', () => {
   const load = (name = 'project-wrap-up') => use('mcp__hermod__read_procedure', { name })
   const create = (agent_id: string, uuid = E1) => use('mcp__munnin__create_episode', { agent_id }, `{"uuid":"${uuid}"}`)
   const add = (uuid = E1) => use('mcp__munnin__prepend_episode_entry', { uuid }, `{"uuid":"${uuid}"}`)
-  const list = (rows: object[]) => use('mcp__munnin__list_memories', {}, JSON.stringify({ result: rows }))
   const asks = say('assistant', 'Append, or a new one?')
 
   test('is the last save after such a procedure was loaded, in its turn or after its question', async () => {
@@ -457,11 +455,36 @@ describe('the last wrap-up that saved', () => {
     const go = [say('user', 'go'), ...load()]
     expect(lastWrapUp([...two, ...go, ...create('b')], ['a'])?.agent).toBe('b')
     expect(lastWrapUp([...two, ...go, ...add()], ['a', 'b'])).toBeUndefined()
-    const rows = [{ uuid: E1, record_type: 'episode', agent_id: 'b' }, { uuid: E2, record_type: 'episode', agent_id: 'a' }]
-    expect(lastWrapUp([...two, ...go, ...list(rows), ...add(E1)], ['a', 'b'])?.agent).toBe('b')
     expect(lastWrapUp([...two, ...go, ...create('somebody')], ['a', 'b'])).toBeUndefined()
     // One that is known from before, although its awakening stands here no more.
     expect(lastWrapUp([...awaken('a'), ...go, ...add()], ['a', 'b'])).toBeUndefined()
+  })
+  test('the answer of the save names the agent, also when it is cut short or its text speaks of another one', async () => {
+    const go = [say('user', 'go'), ...load()]
+    const answer = `{"uuid":"${E1}","agent_id":"b","content":"he wrote {\\"agent_id\\":\\"a\\"} and more`
+    const added = use('mcp__munnin__prepend_episode_entry', { uuid: E1 }, answer)
+    expect(lastWrapUp([...awaken('a'), ...awaken('b'), ...go, ...added], ['a', 'b'])?.agent).toBe('b')
+    const stranger = use('mcp__munnin__prepend_episode_entry', { uuid: E1 }, `{"uuid":"${E1}","agent_id":"c"}`)
+    expect(lastWrapUp([...awaken('a'), ...go, ...stranger], ['a'])).toBeUndefined()
+  })
+  test('reading the coding half of another agent makes no second agent', async () => {
+    const reading = [say('user', 'where is b?'), ...use('mcp__hermod__awaken_coder', { domain: 'b' }), say('assistant', 'there')]
+    expect(lastWrapUp([...awaken('a'), ...reading, say('user', 'go'), ...load(), ...add()], ['a'])?.agent).toBe('a')
+  })
+  test('one that is not recognised has a reason, and one that is has none', async () => {
+    const why = (rows: Row[], id?: string) => notRecognised(rows, ['a', 'b'], id)
+    const go = [say('user', 'go'), ...load()]
+    const saved = create('a')
+    expect(why([...awaken('a'), ...talk('x')])).toBeUndefined()
+    expect(why([...awaken('a'), ...go, ...saved])).toBeUndefined()
+    expect(why([...awaken('a'), ...go, ...add()])).toContain('not certain which agent')
+    expect(why([...awaken('a'), ...go, say('assistant', 'no')])).toContain('no episode was saved')
+    expect(why([...awaken('a'), say('user', 'save this'), ...saved])).toContain('no procedure')
+    // A trim took the load of one that was recognised before.
+    expect(why([...awaken('a'), say('user', 'save this'), ...saved], saved[0]!.toolUses[0]!.tool_use_id)).toBeUndefined()
+    // A request of the mod's own is none of his.
+    expect(why([...awaken('a'), say('user', 'The joro-context plugin sent a message:\n[joro-context] Checkpoint.'), ...saved])).toBeUndefined()
+    expect(why([...awaken('a'), ...go, ...saved, say('assistant', 'ok'), say('user', 'again'), ...load(), ...add()])).toContain('not certain which agent')
   })
   test('an awakening after it is not older than it', async () => {
     expect(lastWrapUp([...awaken('a'), say('user', 'go'), ...load(), ...create('a'), say('assistant', 'ok'), ...awaken('a')], ['a'])?.before).toEqual([])

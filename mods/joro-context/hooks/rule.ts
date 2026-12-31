@@ -1,5 +1,4 @@
 import type { SessionMessage } from 'claude-code'
-import { episodesIn } from './allow'
 
 // When may a conversation be trimmed, and where?
 //
@@ -238,17 +237,15 @@ export type WrapUp = {
   row: number
 }
 
-/**
- * The last time that a procedure saved the memory of the conversation: it was loaded, and an episode was saved after
- * that in the same turn, or in one that went on with it after a question. Undefined as well when it cannot be told
- * for certain which of the awakened agents saved.
- */
-export function lastWrapUp(rows: readonly Row[], agents: readonly string[]): WrapUp | undefined {
+/** The episodes that the conversation saved, those of them that belong to a wrap-up, and where procedures were loaded that save the memory. */
+function savesIn(rows: readonly Row[]) {
   const starts = turnStarts(rows)
   // A turn in which the mod itself asked the conversation to save is no part of a wrap-up.
   const isAsked = (index: number) => rows[starts.findLast(start => start <= index) ?? 0]!.text.includes(CHECKPOINT)
-  const saves = succeeded(rows, EPISODE_SAVES).filter(save => !isAsked(save.index))
-  const mine = loadedAt(rows, SAVES_MEMORY).flatMap(loaded => {
+  const all = succeeded(rows, EPISODE_SAVES).filter(save => !isAsked(save.index))
+  const loads = loadedAt(rows, SAVES_MEMORY)
+  // Saved in the turn that loaded it, or in one that went on with it after a question.
+  const ofWrapUps = loads.flatMap(loaded => {
     const isCommand = rows[loaded]!.role === 'user'
     let turn = isCommand ? starts.findIndex(start => start > loaded) : starts.findLastIndex(start => start <= loaded)
     if (turn < 0) return []
@@ -257,26 +254,43 @@ export function lastWrapUp(rows: readonly Row[], agents: readonly string[]): Wra
       if (isByUser(rows[starts[turn]!]!) ? !asksFirst(text) : !text[0]!.text.includes(CHECKPOINT) && succeeded(text, EPISODE_SAVES).length > 0) break
     }
     const end = starts[turn + 1] ?? rows.length
-    return saves.filter(save => save.index > loaded && save.index < end)
+    return all.filter(save => save.index > loaded && save.index < end)
   }).sort((a, b) => a.index - b.index)
-  const last = mine.at(-1)
-  if (!last) return undefined
+  return { all, ofWrapUps, loads }
+}
 
-  const known = [...new Set([...agents, ...succeeded(rows, AWAKENINGS).map(({ use }) => String(use.input.domain))])]
-  const lists = succeeded(rows, ['mcp__munnin__list_memories']).map(({ use }) => use.text ?? '')
-  const agentOf = ({ use }: (typeof saves)[number]): string | undefined => {
-    if (typeof use.input.agent_id === 'string') return known.find(agent => agent === use.input.agent_id)
-    if (known.length === 1) return known[0]
-    const owners = known.filter(agent => lists.some(list => episodesIn(list, [agent]).includes(String(use.input.uuid))))
-    return owners.length === 1 ? owners[0] : undefined
-  }
-  const agent = agentOf(last)
-  const row = placeOf(rows, last.use.tool_use_id)?.row
-  const episode = /"uuid"\s*:\s*"([0-9a-f-]{32,36})"/i.exec(last.use.text ?? '')?.[1] ?? last.use.input.uuid
+/** The agents that awakened: with Munnin's half. Hermod's alone only reads another agent's notes. */
+export const agentsIn = (rows: readonly Row[]) => awakenings(rows).map(({ use }) => String(use.input.domain))
+
+/**
+ * The last time that a procedure saved the memory of the conversation. Undefined
+ * as well when it is not certain which of the awakened agents saved.
+ */
+export function lastWrapUp(rows: readonly Row[], agents: readonly string[]): WrapUp | undefined {
+  const last = savesIn(rows).ofWrapUps.at(-1)
+  if (!last) return undefined
+  const { use, index } = last
+  const answer = use.text ?? ''
+  const known = [...new Set([...agents, ...agentsIn(rows)])]
+  // Munnin's answer names the episode and its agent at the start. A quote in the text of the episode has a backslash.
+  const named = use.input.agent_id ?? /(?<!\\)"agent_id"\s*:\s*"([^"\\]+)"/.exec(answer)?.[1]
+  const agent = named === undefined && known.length === 1 ? known[0] : known.find(each => each === named)
+  const row = placeOf(rows, use.tool_use_id)?.row
+  const episode = /"uuid"\s*:\s*"([0-9a-f-]{32,36})"/i.exec(answer)?.[1] ?? use.input.uuid
   if (agent === undefined || row === undefined || typeof episode !== 'string') return undefined
   const calls = awakeningsOf(rows, agent)
-  const before = calls.some(call => call.index > last.index) ? [] : calls.map(({ use }) => use.tool_use_id)
-  return { id: last.use.tool_use_id, episode, agent, before, call: last.index, row }
+  const before = calls.some(call => call.index > index) ? [] : calls.map(({ use }) => use.tool_use_id)
+  return { id: use.tool_use_id, episode, agent, before, call: index, row }
+}
+
+/** Why what looks like a wrap-up is not taken for one, for the log. `known` is the save of the last one that was. */
+export function notRecognised(rows: readonly Row[], agents: readonly string[], known?: string): string | undefined {
+  const { all, ofWrapUps, loads } = savesIn(rows)
+  const last = all.at(-1)
+  if (last?.use.tool_use_id === known && last) return undefined
+  if (!last) return loads.length > 0 ? 'a procedure that saves the memory was loaded, but no episode was saved' : undefined
+  if (ofWrapUps.at(-1) !== last) return 'an episode was saved, but no procedure that saves the memory was loaded for it'
+  return lastWrapUp(rows, agents) ? undefined : 'it is not certain which agent saved the episode'
 }
 
 /** Where a call and its result stand; undefined when one of them is gone. */

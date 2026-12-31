@@ -617,6 +617,27 @@ def stopped_while_it_waits(root):
         return {"kept": "KIWI-7777" in parts or "KIWI-7777" in json.dumps(last_sent(lab)), "trims": lab.trims(), "paired": is_paired(last_sent(lab))}
 
 
+def read_another_agent(root):
+    """Hermod's half of another agent was only read; then the agent wraps up into an episode that it had already."""
+    lab = Lab(root, "read_another_agent")
+    with lab.session(env=None, hermod=True) as s:
+        (s.control / "episodes.json").write_text(json.dumps([{
+            "uuid": "11111111-2222-4333-8444-555555555555", "agent_id": "tester", "title": "tester-boxes", "content_summary": "-", "content": "-", "tags": []}]),
+            encoding="utf-8")
+        awakened_with_a_job(lab)
+        s.ask('Call mcp__hermod__awaken_coder with domain "reader" and projects ["home"], only to read it. Then reply with just OK.')
+        lab.fill("A1")
+        s.ask('Wrap up: call mcp__munnin__read_procedure with name "project-wrap-up" (ToolSearch first if needed) and take its text as read; then call '
+              'mcp__munnin__prepend_episode_entry with uuid "11111111-2222-4333-8444-555555555555", entry_title "wrap", content_summary "boxes" and '
+              "body \"box A1\". Then reply with just OK.", 90)
+        identity(s, "NEWID-3333")
+        coder(s, "NEWCODER-4444")
+        lab.fill("A2")
+        s.ask("/compact")
+        codes = s.ask(CODES)
+        return {"codes": codes, "trims": lab.trims(), "asked": [c["arguments"]["domain"] for c in s.calls("awaken_coder")]}
+
+
 def two_agents(root):
     """Two agents awakened, one wraps up: only its awakening is renewed."""
     lab = Lab(root, "two_agents")
@@ -977,7 +998,7 @@ def worker_without_memory(root):
 
 SCENARIOS = {f.__name__: f for f in (
     awakened_in_parts, read_again, long_list, only_what_a_save_needs, rules_of_the_user, three_trims, long_job, refused_until_the_end, pictures_and_attached_files, typed_and_resumed, failed_save, ended_before_checkpoint, without_disk,
-    skipped_save, guard_alone, mod_that_hangs, mod_that_does_not_load, crashed_fork, without_forks, saved_later, saved_later_in_a_worker, saved_later_under_the_users_rule, lessons_to_file, spoken_retry, wrapped_up, talk_after_a_wrap_up, renewed_twice, renewed_in_a_job, hermod_fails, hermod_hangs, message_while_it_waits, message_in_a_job_while_it_waits, stopped_while_it_waits, two_agents, wrap_up_waits, wrap_up_at_its_limit, same_job_without_the_procedure, wrap_up_stopped, worker_without_memory)}
+    skipped_save, guard_alone, mod_that_hangs, mod_that_does_not_load, crashed_fork, without_forks, saved_later, saved_later_in_a_worker, saved_later_under_the_users_rule, lessons_to_file, spoken_retry, wrapped_up, talk_after_a_wrap_up, renewed_twice, renewed_in_a_job, hermod_fails, hermod_hangs, message_while_it_waits, message_in_a_job_while_it_waits, stopped_while_it_waits, read_another_agent, two_agents, wrap_up_waits, wrap_up_at_its_limit, same_job_without_the_procedure, wrap_up_stopped, worker_without_memory)}
 
 
 @unittest.skipUnless(WANTED, "set JORO_LIVE=1 to run sessions that cost model tokens")
@@ -1230,6 +1251,12 @@ class LiveTests(unittest.TestCase):
         r = self.outcome("stopped_while_it_waits")
         self.assertTrue(r["kept"], "what he wrote during the job is gone")
         self.assertEqual((r["trims"][-1]["awakening"], r["paired"]), ("renewed", True))
+
+    def test_reading_another_agent_does_not_hide_who_wrapped_up(self):
+        r = self.outcome("read_another_agent")
+        self.assertEqual([(line["awakening"], line.get("wrapUp")) for line in r["trims"]], [("renewed", None)])
+        self.assertEqual(r["asked"], ["tester", "reader", "tester"])
+        self.assertIn("NEWID-3333", r["codes"])
 
     def test_only_the_agent_that_wrapped_up_is_renewed(self):
         r = self.outcome("two_agents")
