@@ -97,7 +97,7 @@ There are several ways, and each needs a connector that can do it, see [How it w
 | Ask the agent that you are with, only to bring you back | "Okay, bring me back to Admiral, nothing to report." It needs a connector that can do it |
 | The command, in the chat or in the box | `/talk --switch claude aa75`, `/talk --switch claude` for a list of all, `/talk --switch home` |
 
-A name counts by whole words of it: "architect" finds "Software Architect". When several match, the bar lists them with numbers; say or type one. A name that fits nobody is never guessed: the bar tells who is open, and your words stay with you, not sent. A sentence such as "Switch to dark mode" or "Tell the architect to switch to Unreal" is a message like any other.
+A name counts by whole words of it: "architect" finds "Software Architect". When several match, the bar lists them with numbers; say or type one. A name that fits nobody is never guessed: the bar tells who is open, and your words stay with you, not sent. Three words or more that fit nobody, or a name with something behind it, are no name but a message: "Talk to the architect about it". A sentence such as "Switch to dark mode" or "Tell the architect to switch to Unreal" is a message like any other.
 
 While you are there, its name stands in violet in the first line, and everything is about that agent: your words, "stop", the reply, the line that tells how it goes on, and the page that Ctrl + Caps Lock opens.
 

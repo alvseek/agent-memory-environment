@@ -97,10 +97,12 @@ class Talks:
     `tell(connector, message)` reaches a connector, and `tell_home(message)` the conversation at home. `give_back(words, why)` gets words that did not get in, and
     `open_page(path)` a page to show. `lifetimes` are the minutes that a prompt cache lives, by platform.
     `tell_page(message)` tells the page for reading what pages.py describes, and `is_kept(id)` whether he has read this talk there before.
+    `is_still_heard()`: he has finished speaking, and his words are not written down yet.
     """
 
     def __init__(self, view, clock, tell, tell_home, give_back, open_page, lifetimes=None, wall=time.time, tell_page=lambda message: None,
-                 is_kept=lambda talk: False):
+                 is_kept=lambda talk: False, is_still_heard=lambda: False):
+        self._is_still_heard = is_still_heard
         self._lifetimes, self._wall, self._tell_page, self._is_kept = lifetimes or {}, wall, tell_page, is_kept
         self._view, self._clock, self._tell, self._tell_home, self._give_back, self._open = view, clock, tell, tell_home, give_back, open_page
         self._agents = agents.Agents()
@@ -320,8 +322,8 @@ class Talks:
 
     def _brought_home(self, talk, message):
         """The agent did what he asked for. Not when he has begun something new there meanwhile."""
-        if self._held or self._view.listening or self._view.is_writing or any(out[0] == self._key for out in self._out.values()):
-            self.note(f"You stay with {talk.agent.title}, because you went on. Say back to {self._home_name()} when you want to go.")
+        if self._held or self._view.listening or self._is_still_heard() or self._view.is_writing or any(out[0] == self._key for out in self._out.values()):
+            self.note(f"You stay with {talk.agent.title}, because you went on. Say \"back home\" when you want to go.")
             return
         talk.has_nothing = message.get("report") == "nothing"
         self._go_home(progress.short(f"{talk.agent.title}: {talk.reply}" if talk.reply else f"{talk.agent.title} brought you back.", LAST_MOST), is_there=True)
@@ -399,15 +401,17 @@ class Talks:
         found = [agent for agent in self._agents.all()[1:] if agent.is_called(who)]
         if found:
             self._one_of(found)
-        elif self._begins_with_home(who):
-            return False                         # he says more than that, so the agent hears it
+        elif self._says_more(who):
+            return False                         # so it is a message
         elif is_sure and self._reachable():
             self._give_back(Words(text, is_spoken), f"Nobody who is open is called {who}. {self._who_is_open()}")
         return bool(found) or is_sure and bool(self._reachable())
 
-    def _begins_with_home(self, who):
+    def _says_more(self, who):
+        """Three words that fit nobody are hardly a name, and a name with something behind it is not all he says."""
         said = who.split()
-        return any(self._is_home(" ".join(said[:count])) for count in range(1, len(said)))
+        names = [" ".join(said[:count]) for count in range(1, len(said))]
+        return len(said) > 2 or any(self._is_home(name) or any(agent.is_called(name) for agent in self._agents.all()[1:]) for name in names)
 
     def for_home(self, who, answer):
         """The agent at home asks to switch him. `answer(is_done, text)` is called once. Without a name it only hears who is open."""
@@ -627,6 +631,7 @@ class Talks:
             self._tell_page({"kind": "talk", "is_asked": True, "talk": talk.reading.talk()})
         elif talk.reads_since is None:
             talk.reads_since = self._clock()
+            self._tell(self._key[0], {"kind": "history", "agent": self._key[1]})
         return True
 
     def _gives_history(self):
@@ -649,7 +654,7 @@ class Talks:
                 self._report(writer, "none")
         talk = self._talks[self._key]
         if talk.reads_since is not None and now - talk.reads_since > HISTORY_IN:
-            talk.reading = talk.reads_since = None
+            talk.reads_since = None          # what comes late belongs to the same talk still
             self.note("This agent did not give its conversation to read. Press the key to try again.")
         if self._joining and now > self._joining[1]:
             self._give_up_joining("That agent did not answer. You are where you were.")

@@ -130,7 +130,9 @@ def wants_agent(text):
     if not name or len(name.split()) > 4 or _NOBODY.fullmatch(who) or re.search(r"[,.;:!?]\s", who):     # "to Admiral, nothing to report"
         return None
     said = found.groupdict()
-    is_sure = bool(said.get("sure") or said.get("me")) or name == who and any(word[:1].isupper() for word in name.split())   # as a name is written
+    # "Bring me to the point" is no wish, "bring me back to the inventory" is one.
+    is_me = bool(said.get("me")) and (name == who or not re.fullmatch(r"(?:take|bring) me", said["me"], re.I))
+    is_sure = bool(said.get("sure")) or is_me or name == who and any(word[:1].isupper() for word in name.split())   # as a name is written
     return name, is_sure
 
 

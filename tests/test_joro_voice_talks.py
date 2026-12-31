@@ -181,11 +181,19 @@ class TalksTests(unittest.TestCase):
         self.hear("refused", to="history", code="failed", why="There is nothing to read yet.")
         self.assertEqual(self.view.note, "There is nothing to read yet.")
         self.program.read()
+        self.says(1, "agent", "One")
         self.now += 11
         self.program.tick()
         self.assertIn("did not give its conversation", self.view.note)
-        self.hear("history_ready")                              # too late
-        self.assertEqual(self.page, [])
+        # He asks again while the first answer is still on its way: it is one talk, in its order.
+        self.says(2, "user", "Two")
+        self.program.read()
+        self.says(3, "agent", "Three")
+        self.hear("history_ready")
+        for number, who, text in ((1, "agent", "One"), (2, "user", "Two"), (3, "agent", "Three")):
+            self.says(number, who, text)
+        self.hear("history_ready")
+        self.assertEqual([part["text"] for each in self.page[-1]["talk"]["exchanges"] for part in each["parts"]], ["One", "Two", "Three"])
 
     def test_a_page_that_he_has_read_goes_on_when_he_is_there_again(self):
         self.with_page(is_kept=True)
@@ -253,6 +261,34 @@ class TalksTests(unittest.TestCase):
             self.program.finished(words.interpret("x"))
             self.program.writes(False)
             self.leave()
+
+    def test_he_stays_while_his_last_words_are_still_written_down(self):
+        self.with_notes()
+        self.talk()
+        self.look()
+        self.program.pressed()
+        self.program.ended("send")                              # the engine still works on them
+        self.hear("go_home", report="note")
+        self.assertEqual(self.view.agent, "Unreal")
+        self.program.finished(words.interpret("One more thing."))
+        self.assertEqual((self.reach.told[-1]["kind"], self.reach.told[-1]["text"]), ("say", "One more thing."))
+        self.hear("arrived", id=self.last())
+        self.program.pressed()
+        self.program.ended("drop")                              # a slip of the key is no word
+        self.hear("go_home", report="note")
+        self.assertEqual(self.view.agent, "Admiral")
+
+    def test_the_way_home_that_the_bar_names_is_understood(self):
+        for name in ("Admiral", ""):
+            self.program.told({"kind": "hello", "session_id": "s1", "typed": True, "name": name})
+            self.with_notes()
+            self.talk()
+            self.program.pressed()
+            self.hear("go_home", report="note")
+            self.program.ended("drop")
+            self.program.finished(words.interpret("x"))
+            self.speak(self.view.note.partition('"')[2].partition('"')[0])
+            self.assertIsNone(self.program._talks.away)
 
     def test_a_time_that_the_connector_tells_goes_before_what_its_work_shows(self):
         self.join()
@@ -375,6 +411,22 @@ class TalksTests(unittest.TestCase):
             for give in (self.speak, self.program.typed):
                 give(text)
                 self.assertEqual((self.to_home()[-1:], self.reach.told, self.view.unsent), ([text], [], ""))
+
+    def test_more_words_than_a_name_are_a_message(self):
+        architect = {"id": "cc31", "name": "Software Architect", "platform": "claude", "task": "build the text box", "state": "waiting"}
+        for there in ((UNREAL, architect), (UNREAL,)):
+            self.here(*there)
+            for text in ("Bring me to the point.", "Talk to the architect about it.", "Talk to Unreal about it", "Take me to the next step.", "talk to unreal first"):
+                for give in (self.speak, self.program.typed):
+                    with self.subTest(text, there=len(there), way=give.__name__):
+                        give(text)
+                        self.assertEqual((self.to_home()[-1:], self.reach.told, self.view.unsent), ([text], [], ""))
+
+    def test_a_part_of_a_word_is_no_name(self):
+        self.here(UNREAL, {"id": "cc31", "name": "Pages", "platform": "claude", "task": "fix main page", "state": "waiting"})
+        for text in ("Switch to main.", "Switch to real", "switch to page"):
+            self.speak(text)
+            self.assertEqual((self.to_home()[-1:], self.reach.told), ([text], []))
 
     def test_a_name_that_fits_nobody_is_never_guessed(self):
         for text, name in (("Talk to Lunaport.", "Lunaport"), ("Switch to Unrear.", "Unrear"), ("Let me talk to the inventory.", "inventory")):

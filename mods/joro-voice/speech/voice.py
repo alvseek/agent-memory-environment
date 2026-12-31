@@ -81,7 +81,8 @@ class Conversation:
         self._send, self._bridge, self._view, self._options, self._clock = send, there, view, options, clock
         self._reach = reach               # the other agents; see connectors.Connectors
         self._talks = talks.Talks(view, clock, lambda *said: reach.tell(*said) if reach else None, send, self._give_back, self._open,
-                                  options.cache_minutes, wall, self._tell_page, lambda talk: bool(self.pages) and self.pages.is_kept(talk))
+                                  options.cache_minutes, wall, self._tell_page, lambda talk: bool(self.pages) and self.pages.is_kept(talk),
+                                  lambda: any(purpose != "drop" for purpose, _ in self._purposes))
         self._session = ""
         self._posts = []
         self.control = None
