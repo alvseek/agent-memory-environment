@@ -1,6 +1,7 @@
 """Stands for speech/voice.py in the live tests: passes lines between the mod and files.
 
-Lines the test appends to in.jsonl go to the mod; what the mod says goes to out.jsonl. The talks that he reads are
+Lines the test appends to in.jsonl go to the mod; what the mod says goes to out.jsonl, with `came`, because
+some messages have an `at` of their own. The talks that he reads are
 kept by the real pages.py, in the test's own folder, and no window is opened.
 """
 
@@ -30,7 +31,7 @@ def read():
             message = json.loads(line)
             if message["kind"] in ("talk", "part"):
                 talks.told(message)
-            out.write(json.dumps({**message, "at": time.time()}) + "\n")
+            out.write(json.dumps({"at": time.time(), **message, "came": time.time()}) + "\n")
             out.flush()
     ended.set()
 

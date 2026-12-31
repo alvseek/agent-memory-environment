@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 import { fromOldPage } from './old-page'
-import { callOf, finished, fromRows, joined, stored, withDelivered, type Exchange } from './reading'
+import { callOf, finished, fromRows, joined, shortened, stored, withDelivered, type Exchange } from './reading'
 
 const at = (hour: number, minute: number) => new Date(2026, 11, 28, hour, minute).getTime()
 const exchange = (n: number, reply = `Answer ${n}.`): Exchange => ({
@@ -31,7 +31,8 @@ describe('a tool', () => {
     expect(callOf('Bash', { command: 'ls', description: 'x' })).toEqual({ name: 'Bash', text: 'ls' })
     expect(callOf('Read', { file_path: 'a' }).text).toBe('{"file_path":"a"}')
     expect(callOf('x', undefined).text).toBe('{}')
-    expect(callOf('Write', { content: 'x'.repeat(9000) }).text.endsWith('characters more')).toBe(true)
+    expect(shortened('x'.repeat(9000)).endsWith('characters more')).toBe(true)
+    expect(callOf('x', { a: { api_key: 'K1' }, password: 'K2', user: 'me' }).text).toBe('{"a":{"api_key":"[hidden]"},"password":"[hidden]","user":"me"}')
   })
 })
 

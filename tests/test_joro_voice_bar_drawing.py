@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "joro_voice"))
 import bar_picture  # noqa: E402
 import bar  # noqa: E402
 import agents  # noqa: E402
+import cache  # noqa: E402
 import panel  # noqa: E402
 import progress  # noqa: E402
 import talks  # noqa: E402
@@ -180,6 +181,52 @@ class DrawingTests(unittest.TestCase):
                 self.assertLess(pc.left + pc.width, name.left)
                 texts[pc.colour] = pc.text
             self.assertNotIn(bar._AWAY, texts)                                             # its colour means nothing about the PC
+
+    def ages(self, view, window, scale=1.0):
+        """The age as it is drawn, if it is, with its colour, and everything else that is drawn."""
+        height, shapes = window._layout(scale, False, 0)[1:]
+        found = [shape for shape in shapes if isinstance(shape, panel.Text) and shape.text in view.age(window._wall())[0]]
+        self.assertLessEqual(len(found), 1)
+        return found[0] if found else None, (height, [shape for shape in shapes if shape not in found])
+
+    def test_the_age_stands_beside_the_name_moves_nothing_and_turns_orange(self):
+        wall = [0.0]
+        states = {"state": "running"}, {"state": "running", "owner": "Unreal test"}, {"state": "checking_with_user"}, {"state": "stopped"}, None
+        for scale, agent, control in itertools.product((1.0, 1.25, 1.5, 1.75, 2.0), ("", "Admiral", "Software Architect", "Software Architect Two"), states):
+            view, window = self.bar()
+            window._wall = lambda: wall[0]
+            view.change(0, agent=agent, control=control)
+            without = self.ages(view, window, scale)
+            view.change(0, cache=cache.Cache(0, 3600))
+            seen = []
+            for minutes in (0, 1, 9, 59, 60, 61, 125, 599, 600, 1439, 2000, 60 * 24 * 99):
+                wall[0] = minutes * 60.0
+                age, rest = self.ages(view, window, scale)
+                self.assertEqual(rest, without[1], (scale, agent, control, minutes))
+                if age:
+                    texts = [shape for shape in rest[1] if isinstance(shape, panel.Text)]
+                    name, pc = texts[:2] if agent else (None, texts[0])
+                    self.assertEqual(age.colour, bar._COLD if minutes >= 60 else bar._FAINT)
+                    self.assertLessEqual(age.left + age.width, name.left if name else round(408 * scale))
+                    if window._window.flow(0, 0, 10 ** 6, ((pc.text, True),), pc.colour, pc.size)[1] == window._window.flow(0, 0, pc.width, ((pc.text, True),), pc.colour, pc.size)[1]:
+                        self.assertLess(pc.left + window._window.wide(pc.text, pc.size, True), age.left)
+                    seen.append(minutes)
+            if control and control["state"] == "running" and not (control.get("owner") and agent == "Software Architect Two"):
+                self.assertEqual(seen, [1, 9, 59, 60, 61, 125, 599, 600, 1439, 2000, 60 * 24 * 99], (scale, agent, control))
+
+    def test_the_age_is_drawn_anew_and_opens_nothing(self):
+        now, drawn = [0.0], []
+        view = bar.View(idle_seconds=12)
+        window = bar.Window(view, lambda: now[0], wall=lambda: now[0])
+        self.addCleanup(window.close)
+        window._window.show = lambda *values: drawn.append([shape.text for shape in values[-1] if isinstance(shape, panel.Text)])
+        view.change(0, agent="Admiral", said="Hello.", is_writing=True, cache=cache.Cache(0, 3600))
+        for now[0] in (0, 30, 59, 60, 61, 119, 120):
+            window.draw()
+        self.assertEqual([[text for text in texts if text in ("1m", "2m")] for texts in drawn], [[], ["1m"], ["2m"]])
+        view.change(120, is_writing=False)
+        view.change(200, cache=cache.Cache(200, 3600))
+        self.assertTrue(view.is_small(200))
 
     def test_a_long_question_is_shown_whole_or_not_at_all(self):
         view, window = self.bar()

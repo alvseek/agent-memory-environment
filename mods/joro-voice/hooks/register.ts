@@ -1,7 +1,7 @@
 import type { EngineInterface, Register } from 'claude-code'
 import { fromOldPage } from './old-page'
-import { callOf, finished, fromRows, his, joined, MOST, stored, withDelivered, type Exchange, type Part, type Words } from './reading'
-import { agentIn, AWAKENING, fitted, FROM_PERSON, leftRunning, line, linesOf, nameOf, NO_COMMAND, NOTE, NOT_ASKED, noteText, refusal, spoken, SWITCH, SWITCH_TOOL, switchTo, whyBack, whyNot, wishOf, type FromSpeech, type Note, type ToSpeech, type Work } from './talk'
+import { callOf, finished, fromRows, his, joined, MOST, shortened, stored, withDelivered, type Call, type Exchange, type Part, type Words } from './reading'
+import { agentIn, AWAKENING, fitted, FROM_PERSON, leftRunning, line, linesOf, nameOf, NO_COMMAND, NOTE, NOT_ASKED, noteText, refusal, renewed, spoken, SWITCH, SWITCH_TOOL, switchTo, whyBack, whyNot, wishOf, type FromSpeech, type Note, type Renewed, type ToSpeech, type Work } from './talk'
 
 // joro-voice connects one Claude Code conversation to the speech program, which
 // it starts as its own child process. Nothing listens for other programs.
@@ -23,6 +23,10 @@ type Voice = { child: Child; session: string; isReady: boolean; isLeaving: boole
 type Reading = { session: string; exchanges: Exchange[]; isFollowed?: boolean; agent?: string }
 
 const PREFIX = 'joro-talk-'
+/** The speech program keeps the talks as long. */
+const KEEP_DAYS = 14
+/** So much of a call is looked through for credentials. */
+const LOOKED_THROUGH = 20_000
 const STOPPED = 'Stopped by the user.'
 /** Lets the answer of a stopped tool settle before its turn ends; proven with this value. */
 const SETTLE_MS = 100
@@ -72,6 +76,8 @@ let work: Promise<unknown> = Promise.resolve()
 let drafts: { index: number; part: Words; came: string }[] = []
 /** What was said is noted one after the other. */
 let noting: Promise<unknown> = Promise.resolve()
+/** The last request that the bar and the store know of. */
+let lastRequest: { session: string } & Renewed | undefined
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
 const debug = ($: Engine, text: string) => $.ui.log(`joro-voice: ${text}`, { to: 'debug' })
@@ -137,14 +143,65 @@ function came($: Engine, kind: string) {
 const hello = ($: Engine, session: string) =>
   tell($, { kind: 'hello', session_id: session, typed: true, ...(reading?.agent && { name: reading.agent }) })
 
+// ---- the age of the prompt cache -----------------------------------------------------
+
+const CACHE = 'cache-'
+
+/**
+ * Whatever began it, each request of this conversation makes its cache new. After
+ * a restart the client tells nothing until the next request, so the last one is
+ * kept in the mod's own store: a time and a lifetime. Also while voice is off,
+ * or an old time would stand there for the newest.
+ */
+async function noteRequest($: Engine) {
+  const session = await $.session.id()
+  const now = renewed((await $.session.usage()).promptCache)
+  if (!now) {
+    if (lastRequest) await tell($, { kind: 'cache' }) // the client had one and has none any more, as after /clear
+    lastRequest = undefined
+    return
+  }
+  if (lastRequest?.session === session && lastRequest.at === now.at && lastRequest.lifetime === now.lifetime) return
+  lastRequest = { session, ...now }
+  await tell($, { kind: 'cache', ...now })
+  await $.store.set(CACHE + session, now)
+}
+
+/** What is known when voice is switched on. */
+async function showCache($: Engine, session: string) {
+  const now = renewed((await $.session.usage()).promptCache) ?? (await $.store.get(CACHE + session)) as Renewed | undefined
+  if (now) await tell($, { kind: 'cache', ...now })
+}
+
+async function forgetOldRequests($: Engine) {
+  const oldest = (await $.clock.now()) - KEEP_DAYS * 86_400_000
+  for (const key of await $.store.keys()) {
+    if (key.startsWith(CACHE) && ((await $.store.get(key)) as Renewed).at < oldest) await $.store.delete(key)
+  }
+}
+
 // ---- the talk to read --------------------------------------------------------------
 
 /** Beside the mod: in the person's own profile, which other accounts of this PC cannot read. */
 const folderOf = ($: Engine) => `${$.plugin.root.replace(/\\/g, '/').replace(/\/[^/]*$/, '')}/reading`
 
+/** Masks the credentials that the client finds. What could not be looked through is not shown. */
+async function mask($: Engine, calls: readonly Call[]) {
+  await Promise.all(calls.map(async call => {
+    const { text } = call
+    call.text = 'not shown'
+    try {
+      call.text = shortened(String(await $.session.redact(text.slice(0, LOOKED_THROUGH))), text.length)
+    } catch (error) {
+      debug($, errorText(error))
+    }
+  }))
+}
+
 /** Notes what was said. A new exchange begins with the person, or with a turn that nobody asked for. */
 function note($: Engine, made: Part, isNew: boolean): Promise<void> {
   const done = noting.then(async () => {
+    if (made.who === 'tools') await mask($, made.calls)
     await gather($)
     if (!reading) return
     const { exchanges } = reading
@@ -248,6 +305,8 @@ async function readBack($: Engine, session: string): Promise<{ exchanges: Exchan
     debug($, errorText(error))
     now = fromRows(plain)
   }
+  now = now.slice(-MOST)
+  await mask($, now.flatMap(each => each.parts.flatMap(part => (part.who === 'tools' ? part.calls : []))))
   const agent = agentIn(plain)
   return { exchanges: joined(await earlier($, session), now).slice(-MOST), ...(agent && { agent }) }
 }
@@ -466,10 +525,11 @@ async function switchOn($: Engine, origin: string): Promise<{ text: string; cont
   voice = mine
   await gather($)
   await hello($, session)
+  await showCache($, session).catch(error => debug($, errorText(error)))
   if (turn !== undefined) progress($, { now: 'began', seconds: (Date.now() - began) / 1000 })
   if (asked.length > 0) await tell($, { kind: 'asks', is_open: true })
   await $.tool.register(SWITCH).then(made => { mine.dropTool = made.dispose }).catch(error => debug($, errorText(error)))
-  void goOn($, session).catch(error => debug($, errorText(error)))
+  void goOn($, session).then(() => forgetOldRequests($)).catch(error => debug($, errorText(error)))
   $.clock.after(0, () => { void listen($, mine) }) // a timer, because this command must not wait for it
   return {
     text: 'Voice is on. The talk key is Caps Lock unless you changed it. Hold it, speak, and let go to send. ' +
@@ -553,6 +613,7 @@ export const register: Register = on => {
       running.clear()
       wanted.clear()
       cut($)
+      await noteRequest($).catch(error => debug($, errorText(error))) // before the end, or the bar shows the old age for a moment
       progress($, { now: e.reason })
       if (e.reason === 'aborted' && isUnanswered) {
         void tell($, { kind: 'status', text: 'Claude was stopped before it answered your last words. It has them, and sees them with your next message.' })
@@ -587,6 +648,7 @@ export const register: Register = on => {
       const piece = await pieces.next()
       if (piece.done) {
         tools($)
+        void noteRequest($).catch(error => debug($, errorText(error)))
         return piece.value
       }
       if (piece.value.kind === 'tool' && !running.size) wanted.set(piece.value.id, piece.value.name)
@@ -595,6 +657,12 @@ export const register: Register = on => {
       yield piece.value
     }
   })
+
+  // Also for requests outside a turn, such as one that keeps the cache warm.
+  on('session.measure', { changed: 'promptCache' }, async ($, e, next) => {
+    await noteRequest($)
+    return next(e)
+  }).catch(($, e, next) => next(e))
 
   on('session.append', { door: 'notice' }, async ($, e, next) => {
     if (e.agentId === undefined && e.message.name === 'api_error') {

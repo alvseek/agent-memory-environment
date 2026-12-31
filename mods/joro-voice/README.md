@@ -24,6 +24,14 @@ Your words appear in the bar while you speak.
 
 **Whom you talk to** stands at the right end of the bar's first line: the agent of this conversation, once one has awakened in it. At the left stands who has the PC, which is another matter. How to talk to another agent: [below](#talking-to-another-agent).
 
+**The time before the name** tells how old that agent's prompt cache is: `30m Admiral`. It is orange once the cache's lifetime is over; your next message then has to be read in anew, which costs more of your usage.
+
+- **It counts from the last request,** because the lifetime does. That is when Claude began the last step of its reply, so after a long answer it does not begin at zero. Every request counts, also in a turn that a background task began.
+- **Nothing stands there** in the first minute, while a reply runs, and when the time is not known. When there is no room beside the words about the PC, minutes are left out first, then the whole time.
+- **The lifetime is the one that Claude Code reports** for the last request: an hour, or five minutes. For other agents it is the one in `cache_minutes`, and so an assumption; for a platform that is not named there, nothing turns orange.
+- **With another agent** it is known from the first request that goes out while you are with it. Before that, nothing stands there.
+- **The dot shows none of it,** and the time opens nothing. You see it when the bar is open, so also as soon as you press the key, before you speak.
+
 **Another agent's question.** When this agent brings you a question of another one, such as a worker of Einherjar's, the bar shows it in pink until it is answered. Answer in the conversation, by voice or typed; the agent passes it on.
 
 ### Speaking while Claude works
@@ -134,7 +142,7 @@ A `/compact` or a trim by joro-context takes nothing from the page. After a rest
 
 The page of another agent comes from its connector, and opens with the program that Windows uses for such a file.
 
-**What is on disk:** one file for each conversation in which you pressed Ctrl + Caps Lock, `%LOCALAPPDATA%\Joro\voice\reading\joro-talk-<id>.js`, with the last 200 exchanges and the commands of the tools, but not their results. A command can hold what you would not show to others. The file lies in your Windows profile, so other accounts cannot read it, except administrators; any program of yours can. Files not changed for 14 days are removed when voice starts anywhere, and uninstall removes all. If you delete one, it comes back only when you press the key again. Until 2026-12-31 the page was Markdown for VS Code; such a file is taken over the next time voice is on in its conversation. Claude Code keeps its own transcripts of every conversation in any case.
+**What is on disk:** one file for each conversation in which you pressed Ctrl + Caps Lock, `%LOCALAPPDATA%\Joro\voice\reading\joro-talk-<id>.js`, with the last 200 exchanges and the commands of the tools, but not their results. Credentials that the client finds in them are masked, and so are values whose name says password, secret, token or the like; a command can still hold what you would not show to others. The file lies in your Windows profile, so other accounts cannot read it, except administrators; any program of yours can. Files not changed for 14 days are removed when voice starts anywhere, and uninstall removes all. If you delete one, it comes back only when you press the key again. Until 2026-12-31 the page was Markdown for VS Code; such a file is taken over the next time voice is on in its conversation. Claude Code keeps its own transcripts of every conversation in any case.
 
 ## The bar
 
@@ -212,6 +220,7 @@ An accent is still harder than none: twelve such speakers reading 69 words each 
 | `monitor` | `primary` | `front`: the monitor with the window you work in |
 | `idle_seconds` | 12 | Without a change, until the bar shrinks |
 | `reply_seconds` | 60 | That a new reply keeps the bar open, unless you speak |
+| `cache_minutes` | `{"claude": 60}` | How long a prompt cache lives after a request, by platform. Used where the agent's program does not tell it |
 | `longest_seconds` | 180 | A key held longer is taken to be stuck: the words are kept, not sent |
 | `longest_tap_seconds` | 1800 | The same limit after a tap |
 | `python` | the one that installed it | Runs the speech program |
@@ -234,6 +243,7 @@ An accent is still harder than none: twelve such speakers reading 69 words each 
 - **The bar** is drawn with Windows' own functions. Tk activates its first window by itself, and that took the keyboard from the app in front.
 - **Waiting** is known from the client's answer to the mod's own call: it comes at the moment the words enter the conversation, and it is a refusal when they are dropped. Words without an answer after 0.4 seconds are shown as waiting.
 - **How the reply goes on** is read from the client's own events: a turn begins and ends, a request goes out, pieces of the answer arrive, a tool begins. A failed request leaves a notice without a reason. Signs of life go to the bar once a second at most, and only the ring is painted again between them.
+- **The age of the prompt cache** comes from the client, which tells after each request when the cache runs out and how long it lives. After a restart it tells nothing until the next request. So the mod keeps the last one of each conversation in its own store in Claude's folder, also while voice is off: a time and a lifetime, under the conversation's id. Those older than 14 days go when voice starts. For another agent, voice notes the time when its connector tells that a request went out.
 - **Other agents** come from connectors: programs that announced themselves in `%LOCALAPPDATA%\Joro\voice\connectors`, one small file each. They are started with voice, talk over input and output, and end with it. joro-voice knows only the agreement with them, [agent-connector.yaml](../../tests/joro_voice/agent-connector.yaml), and no product behind it. Until Einherjar brings a connector of its own, `speech/workers.py` does its part from inside, with the same messages. A connector can take its place; when that connector ends, or does not carry out a "stop everything", the part inside does it again.
 - **The page** is a file, `page/talk.html`, that reads the stored conversation from another one. While voice is on, the program tells it over a WebSocket on 127.0.0.1 what is new, at the moment it is there; with 200 exchanges on the page, new text was painted after 20 to 25 ms, at most about 100 (2026-12-31). The port and a secret are new each time voice starts and stand in `reading/live.js`; only while the page has no connection, it looks there every two seconds. Text of agents is Markdown without HTML, and no picture is loaded. The browser is told to run only scripts that are files of this PC and to let the page reach nothing but that connection.
 - **After a trim** the client puts every row that was kept into the conversation again: first a boundary row, then these. A real reply comes only from a model request, and none runs meanwhile. So from the boundary until the next request, replies are old ones and go neither to the bar nor to the page. No texts are compared for that.
@@ -255,6 +265,7 @@ An accent is still harder than none: twelve such speakers reading 69 words each 
 
 ## Known limits
 
+- The age of the prompt cache tells when its lifetime is over, not whether the cache is used: a trim, another model or other tools make the next request read anew as well. A background copy that reads the same cache may renew it unseen, and then it is younger than the bar says.
 - "Private" binds joro-voice only. The agent remembers the talk and may tell of it when home asks, and its transcript holds it.
 - What a yes allows is what the connector writes. joro-voice cannot check whether that is all of it.
 - When the window is reloaded while you are with another agent, home may not hear of that talk.
@@ -268,7 +279,7 @@ An accent is still harder than none: twelve such speakers reading 69 words each 
 - On a keyboard whose right Alt is AltGr, use the left one: Windows takes the other for Ctrl + Alt, and that opens the page.
 - What the client does with waiting words was measured with Claude Code 2.1.357, and the reasons it gives are recognized by their wording. With another wording the words still come back, only the advice is missing.
 - When a typed and a spoken message wait together, the client may let the typed one in first and give the spoken one a reply of its own.
-- After `/clear` the page stays with the conversation from before, and still says "Live", until you press the key again.
+- `/clear` ends voice, and the page says so. Type `/talk` again; the page changes to the new conversation when you press the key.
 - When a request fails in the middle of a reply, the paragraphs that were already on the page go, and the reply begins anew.
 - "Stop everything" ends what this conversation started through Claude Code, and interrupts the agents that connectors know, which stay open. Any other agent or program that runs on its own goes on; the Bridge is halted for it as well.
 - Voices from a loudspeaker or another person count as yours while it listens. After a tap that can be for a long time: they are written down with your words, and a "stop" from them counts.
@@ -313,6 +324,7 @@ python tests/joro_voice/bar_check.py                                       # sho
 | `speech/talks.py` | Whom he is with, and what goes back and forth there |
 | `speech/agents.py`, `speech/connectors.py`, `speech/workers.py` | Whom he can see, the programs that lead to them, and Einherjar's workers until it has a connector |
 | `speech/progress.py` | What is known about the running reply, in words |
+| `speech/cache.py` | How old a prompt cache is, and whether its lifetime is over |
 | `speech/box.py` | The text box at the bar, and handing the keyboard over and back |
 | `speech/engine.py`, `speech/bridge.py`, `speech/bar.py`, `speech/panel.py`, `speech/windows.py` | The engine's process, the Bridge, the bar and its window, and other calls to Windows |
 

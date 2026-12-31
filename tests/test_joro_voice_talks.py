@@ -53,7 +53,7 @@ class TalksTests(unittest.TestCase):
     def setUp(self):
         self.home, self.now, self.reach, self.bridge, self.opened = [], 0.0, Reach(), Bridge(), []
         self.view = bar.View(read_key="Ctrl + Caps Lock", write_key="Alt + Caps Lock")
-        self.program = voice.Conversation(self.home.append, self.bridge, self.view, settings.Settings(), clock=lambda: self.now, reach=self.reach)
+        self.program = voice.Conversation(self.home.append, self.bridge, self.view, settings.Settings(), clock=lambda: self.now, reach=self.reach, wall=lambda: 1000 + self.now)
         self.box = []
         self.program.put_back, self.program.open_file = self.box.append, self.opened.append
         self.program.told({"kind": "hello", "session_id": "s1", "typed": True, "name": "Admiral"})
@@ -915,6 +915,67 @@ class TalksTests(unittest.TestCase):
         self.now = 2
         self.program.typed("/talk --switch home")
         self.assertEqual((self.view.reply, self.view.news, self.view.status_line(2)), ("Home again.", "", "Claude thinks · 0:02"))
+
+    def test_the_age_of_the_prompt_cache_is_that_of_the_one_he_is_with(self):
+        def age():
+            return self.view.age(1000 + self.now)
+        self.assertEqual(age(), ((), False))
+        self.program.told({"kind": "cache", "at": 1_000_000, "lifetime": 300})
+        self.now = 240
+        self.assertEqual(age(), (("4m",), False))
+        self.now = 300
+        self.assertEqual(age(), (("5m",), True))                  # what the client tells goes before the usual hour
+        self.join()
+        self.assertEqual(age(), ((), False))                      # nobody told when its last request was
+        self.hear("work", now="began", seconds=60)
+        self.hear("work", now="asked")
+        self.now = 310
+        self.hear("work", now="writes")
+        self.program.told({"kind": "cache", "at": 1_305_000, "lifetime": 3600})      # home goes on meanwhile
+        self.now = 3700
+        self.assertEqual(age(), ((), False))                      # a reply runs
+        self.hear("work", now="answer")
+        self.assertEqual(age(), (("56m",), False))
+        self.now = 3900
+        self.assertEqual(age(), (("1h",), True))                  # the hour that is usual for its platform
+        self.hear("work", now="began", seconds=0)
+        self.hear("work", now="asked")
+        self.hear("work", now="again", count=1)
+        self.hear("work", now="error")
+        self.assertEqual(age(), (("1h",), True))                  # a request that nothing answered renewed nothing
+        self.now = 4000
+        self.program.typed("/talk --switch home")
+        self.assertEqual(age(), (("1h 1m", "1h"), True))
+        self.program.told({"kind": "hello", "session_id": "s1", "typed": True, "name": "Admiral"})
+        self.assertEqual(age()[0], ("1h 1m", "1h"))
+        self.program.told({"kind": "hello", "session_id": "s2", "typed": True, "name": "Admiral"})
+        self.assertEqual(age(), ((), False))                      # /clear began another conversation
+
+    def test_a_turn_without_the_time_of_its_request_gets_no_other_ones(self):
+        def turn(*states, at):
+            self.now = at
+            for now in states:
+                self.hear("work", now=now)
+            self.now = at + 120
+            return self.view.age(1000 + self.now)[0]
+        self.join()
+        self.assertEqual(turn("began", "asked", "writes", "answer", at=0), ("2m",))
+        self.assertEqual(turn("began", "asked", "error", at=600), ("12m",))          # nothing answered, so it is as old as before
+        self.assertEqual(turn("began", "asked", "aborted", at=1200), ("22m",))
+        self.assertEqual(turn("began", "writes", "answer", at=1800), ())             # a request that nobody told: its time is not known
+        self.assertEqual(turn("began", "asked", "answer", at=2400), ("2m",))
+        self.assertEqual(turn("began", "answer", at=3000), ())
+        self.assertEqual(turn("began", "asked", "tool", "asked", "error", at=3600), ("2m",))
+
+    def test_without_a_known_lifetime_nothing_is_called_cold(self):
+        other = {**UNREAL, "platform": "opencode"}
+        self.here(other)
+        self.program.typed("/talk --switch opencode unreal")
+        self.hear("joined")
+        for now in ("began", "asked", "writes", "answer"):
+            self.hear("work", now=now)
+        self.now = 9000
+        self.assertEqual(self.view.age(1000 + self.now), (("2h 30m", "2h"), False))
 
     def test_what_comes_from_an_agent_that_he_is_not_with_changes_nothing(self):
         for kind, more in (("reply", {"text": "x"}), ("work", {"now": "began"}), ("joined", {}), ("left", {"why": "x"}), ("page_ready", {"path": "C:\\x.md"})):

@@ -10,6 +10,8 @@ The Claude Code mod starts it and talks to it over its input and output, one JSO
        {kind: "asks", is_open}                      a permission question of this conversation waits for him in Claude's panel, or no longer
        {kind: "undrafted", text, why, typed?}       the text box or the conversation did not take these words
        {kind: "work", now, ...}                     what is known about the running reply; see progress.py
+       {kind: "cache", at?, lifetime?}              when the last request of this conversation went out, in milliseconds since 1970, and
+                                                    how many seconds its prompt cache lives. Without `at` nobody knows
        {kind: "waiting", count}                     so many sentences are sent and not in the conversation yet
        {kind: "reply"|"status"|"question"|"warning", text, from?}   shown in the bar
   out  {kind: "ready"}                              the engine is loaded
@@ -75,10 +77,11 @@ class Conversation:
     notice. It is never dropped without a word.
     """
 
-    def __init__(self, send, there, view, options, clock=time.monotonic, reach=None):
+    def __init__(self, send, there, view, options, clock=time.monotonic, reach=None, wall=time.time):
         self._send, self._bridge, self._view, self._options, self._clock = send, there, view, options, clock
         self._reach = reach               # the other agents; see connectors.Connectors
-        self._talks = talks.Talks(view, clock, lambda *said: reach.tell(*said) if reach else None, send, self._give_back, self._open)
+        self._talks = talks.Talks(view, clock, lambda *said: reach.tell(*said) if reach else None, send, self._give_back, self._open,
+                                  options.cache_minutes, wall)
         self._session = ""
         self._posts = []
         self.control = None
@@ -124,6 +127,9 @@ class Conversation:
             self._talks.home_asks(message.get("is_open") is True)
         elif kind == "work":
             self._talks.home_worked(message)
+        elif kind == "cache":
+            at, lifetime = message.get("at"), message.get("lifetime")
+            self._talks.home_cached(None if at is None else float(at) / 1000, None if lifetime is None else float(lifetime))
         elif kind == "waiting":
             self._talks.home(waiting=int(message["count"]))
         elif kind == "undrafted":

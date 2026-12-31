@@ -1622,9 +1622,13 @@ class SettingsTests(unittest.TestCase):
             path.write_text('{"talk_key": "f13", "idle_seconds": 5, "reply_seconds": 90, "python": "x"}', encoding="utf-8")
             loaded = settings.load(path)
             self.assertEqual((loaded.talk_key, loaded.idle_seconds, loaded.reply_seconds), ("f13", 5, 90))
-            path.write_text('{"idle_seconds": "soon"}', encoding="utf-8")
-            with self.assertRaisesRegex(ValueError, "idle_seconds"):
-                settings.load(path)
+            self.assertEqual(loaded.cache_minutes, {"claude": 60})
+            path.write_text('{"cache_minutes": {"opencode": 5}}', encoding="utf-8")
+            self.assertEqual(settings.load(path).cache_minutes, {"claude": 60, "opencode": 5})
+            for name, wrong in (("idle_seconds", '"soon"'), ("cache_minutes", "60"), ("cache_minutes", '{"claude": 0}'), ("cache_minutes", '{"claude": "1h"}')):
+                path.write_text(f'{{"{name}": {wrong}}}', encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, name):
+                    settings.load(path)
 
 
 class BrowserTests(unittest.TestCase):

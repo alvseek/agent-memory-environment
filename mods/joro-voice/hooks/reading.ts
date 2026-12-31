@@ -79,12 +79,19 @@ export function withDelivered(rows: readonly Row[], api: readonly ApiRow[]): Row
   return result
 }
 
+/** As in joro-context: values with such a name are never shown. */
+const SECRET = /passw|passphrase|secret|token|api[-_ ]?key|private[-_ ]?key|credential|authorization|cookie/i
+
 /** What a tool was given: the command if there is one, or all of it. */
 export function callOf(name: string, input: unknown): Call {
   const { command } = (input ?? {}) as { command?: unknown }
-  const text = typeof command === 'string' ? command : JSON.stringify(input ?? {})
-  return { name, text: text.length > CALL_MOST ? `${text.slice(0, CALL_MOST)} … and ${text.length - CALL_MOST} characters more` : text }
+  const hide = (key: string, value: unknown) => (typeof value === 'string' && SECRET.test(key) ? '[hidden]' : value)
+  return { name, text: typeof command === 'string' ? command : JSON.stringify(input ?? {}, hide) }
 }
+
+/** Only after credentials are masked, because half of one is not recognized. */
+export const shortened = (masked: string, length = masked.length) =>
+  masked.length > CALL_MOST ? `${masked.slice(0, CALL_MOST)} … and ${length - CALL_MOST} characters more` : masked
 
 /** The exchanges of a conversation from its rows. The rows carry no time. */
 export function fromRows(rows: readonly Row[]): Exchange[] {
