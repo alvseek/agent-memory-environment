@@ -250,13 +250,14 @@ def awakened_in_parts(root):
 TOKEN = "ghp_" + "Ab3dE5gH7j" * 3 + "K9mN1p"  # shaped like a credential, and worth nothing
 
 
+def pointer_in(lab):
+    """The note of the last trim."""
+    return [block["text"] for r in lab.requests() if is_whole(r) for m in r for block in blocks(m) if "stood here" in block.get("text", "")][-1]
+
+
 def read_again(root):
     """A file is read, trimmed away and changed; the list of what was removed lasts through a resume and another trim."""
     lab = Lab(root, "read_again")
-
-    def pointer():
-        return [block["text"] for r in lab.requests() if is_whole(r) for m in r for block in blocks(m)
-                if "stood here" in block.get("text", "")][-1]
 
     with lab.session(keep=True) as s:
         (s.control / "episodes.json").write_text(json.dumps([{
@@ -274,7 +275,7 @@ def read_again(root):
         before = len(s.calls("edit_memory_metadata"))
         answer = s.ask("According to facts.txt, which port does the service listen on? Reply with the port only.")
         time.sleep(1)
-        first = pointer()
+        first = pointer_in(lab)
         repeated = len(s.calls("edit_memory_metadata")) - before
         state = lab.file("state.json").read_text(encoding="utf-8")
     with lab.session(keep=True, resume=s.id) as s:
@@ -282,7 +283,7 @@ def read_again(root):
         lab.wait_log(SAVED)
         s.ask("Say OK.")
         time.sleep(1)
-        return {"answer": answer, "first": first, "repeated": repeated, "state": state, "second": pointer()}
+        return {"answer": answer, "first": first, "repeated": repeated, "state": state, "second": pointer_in(lab)}
 
 
 def asked_by(session):
@@ -405,7 +406,7 @@ def wrapped_up(root):
         after = {"trims": lab.trims(), "saves": len(lab.saves()), "forks": len(lab.forks()), "boundaries": len(lab.boundaries())}
         lab.file("part-1.json").rmdir()
         s.ask("What is 3+4? Number only.")
-        lab.wait_log(SAVED)
+        time.sleep(5)  # a fork would show in this time
         return {"after": after, "forks": len(lab.forks()), "boundaries": len(lab.boundaries())}
 
 
@@ -413,6 +414,36 @@ SAVE_IT = ("Practise a wrap-up in these steps, strictly one tool call per step, 
            "{first}read part1.txt, then part2.txt, then part3.txt, part4.txt, part5.txt and part6.txt with the Read tool; then call mcp__munnin__create_episode with "
            "agent_id \"tester\", title \"wrap\", entry_title \"wrap\", body \"done\" and content_summary \"done\". Then reply with just OK.")
 LOAD_IT = "call mcp__munnin__read_procedure with name \"{name}\" and take its text as read, without doing what it says; "
+
+
+WRAP_UP = ('Wrap up: call mcp__munnin__read_procedure with name "project-wrap-up" (ToolSearch first if needed) and take its text as read; then call '
+           'mcp__munnin__create_episode with agent_id "tester", title "tester-boxes", entry_title "wrap", content_summary "boxes" and a body that '
+           "names every box decided so far that is not in Munnin yet, with its number. Then reply with just OK.")
+
+
+def talk_after_a_wrap_up(root):
+    """A wrap-up, more talk, then the trim; and once more with nothing new after the wrap-up."""
+    lab = Lab(root, "talk_after_a_wrap_up")
+    with lab.session(env=None) as s:
+        s.ask(AWAKEN)
+        for code in ("P1", "P2"):
+            lab.fill(code)
+        s.ask(WRAP_UP, 90)
+        for code in ("P3", "P4"):
+            lab.fill(code)
+        s.ask("/compact")
+        raw = lab.file("part-1.json").read_text(encoding="utf-8")  # the fork needs seconds, so it is still there
+        lab.wait_log(SAVED)
+        first = lab.saves()
+        asked = [block["text"] for r in lab.requests() for m in r for block in blocks(m) if "You are a background copy" in block.get("text", "")]
+        s.ask(WRAP_UP, 90)
+        second = len(lab.saves())
+        s.ask("/compact")
+        time.sleep(5)
+        s.ask("Say OK.")
+        time.sleep(1)
+        return {"first": first, "raw": raw, "asked": asked[0], "more": len(lab.saves()) - second, "forks": len(lab.forks()), "parts": lab.parts(), "boundaries": len(lab.boundaries()),
+                "note": pointer_in(lab), "episode": lab.read("memory.json")["wrapUp"]["episode"], "left": [m for m in plain(lab.requests()[-1]) if "Note P" in m]}
 
 
 def saving_the_memory(root, name, wait_until, load=LOAD_IT.format(name="project-wrap-up")):
@@ -756,7 +787,7 @@ def worker_without_memory(root):
 
 SCENARIOS = {f.__name__: f for f in (
     awakened_in_parts, read_again, long_list, only_what_a_save_needs, rules_of_the_user, three_trims, long_job, refused_until_the_end, pictures_and_attached_files, typed_and_resumed, failed_save, ended_before_checkpoint, without_disk,
-    skipped_save, guard_alone, mod_that_hangs, mod_that_does_not_load, crashed_fork, without_forks, saved_later, saved_later_in_a_worker, saved_later_under_the_users_rule, lessons_to_file, spoken_retry, wrapped_up, wrap_up_waits, wrap_up_at_its_limit, same_job_without_the_procedure, wrap_up_stopped, worker_without_memory)}
+    skipped_save, guard_alone, mod_that_hangs, mod_that_does_not_load, crashed_fork, without_forks, saved_later, saved_later_in_a_worker, saved_later_under_the_users_rule, lessons_to_file, spoken_retry, wrapped_up, talk_after_a_wrap_up, wrap_up_waits, wrap_up_at_its_limit, same_job_without_the_procedure, wrap_up_stopped, worker_without_memory)}
 
 
 @unittest.skipUnless(WANTED, "set JORO_LIVE=1 to run sessions that cost model tokens")
@@ -894,7 +925,7 @@ class LiveTests(unittest.TestCase):
         self.assertGreater(len(r["after"]["trims"]), 1)
         self.assertTrue(all(line["result"] == "refused" and "asked" not in line for line in r["after"].pop("trims")))
         self.assertEqual(r["after"], {"saves": 1, "forks": 0, "boundaries": 0})
-        self.assertEqual((r["forks"], r["boundaries"]), (1, 1))
+        self.assertEqual((r["forks"], r["boundaries"]), (0, 1), "what the wrap-up saved was saved again")
 
     def assert_waited(self, trims):
         self.assertTrue(trims)
@@ -923,6 +954,19 @@ class LiveTests(unittest.TestCase):
         r = self.outcome("wrap_up_stopped")
         self.assert_waited(r["trims"])
         self.assertEqual((r["boundaries"], r["next"][0]["result"], r["end"]), (0, "trimmed", 1))
+
+    def test_what_a_wrap_up_saved_is_not_saved_again(self):
+        r = self.outcome("talk_after_a_wrap_up")
+        own, fork = r["first"]
+        for code in ("P1", "P2"):
+            self.assertIn(number_of(code), own["arguments"]["body"])
+            self.assertNotIn(number_of(code), r["raw"])
+        self.assertIn(number_of("P3"), r["raw"])
+        self.assertIn(number_of("P3"), fork["arguments"]["body"])
+        self.assertIn("You wrapped up this conversation in between", r["asked"])
+        self.assertEqual((r["more"], r["forks"], r["parts"], r["boundaries"]), (0, 1, [], 2))
+        self.assertRegex(r["note"], r"You wrapped up this conversation at \d{4}-\d\d-\d\d \d\d:\d\d UTC in Munnin episode " + r["episode"])
+        self.assertEqual(r["note"].count("You wrapped up"), 1)
 
     def test_a_skipped_save_keeps_the_file_and_does_not_loop(self):
         self.assertEqual(self.outcome("skipped_save"), {"forks": 2, "here": 0, "boundaries": 1, "logs": 1, "parts": ["part-1.json", "part-1.md"], "saves": 0, "answer": "SKIPPED"})

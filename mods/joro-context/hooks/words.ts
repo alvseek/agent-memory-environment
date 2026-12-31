@@ -46,6 +46,8 @@ export type Request = {
 export type Stretch = {
   /** The first thing after it, as the agent sees it; see landmark. */
   before: string
+  /** The last save of a wrap-up within it: what stands before that is saved already. */
+  after?: string
   /** How each later awakening turn within it begins; those are not removed. */
   awakenings: readonly string[]
   /** The conversation itself was asked to save within it. */
@@ -62,7 +64,10 @@ function whatToSave(what: Request['what']): string {
       ? ''
       : ' Your awakening also has later turns, which stay in the conversation: leave those out, and save what stands before, between and after them. ' +
         `They begin with: ${what.awakenings.map(text => `"${text}"`).join('; ')}.`
-    return `Save what stands after your awakening and before ${what.before}. What comes from there on stays in the conversation and is saved another time: leave it out.${later} ` +
+    const from = what.after === undefined
+      ? 'Save what stands after your awakening'
+      : `You wrapped up this conversation in between, and that saved everything up to its last save, ${what.after}. Do not save that again. Save what stands after it`
+    return `${from} and before ${what.before}. What comes from there on stays in the conversation and is saved another time: leave it out.${later} ` +
       `If a ${MARK} note stands after the awakening, what it names is in Munnin already or is being saved; everything below the note is not.` +
       (what.hasSaves ? ` Leave out the turns that begin with "${CHECKPOINT}"; they only saved.` : '')
   }
@@ -171,8 +176,18 @@ export function sourcesText(list: readonly Removed[]): string | undefined {
   ].join('\n')
 }
 
+/** A wrap-up that saved, as the note tells of it. */
+export type Wrapped = { episode: string; at?: string; isOutdated?: boolean }
+
+const wrapUpText = ({ episode, at, isOutdated }: Wrapped): string =>
+  `You wrapped up this conversation${at ? ` at ${day(at)} UTC` : ''} in Munnin episode ${episode}, and everything before that is saved. ` +
+  'The next wrap-up covers only what came after it.' +
+  (isOutdated ? ' Your awakening is older than that wrap-up, so its newest episode, next steps and lists may be out of date.' : '')
+
 /** What stands in the conversation where the trimmed part was. */
-export const pointerText = (session: string, parts: readonly Part[], removed: readonly Removed[], arrivals: readonly string[]): string =>
+export const pointerText = (
+  session: string, parts: readonly Part[], removed: readonly Removed[], arrivals: readonly string[], wrapUp?: Wrapped,
+): string =>
   [
     `${MARK} An older part of this conversation stood here. It was removed to make room. Every awakening is still whole, above this note or right after it, and the rest below is unchanged, so there is no need to awaken again.`,
     parts
@@ -181,6 +196,7 @@ export const pointerText = (session: string, parts: readonly Part[], removed: re
         ? `- ${dates(part)}: saved in Munnin episode ${part.episode}`
         : `- ${dates(part)}: being saved to Munnin in the background as a checkpoint of session ${session}. Until that is done, its text is in ${part.file}`)
       .join('\n'),
+    ...(wrapUp ? [wrapUpText(wrapUp)] : []),
     ...[sourcesText(removed)].filter(text => text !== undefined),
     ...(arrivals.length > 0 ? [`These messages arrived during the job you are working on:\n${arrivals.join('\n')}`] : []),
   ].join('\n\n')

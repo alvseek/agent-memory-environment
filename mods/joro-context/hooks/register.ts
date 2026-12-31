@@ -1,6 +1,6 @@
 import type { EngineInterface, Register, SessionCompactInput, SessionCompactResult, SessionMessage } from 'claude-code'
 import {
-  awakenings, awakeningsWithin, CHECKPOINT, chooseCut, cutAgain, cutRows, guessed, isFromUser, isSavingMemory, isWrappedUp, KEEP, landmark, maySave, mayWait, saveNumber, trimmed, turnStarts, WAIT_UNTIL, WAITING, withoutSaves, type Choice, type Cut,
+  awakenings, awakeningsWithin, CHECKPOINT, chooseCut, cutAgain, cutRows, guessed, isFromUser, isOutdated, isSavingMemory, isWrappedUp, KEEP, landmark, lastWrapUp, maySave, mayWait, placeOf, saveNumber, trimmed, turnStarts, WAIT_UNTIL, WAITING, withoutSaves, type Choice, type Cut, type WrapUp,
 } from './rule'
 import { askRules, episodesIn, isEinherjarsRule, isNeeded, ownFile, place, savedAnswer, settled } from './allow'
 import { argumentsOf, bounded, isMcp, removedSources, type Removed } from './sources'
@@ -49,6 +49,10 @@ type Memory = {
   readers: string[]
   /** Turns in which the conversation itself saved and nobody wrote meanwhile; see withoutSaves. */
   onlySaved?: number[]
+  /** When each episode was saved in the conversation itself, by the id of the call. */
+  savedAt?: Record<string, string>
+  /** The last wrap-up that saved: the note tells of it until the next one. */
+  wrapUp?: Pick<WrapUp, 'id' | 'episode' | 'agent' | 'before'> & { at?: string }
   savedThrough?: string
   episode?: string
   /** Last sign of life of a session that still holds an unsaved raw part. */
@@ -430,7 +434,8 @@ async function findLost($: Engine, s: Session) {
 async function partDates($: Engine, memory: Memory, next: string | undefined) {
   const startedAt = new Date((await $.session.usage()).startedAt).toISOString()
   const last = memory.parts.filter(part => !part.isForeign).at(-1)
-  return { from: last?.to ?? startedAt, to: (next && memory.sent[next]) || (await now($)) }
+  const from = [last?.to ?? startedAt, memory.wrapUp?.at ?? ''].sort().at(-1)!
+  return { from, to: (next && memory.sent[next]) || (await now($)) }
 }
 
 function forget(memory: Memory, rows: readonly SessionMessage[]) {
@@ -472,7 +477,8 @@ async function writeWhole($: Engine, path: string, text: string) {
 async function without($: Engine, s: Session, rows: readonly SessionMessage[], cut: Cut, removed: Removed[]): Promise<SessionCompactResult> {
   const memory = s.memory!
   memory.removed = removed
-  const pointer: SessionMessage = { role: 'user', toolUses: [], text: pointerText(s.id, memory.parts, memory.removed, s.isTurnRunning ? s.repeated : []) }
+  const wrapUp = memory.wrapUp && { ...memory.wrapUp, isOutdated: isOutdated(rows, memory.wrapUp) }
+  const pointer: SessionMessage = { role: 'user', toolUses: [], text: pointerText(s.id, memory.parts, memory.removed, s.isTurnRunning ? s.repeated : [], wrapUp) }
   const messages = trimmed(rows, cut, pointer)
   s.keptTexts = new Set(messages.filter(row => row.role === 'user' && row.text !== '').map(row => row.text))
   memory.before = messages.map(row => row.handle ?? null)
@@ -487,6 +493,17 @@ async function trim($: Engine, s: Session, all: readonly SessionMessage[], asked
   carryOver(s, all)
   const [{ keep, waitUntil }, size] = [await settings($), await sizes($, all)]
   if (asked === undefined && mayWait(size.tokens, size.window, waitUntil) && isSavingMemory(all, s.isRequestOver ? [] : s.request)) return { why: WAITING }
+  const found = lastWrapUp(all, memory.agents)
+  if (found && found.id !== memory.wrapUp?.id) {
+    const { id, episode, agent, before } = found
+    const at = memory.savedAt?.[id]
+    memory.wrapUp = { id, episode, agent, before, ...(at && { at }) }
+    delete memory.savedAt
+    memory.episode = episode
+  }
+  // An earlier trim may have taken the call that loaded the procedure, and left the save.
+  const wrapUp = memory.wrapUp && placeOf(all, memory.wrapUp.id)
+
   // The client did not take the last trim. Its part has its file and its save, so the same cut is offered again.
   const again = memory.offered && cutAgain(all, memory.offered)
   if (again) return without($, s, all, again, await nowRemoved($, memory, all, again))
@@ -495,8 +512,26 @@ async function trim($: Engine, s: Session, all: readonly SessionMessage[], asked
   if ('why' in choice) return choice
   const gone = cutRows(all, choice)
   const removed = await nowRemoved($, memory, all, choice)
-  const rows = withoutSaves(all, gone, [...(memory.onlySaved ?? []), ...(s.onlySaving === undefined ? [] : [s.onlySaving])])
-  if (rows.length === 0) return without($, s, all, choice, removed) // nothing that is not saved, or in a file already
+  // What the wrap-up saved is not saved again. It had not seen a message that arrived while its save ran.
+  const isSaved = (row: SessionMessage) => {
+    const index = wrapUp ? all.indexOf(row) : -1
+    return wrapUp !== undefined && index <= wrapUp.row && !(index >= wrapUp.call && memory.arrivals.some(arrival => arrival.after === row.handle))
+  }
+  const said = withoutSaves(all, gone, [...(memory.onlySaved ?? []), ...(s.onlySaving === undefined ? [] : [s.onlySaving])])
+  const rows = said.filter(row => !isSaved(row))
+
+  // Messages typed during this job hang on tool results; repeat those that go.
+  if (s.isTurnRunning) {
+    const start = all.findIndex(row => row.handle !== undefined && row.handle === s.request[0])
+    const goneNow = new Set(gone.filter(row => all.indexOf(row) >= start).map(row => row.handle))
+    s.repeated.push(...memory.arrivals.filter(arrival => goneNow.has(arrival.after)).map(arrival => arrival.text))
+  }
+  if (rows.length === 0) { // nothing that is not saved, or in a file already
+    forget(memory, gone)
+    const result = await without($, s, all, choice, removed)
+    $.ui.log('The older part of this conversation was trimmed. It was saved in Munnin already.')
+    return result
+  }
   const number = memory.rawCount + 1
   const base = `${await folderOf($, s.id)}/part-${number}`
   for (const [kind, text] of [['json', rawText(rows, memory.arrivals)], ['md', shortText(rows, memory.arrivals)]] as const) {
@@ -506,12 +541,6 @@ async function trim($: Engine, s: Session, all: readonly SessionMessage[], asked
   }
   const part: Part = { ...(await partDates($, memory, all[choice.to]?.handle)), file: `${base}.md` }
 
-  // Messages typed during this job hang on tool results; repeat those that go.
-  if (s.isTurnRunning) {
-    const start = all.findIndex(row => row.handle !== undefined && row.handle === s.request[0])
-    const goneNow = new Set(rows.filter(row => all.indexOf(row) >= start).map(row => row.handle))
-    s.repeated.push(...memory.arrivals.filter(arrival => goneNow.has(arrival.after)).map(arrival => arrival.text))
-  }
   memory.rawCount = number
   memory.parts.push(part)
   forget(memory, gone)
@@ -519,7 +548,11 @@ async function trim($: Engine, s: Session, all: readonly SessionMessage[], asked
 
   // Last, so that a trim that fails before has no save running, and the next one does not save the same part again.
   // The client has trimmed nothing yet, so the fork still holds what is about to go.
-  const what = { before: landmark(all, choice.to), awakenings: awakeningsWithin(all, choice.from, choice.to), hasSaves: rows.length < gone.length }
+  const after = wrapUp && wrapUp.row >= choice.from ? landmark(all, wrapUp.call) : undefined
+  const what = {
+    before: landmark(all, choice.to), ...(after && { after }), awakenings: awakeningsWithin(all, after ? wrapUp!.row : choice.from, choice.to),
+    hasSaves: said.length < gone.length,
+  }
   const isSaving = await startFork($, s, newSave(memory, [part]), what)
   if (!isSaving && !s.isTurnRunning) later($, () => saveLeft($, s))
   $.ui.log('The older part of this conversation was moved to a file and trimmed. ' +
@@ -703,6 +736,10 @@ export const register: Register = on => {
     }
     const episode = episodeOf(answer.text, (e as { uuid?: unknown }).uuid)
     if (episode) save?.episodes.push(episode)
+    const { tool_use_id: call } = e as { tool_use_id?: string }
+    if (episode && call && s.memory && e.agentId === undefined && !s.isCheckpointTurn) {
+      s.memory.savedAt = { ...s.memory.savedAt, [call]: await now($) }
+    }
     if (episode && e.agentId !== undefined) s.savedBy.set(e.agentId, episode)
     else if (episode && s.isCheckpointTurn) s.savedInTurn = episode
     return answer

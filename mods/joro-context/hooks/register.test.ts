@@ -650,3 +650,111 @@ describe('while a procedure saves the memory, the trim waits', () => {
     expect(c.parts().length).toBe(1)
   })
 })
+
+describe('after a wrap-up', () => {
+  /** He said yes to the calls of the wrap-up itself. */
+  const ALLOWED: Client = { verdict: { decision: 'allow' } }
+  /** Loads the procedure and saves an episode, as calls that the mod sees too. */
+  const wrapUp = async ($: any, c: any, n: number) => {
+    await c.begin(`wrap up ${n}`)
+    c.at.rows.push(...call('mcp__hermod__read_procedure', `load${n}`, '{"served":true}', { name: 'project-wrap-up' }))
+    const uuid = `${n}1111111-2222-4333-8444-555555555555`
+    c.at.rows.push(...call('mcp__munnin__create_episode', `save${n}`, `{"uuid":"${uuid}"}`, { agent_id: 'architect' }))
+    await $.tool.call({ tool: 'mcp__munnin__create_episode', tool_use_id: `save${n}`, agent_id: 'architect', body: 'x' })
+    return uuid
+  }
+  const grow = async (c: any, to: number) => { while (c.size() < to) await c.step() }
+  const steps = (text: string) => [...new Set(text.match(/step-\d+(?= )/g) ?? [])]
+
+  test('what it saved is not saved again, what came after it is, and nothing is missing', async ($, on) => {
+    const c = talk($, on, ALLOWED)
+    await c.begin('the first job')
+    await grow(c, 500_000)
+    await c.end()
+    const before = steps(JSON.stringify(c.at.rows))
+    const uuid = await wrapUp($, c, 1)
+    await c.end('Wrap-up complete.')
+    await c.begin('the second job')
+    while (c.parts().length === 0) await c.step()
+    const saved = steps(c.parts()[0]!)
+    const left = steps(JSON.stringify(c.at.rows))
+    expect(saved.filter(name => before.includes(name))).toEqual([])
+    const after = c.said.filter(name => name.startsWith('step-') && !before.includes(name))
+    expect(after.filter(name => !saved.includes(name) && !left.includes(name))).toEqual([])
+    expect(saved.length > 0).toBe(true)
+    expect(c.last.forks[0]).toContain('You wrapped up this conversation in between')
+    expect(c.last.forks[0]).toContain('your call of mcp__munnin__create_episode')
+    const note = c.at.rows.find(row => row.text.startsWith('[joro-context]')).text
+    expect(note).toMatch(new RegExp(`You wrapped up this conversation at \\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d UTC in Munnin episode ${uuid}`))
+    expect(note).toContain('The next wrap-up covers only what came after it')
+    expect(note).toContain('may be out of date')
+  })
+
+  test('when all that goes was saved by it, no file is written and no fork starts', async ($, on) => {
+    const c = talk($, on, ALLOWED)
+    await c.begin('the job')
+    await grow(c, 795_000)
+    await c.end()
+    await wrapUp($, c, 1)
+    await c.end('Wrap-up complete.')
+    await c.begin('next')
+    await grow(c, 800_000)
+    await c.step()
+    expect(c.lines().map(line => line.result)).toEqual(['trimmed'])
+    expect([c.parts().length, c.last.forks.length]).toEqual([0, 0])
+    expect(c.last.logs.at(-1)).toContain('saved in Munnin already')
+  })
+
+  test('the next wrap-up takes the place of the line, and the line outlives a trim', async ($, on) => {
+    const c = talk($, on, ALLOWED)
+    const note = () => c.at.rows.find(row => row.text.startsWith('[joro-context]')).text as string
+    const trims = async (count: number) => { while (c.lines().filter(line => line.result === 'trimmed').length < count) await c.step() }
+    await c.begin('one'); await grow(c, 400_000); await c.end()
+    const first = await wrapUp($, c, 1); await c.end()
+    await c.begin('two'); await trims(2); await c.end()
+    expect(note()).toContain(`episode ${first}`)
+    const second = await wrapUp($, c, 2); await c.end()
+    await c.begin('three'); await trims(3)
+    expect(note().includes(`${first}, and everything`)).toBe(false)
+    expect(note()).toContain(`${second}, and everything before that is saved`)
+    expect(note().split('You wrapped up').length).toBe(2)
+  })
+
+  test('its boundary holds when a trim took the load and left the save', async ($, on) => {
+    const c = talk($, on, ALLOWED)
+    await c.begin('wrap up')
+    c.at.rows.push(...call('mcp__hermod__read_procedure', 'load', '{"served":true}', { name: 'project-wrap-up' }))
+    await grow(c, 700_000) // it reviews for long before it saves
+    const uuid = '11111111-2222-4333-8444-555555555555'
+    c.at.rows.push(...call('mcp__munnin__create_episode', 'save1', `{"uuid":"${uuid}"}`, { agent_id: 'architect' }))
+    await c.end('Wrap-up complete.')
+    await c.begin('next')
+    await grow(c, 800_000)
+    await c.step()
+    const left = JSON.stringify(c.at.rows)
+    expect([left.includes('"load"'), left.includes('"save1"'), c.parts().length]).toEqual([false, true, 0])
+    const saved = steps(left.slice(0, left.indexOf('"save1"')))
+    expect(saved.length > 0).toBe(true)
+    while (c.parts().length === 0) await c.step()
+    expect(steps(c.parts()[0]!).filter(name => saved.includes(name))).toEqual([])
+  })
+
+  test('a message that came while its save ran is not lost', async ($, on) => {
+    const c = talk($, on, ALLOWED)
+    await c.begin('the job'); await grow(c, 500_000); await c.end()
+    await wrapUp($, c, 1)
+    await c.append('delivery', 'and use PLUM', 'd1') // after the row of the save's result
+    await c.end()
+    await c.begin('next')
+    while (c.parts().length === 0) await c.step()
+    expect(c.parts()[0]).toContain('and use PLUM')
+  })
+
+  test('no wrap-up: the part is saved as always, and the note says nothing of one', async ($, on) => {
+    const c = talk($, on, ALLOWED)
+    await c.begin('the job'); await grow(c, 800_000); await c.step()
+    expect([c.parts().length, c.last.forks.length]).toEqual([1, 1])
+    expect(c.last.forks[0]!.includes('wrapped up')).toBe(false)
+    expect(c.at.rows.find(row => row.text.startsWith('[joro-context]')).text.includes('wrapped up')).toBe(false)
+  })
+})

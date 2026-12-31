@@ -28,6 +28,15 @@ A trim in the middle of a wrap-up would save the same part twice, and its "To fi
 - A `/compact` that you type never waits.
 - That a procedure was loaded only to read it cannot be told. The trim then waits too, until that turn ends, and longer when the turn ends with a question: as long as each of your turns ends with one, and never beyond 80%.
 
+### After a wrap-up
+
+The next trim looks whether one of these procedures has saved an episode in the conversation, and takes its last save as a boundary:
+
+- What stands before that save is not saved again; it is only removed. What came after it is saved as usual. When nothing did, no file is written and no fork starts.
+- The note says when the wrap-up saved, and in which episode, and that the next one covers only what came after it. The next wrap-up replaces that line.
+
+With several agents in one conversation, it has to be certain which one saved: by the agent that `create_episode` names, or because `list_memories` showed the episode as this agent's. If it is not, the trim goes on as if there had been no wrap-up.
+
 **Workers of Einherjar's.** Einherjar sets `EINHERJAR_WORKER` to the kind of worker. Only an `ask` worker saves, as the agent it is. In any other the mod does nothing, also when it awakened an agent, and Claude compacts by itself.
 
 It works only in conversations where Munnin's `awaken` succeeded. In any other, nothing is compacted automatically, and `/compact` is Claude's own.
@@ -46,6 +55,7 @@ A failed awakening call protects nothing. Hermod's `awaken_coder` alone does not
 It stands where the removed part was, and each trim replaces it with a new one. It names:
 
 - **The checkpoints:** which Munnin episode holds which dates, or which file holds a part until it is saved.
+- **The last wrap-up:** see [above](#after-a-wrap-up).
 - **What was removed:** files the agent read, wrote or edited, and MCP calls with their arguments. The agent is told to read a source again before relying on it, and never to repeat a call that changes something. A call is marked `[only reads]` when the client said so, never because of its name.
 
 The mod builds the list from the removed rows. How it decides:
