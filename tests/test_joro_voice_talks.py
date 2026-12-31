@@ -710,6 +710,14 @@ class TalksTests(unittest.TestCase):
         self.assertIn("x" * 5000, self.view.question)
         self.assertIn("too long for the bar. Read it with Ctrl + Caps Lock. Here only no counts. For a yes, go back to Admiral", self.view.instead)
 
+    def test_blanks_that_nobody_would_see_get_a_mark(self):
+        self.join()
+        for text, shown in (("Edit: a.py\n+x = 1  \n+", "Edit: a.py\n+x = 1\u2423\u2423\n+"), ("+x \t", "+x\u2423<0009>"), ("a\n  \nb", "a\n\u2423\u2423\nb"), ("  x", "\u00a0\u00a0x"),
+                            ("a\n\n", "a\n\n"), ("rm a\u00a0b\u3000c", "rm a<00A0>b<3000>c"), ("Bash: git  push", "Bash: git \u00a0push"), ("Bash: git push", "Bash: git push")):
+            with self.subTest(text):
+                self.ask(text=text)
+                self.assertEqual(self.view.question, f"Unreal asks: {shown} · yes or no?")
+
     # ---- home hears of it --------------------------------------------------------------------
     def with_notes(self):
         self.program.able("some", {"talk", "stop", "questions", "page", "note"})

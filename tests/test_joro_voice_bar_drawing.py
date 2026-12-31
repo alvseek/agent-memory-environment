@@ -9,6 +9,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent / "joro_voice"))
 import bar_picture  # noqa: E402
 import bar  # noqa: E402
+import agents  # noqa: E402
 import panel  # noqa: E402
 import progress  # noqa: E402
 import talks  # noqa: E402
@@ -218,6 +219,19 @@ class DrawingTests(unittest.TestCase):
         began = time.perf_counter()
         shown(1000)                                   # kept, because the status draws the bar every second
         self.assertLess(time.perf_counter() - began, 0.2)
+
+    def test_no_blank_of_a_question_can_be_missed(self):
+        """Two texts that differ only in blanks make two pictures, also where the bar breaks a line."""
+        _, window = self.bar()
+
+        def look(text):
+            shapes, tall = window._window.whole(0, 0, 400, agents.visible(text), "#ffffff", 24, True)
+            return tall, bar_picture.pixels(window._window, 400, tall, shapes)
+        many = "word " * 5
+        for one, other in (("a\nx = 1  \ny", "a\nx = 1\ny"), ("x = 1 ", "x = 1"), (" x", "x"), ("a\n x", "a\nx"), ("a\n", "a"), ("a\n \nb", "a\n\nb"), ("a\t", "a"), ("a\t", "a    "),
+                           ("rm a b", "rm\u00a0a b"), (f"{many}  word word", f"{many}word word"), ("a  b", "a b")):
+            with self.subTest(one=one, other=other):
+                self.assertNotEqual(look(one), look(other))
 
     def test_the_text_box_never_covers_the_question(self):
         view, window = self.bar()

@@ -22,9 +22,12 @@ def _words(name):
 
 
 def visible(text):
-    """All that a text holds, as he would see it: signs without a shape by their number, and no blank or line break lost."""
-    text = re.sub(r"\r\n?", "\n", str(text)).strip().replace("\t", "    ")
-    text = "".join(sign if sign == "\n" or unicodedata.category(sign) not in ("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp") else f"<{ord(sign):04X}>" for sign in text)
+    """All that a text holds, as he would see it: signs without a shape, and blanks that are no common ones, by their number, and
+    no blank or line break lost. Where a line ends nothing follows that would show a blank, so it gets a mark there."""
+    text = re.sub(r"\r\n?", "\n", str(text))
+    text = re.sub(r"(?m)[ \t]+$", lambda blanks: blanks[0].replace(" ", "\u2423"), text)
+    text = re.sub(r"\t(?!\t*$)", "    ", text, flags=re.M)
+    text = "".join(sign if sign in "\n " or unicodedata.category(sign) not in ("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp", "Zs") else f"<{ord(sign):04X}>" for sign in text)
     # Where lines are broken, one blank may go. All others are of the kind that stays.
     return re.sub(r"(?m)^ +| {2,}", lambda blanks: "\u00a0" * len(blanks[0]) if blanks.start() == 0 or text[blanks.start() - 1] == "\n"
                   else " " + "\u00a0" * (len(blanks[0]) - 1), text)
