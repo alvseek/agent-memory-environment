@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'claude-code/testing'
-import { awakeningsWithin, chooseCut, cutAgain, cutRows, isFromUser, isWrappedUp, landmark, maySave, openingEnd, withoutSaves, trimmed, turnStarts, type Cut, type Facts, type Row } from './rule'
+import { awakeningsWithin, chooseCut, cutAgain, cutRows, isFromUser, isWrappedUp, landmark, maySave, openingEnd, saveNumber, withoutSaves, trimmed, turnStarts, type Cut, type Facts, type Row } from './rule'
 
 let id = 0
 const say = (role: 'user' | 'assistant', text: string): Row => ({ role, text, toolUses: [], handle: `h${id++}` })
@@ -281,10 +281,14 @@ test('the same rows go again when the client did not take the trim', async () =>
 })
 
 test('what a turn that only saved had read is not saved again', async () => {
-  const save = [say('user', 'The joro-context plugin sent a message:\n[joro-context] Checkpoint. Save'), call('Read', 'p'), result('p'), say('assistant', 'saved')]
+  const save = [say('user', 'The joro-context plugin sent a message:\n[joro-context] Checkpoint. Reply number (counted by joro-context): 7'), call('Read', 'p'), result('p'), say('assistant', 'saved')]
   const rows = [...opening(), ...talk('a'), ...save, ...talk('b')]
-  expect(withoutSaves(rows, rows.slice(4)).map(row => row.text.trim())).toEqual(['a', 'ok', 'b', 'ok'])
-  expect(withoutSaves(rows, save)).toEqual([])
+  expect(saveNumber(save[0]!.text)).toBe(7)
+  expect(saveNumber('Reply number (counted by joro-context): 7')).toBeUndefined()
+  expect(withoutSaves(rows, rows.slice(4), [7]).map(row => row.text.trim())).toEqual(['a', 'ok', 'b', 'ok'])
+  expect(withoutSaves(rows, save, [3, 7])).toEqual([])
+  // Not known to have only saved, for example because the user wrote during it.
+  expect(withoutSaves(rows, save, [3])).toEqual(save)
 })
 
 test('a row is named so that an agent can find it', async () => {

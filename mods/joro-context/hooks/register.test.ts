@@ -55,12 +55,13 @@ function stand(on: any, told: Client) {
   on('session.cwd', () => value('C:/work'))
   on('session.info', () => value({ platform: 'windows' }))
   on('session.redact', (_: any, e: any) => value(e.text))
-  on('session.messages', () => value(typeof told.rows === 'function' ? told.rows() : told.rows ?? ROWS))
+  on('session.messages', () => value((typeof told.rows === 'function' ? told.rows() : told.rows ?? ROWS).map((row: any) => ({ ...row, uuid: row.handle }))))
   on('session.usage', () => value({ startedAt: 0, context: { tokens: typeof told.tokens === 'function' ? told.tokens() : told.tokens ?? 900_000, window: 1_000_000 } }))
   const clock = mock.clock(on)
   const last = { asked: '', submitted: 0, forks: [] as string[], logs: [] as string[] }
   on('prompt.submit', (_: any, e: any) => { last.asked = e.text; last.submitted += 1; return { text: e.text } })
   on('turn.start', (_: any, e: any) => ({ turnId: e.turnId }))
+  on('session.append', (_: any, e: any, next: any) => next(e))
   on('turn.complete', () => ({ text: '' }))
   on('process.run', () => value({ exitCode: 0, stdout: '', stderr: '' }))
   on('ui.log', (_: any, e: any) => { last.logs.push(e.text); return value(undefined) })
@@ -283,15 +284,18 @@ function talk($: any, on: any, told: Client = {}) {
     ...told,
   })
   const add = (role: string, text: string) => { said.push(text); at.rows.push(say(role, text, `n${count++}`)) }
+  const append = (door: string, text: string, uuid: string) =>
+    $.session.append({ door, uuid, origin: { kind: 'composer' }, message: { type: 'user', role: 'user', content: [{ type: 'text', text }] } } as any)
   return {
-    ...client, at, said, compact, size,
+    ...client, at, said, compact, size, append,
     lines: () => (client.files.get(`${DATA}/S1/trims.log`) ?? '').split('\n').filter(Boolean).map(line => JSON.parse(line)),
     parts: () => [...client.files].filter(([path]) => /part-\d+\.md$/.test(path)).map(([, text]) => text),
     async begin(text: string) {
       at.turn += 1
       await $.prompt.submit({ text, origin: { kind: 'composer' } } as any)
-      await $.turn.start({ turnId: `u${at.turn}`, text })
       add('user', text)
+      await append('prompt', text, at.rows.at(-1).handle)
+      await $.turn.start({ turnId: `u${at.turn}`, text })
     },
     /** One step of a job: Claude's request, before which the client may ask for a trim. */
     async step() {
@@ -454,6 +458,58 @@ describe('one trigger, one way', () => {
     expect(later.includes('You called Read\n{"file_path":"C:/Users')).toBe(false)
     for (const name of c.said.filter(each => each.startsWith('step-') && file.includes(`${each} `))) expect(later.includes(`${name} `)).toBe(false)
   })
+
+  test('what the user writes while the conversation itself saves is not lost', async ($, on) => {
+    const c = talk($, on)
+    await c.begin('the big job')
+    while (c.parts().length === 0) await c.step()
+    await c.end()
+    await $.turn.start({ turnId: 'save', text: c.last.asked })
+    c.at.rows.push(say('user', c.last.asked, 'ask'), ...call('Read', 'back', 'x'.repeat(4000), { file_path: PART }))
+    await $.prompt.submit({ text: 'use MELON for the box', turnId: 'save', origin: { kind: 'composer' } } as any)
+    await c.append('delivery', 'use MELON for the box', 'd1')
+    c.at.rows.push(...call('Bash', 'work', 'box painted'), say('assistant', 'I used it', 'yes'))
+    await $.turn.complete({ turnId: 'save', reason: 'answer', answer: 'x' } as any)
+    await c.clock.advance(2000)
+    await c.begin('next')
+    while (c.size() < 800_000) await c.step()
+    await c.step()
+    const all = c.parts().join('\n')
+    for (const text of ['use MELON for the box', 'box painted', 'I used it']) expect([text, all.includes(text)]).toEqual([text, true])
+  })
+
+  test('the same short words again after a trim are a new request', async ($, on) => {
+    const c = talk($, on)
+    await c.begin('the job')
+    while (c.size() < 700_000) await c.step()
+    await c.end()
+    await c.begin('continue')
+    while (c.parts().length === 0) await c.step()
+    await c.append('delivery', 'also PLUM', 'd1')
+    await c.step()
+    await c.end()
+    await c.begin('continue')
+    while (c.parts().length === 1) await c.step()
+    const pointer = c.at.rows.find(row => row.text.startsWith('[joro-context]')).text
+    // It belonged to the job before, which is over, so the note must not hand it to this one.
+    expect(c.parts()[1]).toContain('also PLUM')
+    expect(pointer.includes('also PLUM')).toBe(false)
+  })
+
+  for (const reason of ['error', 'aborted']) {
+    test(`a reply that ends with "${reason}" does not keep a part from being saved`, async ($, on) => {
+      const c = talk($, on)
+      await c.begin('the big job')
+      while (c.parts().length === 0) await c.step()
+      await c.end('stopped', reason)
+      expect(c.last.forks.length).toBe(2)
+      // No turn that nobody asked for, right after the user stopped one.
+      expect(isAsked(c.last.asked)).toBe(false)
+      await c.begin('next')
+      await c.end()
+      expect(isAsked(c.last.asked)).toBe(true)
+    })
+  }
 
   test('a typed /compact goes the same way, also below the size to keep', async ($, on) => {
     const c = talk($, on)

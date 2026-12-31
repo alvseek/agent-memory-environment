@@ -131,14 +131,30 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual((report["settings_changed_by_someone_else_and_kept"], report["changed_files_kept"]), ([], []))
             self.assertEqual(self.read(), before)
 
+    def everything(self):
+        return {str(p): p.read_bytes() for p in self.tool.folder.rglob("*") if p.is_file() and "backups" not in p.parts}
+
+    def test_a_first_installation_that_could_not_write_the_settings_leaves_nothing(self):
+        self.tool.save = lambda *_: (_ for _ in ()).throw(RuntimeError("changed while this ran"))
+        with self.assertRaises(RuntimeError):
+            self.tool.install()
+        self.assertEqual(self.everything(), {})
+
     def test_an_update_that_could_not_write_the_settings_can_be_repeated(self):
         for limits, wanted in (({"trim_at_percent": 75, "keep_percent": 35}, "75"), (None, "60")):
             self.older("85", limits)
+            old = self.tool.mod / "hooks/rule.ts"
+            old.write_text("an older version", encoding="utf-8")
+            manifest = json.loads(self.tool.manifest.read_text(encoding="utf-8"))
+            manifest["files"]["hooks/rule.ts"] = installer.digest(old.read_bytes())
+            self.tool.manifest.write_text(json.dumps(manifest), encoding="utf-8")
+            before = self.everything()
             save, self.tool.save = self.tool.save, lambda *_: (_ for _ in ()).throw(RuntimeError("changed while this ran"))
             with self.assertRaises(RuntimeError):
                 self.tool.install()
             self.tool.save = save
             self.assertEqual(self.level(), "85")
+            self.assertEqual(self.everything(), before)
             self.tool.install()
             self.assertEqual(self.level(), wanted)
             self.tool.uninstall()

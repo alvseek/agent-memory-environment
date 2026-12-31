@@ -272,13 +272,21 @@ export function chooseCut(rows: readonly Row[], facts: Facts): Choice {
 export const cutRows = <R extends Row>(rows: readonly R[], cut: Cut): R[] =>
   rows.slice(cut.from, cut.to).filter((row, index) => !cut.kept.includes(cut.from + index) && !isPointer(row))
 
+/** Which request to the conversation itself to save this is: the number of its reply. Undefined when it is none. */
+export const saveNumber = (text: string): number | undefined => {
+  const number = text.includes(CHECKPOINT) ? /\(counted by joro-context\): (\d+)/.exec(text)?.[1] : undefined
+  return number === undefined ? undefined : Number(number)
+}
+
 /**
- * These rows without the turns in which the conversation itself was asked to
+ * These rows without the turns in which the conversation itself did nothing but
  * save. Such a turn reads a part back from its file, and that part is saved then.
+ * `onlySaved` are their numbers; any other such turn may hold more, and stays.
  */
-export function withoutSaves<R extends Row>(rows: readonly Row[], some: readonly R[]): R[] {
+export function withoutSaves<R extends Row>(rows: readonly Row[], some: readonly R[], onlySaved: readonly number[]): R[] {
   const starts = turnStarts(rows)
-  const saving = new Set(starts.flatMap((start, n) => (rows[start]!.text.includes(CHECKPOINT) ? rows.slice(start, starts[n + 1] ?? rows.length) : [])))
+  const saving = new Set(starts.flatMap((start, n) =>
+    (onlySaved.includes(saveNumber(rows[start]!.text) ?? -1) ? rows.slice(start, starts[n + 1] ?? rows.length) : [])))
   return some.filter(row => !saving.has(row))
 }
 

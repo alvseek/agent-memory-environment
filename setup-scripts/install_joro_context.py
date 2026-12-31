@@ -200,9 +200,9 @@ class Installer:
                     digest(target.read_bytes()) != (previous or {}).get("files", {}).get(name):
                 raise RuntimeError(f"{target} was changed by someone else; nothing was installed")
             files[name] = data
+        earlier = {path: path.read_bytes() if path.exists() else None for path in (*(self.mod / name for name in files), self.manifest)}
         for name, data in files.items():
             replace(self.mod / name, data)
-        manifest = self.manifest.read_bytes() if previous else None
         replace(self.manifest, as_json({"files": {name: digest(data) for name, data in files.items()},
                                         "guard": guard, "original": original, "one_level": True,
                                         "written": [[list(path), wanted] for path, wanted in {**VALUES, LEVEL: written}.items()]}))
@@ -217,7 +217,8 @@ class Installer:
             try:
                 self.save(before, updated)
             except Exception:  # the next run must find what this one found
-                replace(self.manifest, manifest) if manifest else self.manifest.unlink()
+                for path, data in earlier.items():
+                    path.unlink() if data is None else replace(path, data)
                 raise
         if config != limits:
             replace(self.config, as_json(config))
