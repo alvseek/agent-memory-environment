@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'claude-code/testing'
-import { awakeningsWithin, chooseCut, cutAgain, cutRows, isFromUser, isSavingMemory, isWrappedUp, landmark, maySave, mayWait, openingEnd, saveNumber, withoutSaves, trimmed, turnStarts, type Cut, type Facts, type Row } from './rule'
+import { awakeningsWithin, chooseCut, cutAgain, cutRows, isFromUser, isSavingMemory, isWrappedUp, landmark, lastWrapUp, maySave, mayWait, openingEnd, saveNumber, withoutSaves, trimmed, turnStarts, type Cut, type Facts, type Row } from './rule'
 
 let id = 0
 const say = (role: 'user' | 'assistant', text: string): Row => ({ role, text, toolUses: [], handle: `h${id++}` })
@@ -415,5 +415,55 @@ describe('while a procedure saves the memory', () => {
   })
   test('80 is counted as the client counts its own level', async () => {
     expect([mayWait(783_999, 1_000_000, 80), mayWait(784_000, 1_000_000, 80)]).toEqual([true, false])
+  })
+})
+
+describe('the last wrap-up that saved', () => {
+  const E1 = '11111111-2222-4333-8444-555555555555'
+  const E2 = '99999999-2222-4333-8444-555555555555'
+  const use = (tool: string, input: object, text = '{}'): Row[] => {
+    const key = `u${id++}`
+    return [{ role: 'assistant', text: '', toolUses: [{ tool_use_id: key, tool, input: input as Record<string, unknown>, text }], handle: `h${id++}` }, result(key)]
+  }
+  const awaken = (domain: string) => [say('user', `awaken ${domain}`), ...use('mcp__munnin__awaken', { domain }), ...use('mcp__hermod__awaken_coder', { domain, projects: ['p'] }), say('assistant', 'here')]
+  const load = (name = 'project-wrap-up') => use('mcp__hermod__read_procedure', { name })
+  const create = (agent_id: string, uuid = E1) => use('mcp__munnin__create_episode', { agent_id }, `{"uuid":"${uuid}"}`)
+  const add = (uuid = E1) => use('mcp__munnin__prepend_episode_entry', { uuid }, `{"uuid":"${uuid}"}`)
+  const list = (rows: object[]) => use('mcp__munnin__list_memories', {}, JSON.stringify({ result: rows }))
+  const asks = say('assistant', 'Append, or a new one?')
+
+  test('is the last save after such a procedure was loaded, in its turn or after its question', async () => {
+    const wrapUp = [say('user', 'wrap up'), ...load(), ...create('a'), ...add(), say('assistant', 'done')]
+    const rows = [...awaken('a'), ...talk('x'), ...wrapUp, ...talk('later')]
+    const found = lastWrapUp(rows, ['a'])!
+    expect([found.episode, found.agent, found.before.length, found.row - found.call]).toEqual([E1, 'a', 2, 1])
+    expect(rows[found.call]!.toolUses[0]!.tool).toContain('prepend')
+    for (const name of ['wrap-up', 'update-memory', 'update-project-memory']) {
+      expect(lastWrapUp([...awaken('a'), say('user', 'go'), ...load(name), ...create('a')], ['a'])?.episode).toBe(E1)
+    }
+    const answered = [...awaken('a'), say('user', 'go'), ...load(), asks, ...talk('<task-notification>'), say('user', 'new'), ...create('a'), say('assistant', 'ok')]
+    expect(lastWrapUp(answered, ['a'])?.episode).toBe(E1)
+    const command = [...awaken('a'), say('user', '<command-message>x</command-message>\n<command-name>/mcp__hermod__project-wrap-up</command-name>'), say('user', '# Text'), ...create('a')]
+    expect(lastWrapUp(command, ['a'])?.episode).toBe(E1)
+  })
+  test('is none when nothing was saved, when only an episode was, or when the save came in another turn', async () => {
+    const none = [[say('user', 'go'), ...load(), say('assistant', 'no')], [say('user', 'go'), ...create('a')],
+      [say('user', 'go'), ...load(), say('assistant', 'read it'), say('user', 'save this'), ...create('a')],
+      [say('user', 'go'), ...load(), asks, say('user', 'The joro-context plugin sent a message:\n[joro-context] Checkpoint.'), ...create('a'), say('assistant', 'saved')]]
+    for (const rows of none) expect(lastWrapUp([...awaken('a'), ...rows], ['a'])).toBeUndefined()
+  })
+  test('with two agents it needs to be certain which one saved', async () => {
+    const two = [...awaken('a'), ...awaken('b')]
+    const go = [say('user', 'go'), ...load()]
+    expect(lastWrapUp([...two, ...go, ...create('b')], ['a'])?.agent).toBe('b')
+    expect(lastWrapUp([...two, ...go, ...add()], ['a', 'b'])).toBeUndefined()
+    const rows = [{ uuid: E1, record_type: 'episode', agent_id: 'b' }, { uuid: E2, record_type: 'episode', agent_id: 'a' }]
+    expect(lastWrapUp([...two, ...go, ...list(rows), ...add(E1)], ['a', 'b'])?.agent).toBe('b')
+    expect(lastWrapUp([...two, ...go, ...create('somebody')], ['a', 'b'])).toBeUndefined()
+    // One that is known from before, although its awakening stands here no more.
+    expect(lastWrapUp([...awaken('a'), ...go, ...add()], ['a', 'b'])).toBeUndefined()
+  })
+  test('an awakening after it is not older than it', async () => {
+    expect(lastWrapUp([...awaken('a'), say('user', 'go'), ...load(), ...create('a'), say('assistant', 'ok'), ...awaken('a')], ['a'])?.before).toEqual([])
   })
 })

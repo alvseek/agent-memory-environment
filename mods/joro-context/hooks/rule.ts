@@ -1,4 +1,5 @@
 import type { SessionMessage } from 'claude-code'
+import { episodesIn } from './allow'
 
 // When may a conversation be trimmed, and where?
 //
@@ -22,6 +23,8 @@ export const WAITING = 'waits, because a procedure is saving the memory of this 
 export const MARK = '[joro-context]'
 /** How a request to save begins. */
 export const CHECKPOINT = `${MARK} Checkpoint`
+/** Ends an awakening that a trim wrote anew; see renew.ts. What follows in the same turn is not protected. */
+export const AWAKENED_AGAIN = `${MARK} Awakened again.`
 const MUNNIN = 'mcp__munnin__awaken'
 // An agent can awaken in several calls: Munnin gives it its memories, Hermod the coding half.
 const AWAKENINGS = [MUNNIN, 'mcp__hermod__awaken_coder']
@@ -58,10 +61,10 @@ export const maySave = (worker: string | undefined): boolean => !worker || worke
 export const isFromUser = (origin: { kind: string; asUser?: boolean }): boolean =>
   FROM_USER.has(origin.kind) || origin.asUser === true
 
-const isResult = (row: Row) => (row.toolResults?.length ?? 0) > 0
+export const isResult = (row: Row) => (row.toolResults?.length ?? 0) > 0
 export const isPointer = (row: Row | undefined) => row?.role === 'user' && row.text.startsWith(MARK)
 
-const isByUser = (row: Row) => !NOT_USER.test(row.text) && !isPointer(row)
+export const isByUser = (row: Row) => !NOT_USER.test(row.text) && !isPointer(row)
 
 /** Where each turn begins: a plain user row that arrives while no tool call is being worked on. */
 export function turnStarts(rows: readonly Row[]): number[] {
@@ -94,13 +97,15 @@ type Turn = { start: number; from: number; to: number }
  * The turns that awakened an agent, wherever they stand. When one did not end
  * normally, the user's next turn continues it and counts as well, until one does.
  */
-function awakeningTurns(rows: readonly Row[]): Turn[] {
+export function awakeningTurns(rows: readonly Row[]): Turn[] {
   const calls = succeeded(rows, AWAKENINGS).map(call => call.index)
   const starts = turnStarts(rows)
   const found: Turn[] = []
   let isUnfinished = false
   starts.forEach((start, n) => {
-    const to = starts[n + 1] ?? rows.length
+    const next = starts[n + 1] ?? rows.length
+    const marked = rows.findIndex((row, index) => index > start && index < next && row.role === 'assistant' && row.text === AWAKENED_AGAIN)
+    const to = marked < 0 ? next : marked + 1
     const awakens = calls.some(index => index >= start && index < to)
     if (!awakens && !(isUnfinished && isByUser(rows[start]!))) return
     let from = start
@@ -130,7 +135,7 @@ export function openingEnd(rows: readonly Row[]): number | undefined {
   const [first] = awakenings(rows)
   if (!first) return undefined
   const stay = protectedRows(rows)
-  let end = turnStarts(rows).find(index => index > first.index) ?? rows.length
+  let end = awakeningTurns(rows).find(turn => first.index < turn.to)?.to ?? rows.length
   while (stay.has(end)) end++
   return end
 }
@@ -155,7 +160,8 @@ export function landmark(rows: readonly Row[], index: number): string {
   return earlier === 0 ? own : `${own} (number ${earlier + 1} of those that begin so)`
 }
 
-const length = (row: Row) =>
+/** How long a row is, in characters. */
+export const length = (row: Row) =>
   row.text.length +
   row.toolUses.reduce((sum, use) => sum + JSON.stringify(use.input ?? {}).length, 0) +
   (row.toolResults ?? []).reduce((sum, result) => sum + result.text.length, 0)
@@ -164,7 +170,7 @@ const length = (row: Row) =>
 export const guessed = (rows: readonly Row[]): number => Math.round(rows.reduce((sum, row) => sum + length(row), 0) / 3)
 
 /** Cuts that would separate a tool call from its result. */
-function splitting(rows: readonly Row[]): Set<number> {
+export function splitting(rows: readonly Row[]): Set<number> {
   const calls = new Map<string, number>()
   const bad = new Set<number>()
   rows.forEach((row, index) => {
@@ -217,6 +223,79 @@ export function isSavingMemory(rows: readonly Row[], request: readonly string[])
     end = from
     start = before
   }
+}
+
+export type WrapUp = {
+  /** The call of its last save. */
+  id: string
+  episode: string
+  /** Who saved. */
+  agent: string
+  /** The calls that awakened this agent before that; none when it awakened again since. */
+  before: string[]
+  /** The row of that call, and the row of its result. */
+  call: number
+  row: number
+}
+
+/**
+ * The last time that a procedure saved the memory of the conversation: it was loaded, and an episode was saved after
+ * that in the same turn, or in one that went on with it after a question. Undefined as well when it cannot be told
+ * for certain which of the awakened agents saved.
+ */
+export function lastWrapUp(rows: readonly Row[], agents: readonly string[]): WrapUp | undefined {
+  const starts = turnStarts(rows)
+  // A turn in which the mod itself asked the conversation to save is no part of a wrap-up.
+  const isAsked = (index: number) => rows[starts.findLast(start => start <= index) ?? 0]!.text.includes(CHECKPOINT)
+  const saves = succeeded(rows, EPISODE_SAVES).filter(save => !isAsked(save.index))
+  const mine = loadedAt(rows, SAVES_MEMORY).flatMap(loaded => {
+    const isCommand = rows[loaded]!.role === 'user'
+    let turn = isCommand ? starts.findIndex(start => start > loaded) : starts.findLastIndex(start => start <= loaded)
+    if (turn < 0) return []
+    for (; turn + 1 < starts.length; turn++) {
+      const text = rows.slice(starts[turn], starts[turn + 1])
+      if (isByUser(rows[starts[turn]!]!) ? !asksFirst(text) : !text[0]!.text.includes(CHECKPOINT) && succeeded(text, EPISODE_SAVES).length > 0) break
+    }
+    const end = starts[turn + 1] ?? rows.length
+    return saves.filter(save => save.index > loaded && save.index < end)
+  }).sort((a, b) => a.index - b.index)
+  const last = mine.at(-1)
+  if (!last) return undefined
+
+  const known = [...new Set([...agents, ...succeeded(rows, AWAKENINGS).map(({ use }) => String(use.input.domain))])]
+  const lists = succeeded(rows, ['mcp__munnin__list_memories']).map(({ use }) => use.text ?? '')
+  const agentOf = ({ use }: (typeof saves)[number]): string | undefined => {
+    if (typeof use.input.agent_id === 'string') return known.find(agent => agent === use.input.agent_id)
+    if (known.length === 1) return known[0]
+    const owners = known.filter(agent => lists.some(list => episodesIn(list, [agent]).includes(String(use.input.uuid))))
+    return owners.length === 1 ? owners[0] : undefined
+  }
+  const agent = agentOf(last)
+  const row = placeOf(rows, last.use.tool_use_id)?.row
+  const episode = /"uuid"\s*:\s*"([0-9a-f-]{32,36})"/i.exec(last.use.text ?? '')?.[1] ?? last.use.input.uuid
+  if (agent === undefined || row === undefined || typeof episode !== 'string') return undefined
+  const calls = awakeningsOf(rows, agent)
+  const before = calls.some(call => call.index > last.index) ? [] : calls.map(({ use }) => use.tool_use_id)
+  return { id: last.use.tool_use_id, episode, agent, before, call: last.index, row }
+}
+
+/** Where a call and its result stand; undefined when one of them is gone. */
+export function placeOf(rows: readonly Row[], id: string): Pick<WrapUp, 'call' | 'row'> | undefined {
+  const call = rows.findIndex(each => each.toolUses.some(use => use.tool_use_id === id))
+  const row = rows.findIndex(each => (each.toolResults ?? []).some(result => result.tool_use_id === id))
+  return call < 0 || row < 0 ? undefined : { call, row }
+}
+
+export const isAwakening = (use: Row['toolUses'][number]) => AWAKENINGS.includes(use.tool)
+
+/** The calls that awakened this agent, both halves. */
+export const awakeningsOf = (rows: readonly Row[], agent: string) =>
+  succeeded(rows, AWAKENINGS).filter(({ use }) => String(use.input.domain) === agent)
+
+/** Whether the agent has only the awakening from before its wrap-up. */
+export const isOutdated = (rows: readonly Row[], wrapUp: Pick<WrapUp, 'agent' | 'before'>): boolean => {
+  const calls = awakeningsOf(rows, wrapUp.agent)
+  return calls.length > 0 && calls.every(({ use }) => wrapUp.before.includes(use.tool_use_id))
 }
 
 /** Whether a conversation of this size may still wait with its trim. */

@@ -1,9 +1,10 @@
 import type { EngineInterface, Register, SessionCompactInput, SessionCompactResult, SessionMessage } from 'claude-code'
 import {
-  awakenings, awakeningsWithin, CHECKPOINT, chooseCut, cutAgain, cutRows, guessed, isFromUser, isSavingMemory, isWrappedUp, KEEP, landmark, maySave, mayWait, saveNumber, trimmed, turnStarts, WAIT_UNTIL, WAITING, withoutSaves, type Choice, type Cut,
+  awakenings, awakeningsWithin, CHECKPOINT, chooseCut, cutAgain, cutRows, guessed, isFromUser, isOutdated, isSavingMemory, isWrappedUp, KEEP, landmark, lastWrapUp, length, openingEnd, maySave, mayWait, placeOf, saveNumber, trimmed, turnStarts, WAIT_UNTIL, WAITING, withoutSaves, type Choice, type Cut, type WrapUp,
 } from './rule'
 import { askRules, episodesIn, isEinherjarsRule, isNeeded, ownFile, place, savedAnswer, settled } from './allow'
-import { argumentsOf, bounded, isMcp, removedSources, type Removed } from './sources'
+import { isHisText, isRenewed, renewalOf, renewed, type Call } from './renew'
+import { argumentsOf, bounded, isMcp, removedSources, sameInput, samePath, type Removed } from './sources'
 import { argumentLine, askForCheckpoint, errorText, NOTE, nothingToTrim, pointerText, rawText, reasonOf, replyNumber, shortText, withLine, type Arrival, type Part, type Request, type TrimLine } from './words'
 
 // joro-context keeps one Claude Code conversation going for days. There is one
@@ -25,7 +26,7 @@ import { argumentLine, askForCheckpoint, errorText, NOTE, nothingToTrim, pointer
 //   trims.log     what became of each trim; guard/refuse.sh writes there too
 
 type Engine = EngineInterface
-type Config = { keep: number; waitUntil: number; folder: string }
+type Config = { keep: number; waitUntil: number; renews: boolean; folder: string }
 
 type Memory = {
   agent: string
@@ -49,6 +50,10 @@ type Memory = {
   readers: string[]
   /** Turns in which the conversation itself saved and nobody wrote meanwhile; see withoutSaves. */
   onlySaved?: number[]
+  /** When each episode was saved in the conversation itself, by the id of the call. */
+  savedAt?: Record<string, string>
+  /** The last wrap-up that saved: the note tells of it until the next one. */
+  wrapUp?: Pick<WrapUp, 'id' | 'episode' | 'agent' | 'before'> & { at?: string; renewedAt?: string }
   savedThrough?: string
   episode?: string
   /** Last sign of life of a session that still holds an unsaved raw part. */
@@ -76,6 +81,8 @@ type Session = {
   request: string[]
   /** Messages that arrived during the running job and whose row was cut since. */
   repeated: string[]
+  /** The last trim came in the middle of a job, so its note tells of those messages, also when it is offered again later. */
+  isMidJob: boolean
   /** What the user's rows say that the last trim kept: the client appends those once more. */
   keptTexts: Set<string>
   /** The next message begins a new request. */
@@ -97,12 +104,22 @@ type Session = {
   isTrimDue: boolean
   /** Set during the mod's own /compact; a person's looks the same otherwise. */
   isRetrying: boolean
+  /** What the trim that runs now did about an awakening from before a wrap-up, for the log. */
+  awakening: string | undefined
+  /** The calls of a fresh awakening that run now: the user approved the same ones the first time. */
+  renewing: readonly Call[]
   hasJustAwakened: boolean
 }
 
 const MUNNIN = ['mcp__munnin__awaken', 'mcp__munnin__list_memories', 'mcp__munnin__create_episode', 'mcp__munnin__prepend_episode_entry'] as const
 const BEAT_MS = 60_000
 const DEAD_MS = 5 * BEAT_MS
+/** How long a trim waits for a fresh awakening. */
+const RENEW_MS = 10_000
+/** The largest answer that one read of a file gives whole. */
+const MOST_BYTES = 4 * 1024 * 1024
+/** Characters in a token, for answers of the memory servers; measured. */
+const PER_TOKEN = 2.5
 
 let config: Promise<Config> | undefined
 let saves: Promise<boolean> | undefined
@@ -125,6 +142,7 @@ async function loadConfig($: Engine): Promise<Config> {
   return {
     keep: percent(given.keep_percent, KEEP),
     waitUntil: percent(given.wait_until_percent, WAIT_UNTIL),
+    renews: given.renew_awakening !== false,
     folder: typeof given.data_folder === 'string' ? given.data_folder : await usualFolder($),
   }
 }
@@ -191,17 +209,17 @@ const wasNotTaken = ({ offered }: Memory, rows: readonly SessionMessage[]) =>
   offered !== undefined && rows.some(row => row.handle !== undefined && offered.includes(row.handle))
 
 /** Adds a line to this session's log. Never throws, and never holds up a trim for long: a trim matters more than its log. */
-async function note($: Engine, line: Pick<TrimLine, 'result' | 'by' | 'asked' | 'why'>) {
+async function note($: Engine, line: Pick<TrimLine, 'result' | 'by' | 'asked' | 'why' | 'awakening'>) {
   const write = async () => {
     const now = Date.now()
     const { context } = await $.session.usage()
     const folder = await settings($).then(({ folder }) => folder, () => usualFolder($))
     const path = `${folder}/${await $.session.id()}/trims.log`
     const log = (await $.fs.exists(path)) ? await $.fs.read(path) : ''
-    const { result, by, asked, why } = line
+    const { result, by, asked, why, awakening } = line
     await $.fs.write(path, withLine(log, {
       at: new Date(now).toISOString(), result, by, ...(asked && { asked }), tokens: context.tokens ?? null,
-      ...(by === 'mod' && askedAt !== undefined && { ms: now - askedAt }), ...(why !== undefined && { why }),
+      ...(by === 'mod' && askedAt !== undefined && { ms: now - askedAt }), ...(why !== undefined && { why }), ...(awakening && { awakening }),
     }))
   }
   await Promise.race([write(), $.clock.sleep(1000)]).catch(error => debug($, `joro-context: trims.log, ${errorText(error)}`))
@@ -246,8 +264,8 @@ async function inWords($: Engine, input: Record<string, unknown>): Promise<strin
 }
 
 /** What this cut takes out of the conversation, for the pointer. */
-async function nowRemoved($: Engine, memory: Memory, rows: readonly SessionMessage[], cut: Cut): Promise<Removed[]> {
-  const list = bounded(removedSources(rows, cut, memory.removed, new Set(memory.readers)))
+async function nowRemoved($: Engine, memory: Memory, rows: readonly SessionMessage[], gone: readonly SessionMessage[]): Promise<Removed[]> {
+  const list = bounded(removedSources(rows, gone, memory.removed, new Set(memory.readers)))
   return Promise.all(list.map(async ({ input, ...entry }) => (input ? { ...entry, about: await inWords($, input) } : entry)))
 }
 
@@ -266,9 +284,9 @@ async function openSession($: Engine, id: string): Promise<Session> {
     if (agents.length > 0) memory = { ...(await newMemory($, agents[0]!, turnStarts(rows).length)), agents }
   }
   return {
-    id, memory, replies: memory?.replies ?? 0, request: [], repeated: [], keptTexts: new Set(), isRequestOver: true, isTurnRunning: false,
+    id, memory, replies: memory?.replies ?? 0, request: [], repeated: [], isMidJob: false, keptTexts: new Set(), isRequestOver: true, isTurnRunning: false,
     saves: [], savedBy: new Map(), ended: new Set(), hasAsked: false, isLooking: false, isCheckpointTurn: false,
-    savedInTurn: undefined, onlySaving: undefined, isTrimDue: false, isRetrying: false, hasJustAwakened: false,
+    savedInTurn: undefined, onlySaving: undefined, isTrimDue: false, isRetrying: false, awakening: undefined, renewing: [], hasJustAwakened: false,
   }
 }
 
@@ -430,7 +448,8 @@ async function findLost($: Engine, s: Session) {
 async function partDates($: Engine, memory: Memory, next: string | undefined) {
   const startedAt = new Date((await $.session.usage()).startedAt).toISOString()
   const last = memory.parts.filter(part => !part.isForeign).at(-1)
-  return { from: last?.to ?? startedAt, to: (next && memory.sent[next]) || (await now($)) }
+  const from = [last?.to ?? startedAt, memory.wrapUp?.at ?? ''].sort().at(-1)!
+  return { from, to: (next && memory.sent[next]) || (await now($)) }
 }
 
 function forget(memory: Memory, rows: readonly SessionMessage[]) {
@@ -469,34 +488,140 @@ async function writeWhole($: Engine, path: string, text: string) {
 }
 
 /** Hands the client the conversation without the cut, and notes what it needs to see later whether the client took it. */
-async function without($: Engine, s: Session, rows: readonly SessionMessage[], cut: Cut, removed: Removed[]): Promise<SessionCompactResult> {
+async function without($: Engine, s: Session, rows: readonly SessionMessage[], cut: Cut, removed: Removed[], offered = cutRows(rows, cut)): Promise<SessionCompactResult> {
   const memory = s.memory!
   memory.removed = removed
-  const pointer: SessionMessage = { role: 'user', toolUses: [], text: pointerText(s.id, memory.parts, memory.removed, s.isTurnRunning ? s.repeated : []) }
+  const hasRenewed = isRenewed(rows)
+  const wrapUp = memory.wrapUp && {
+    ...memory.wrapUp, isOutdated: isOutdated(rows, memory.wrapUp), renewedAt: hasRenewed ? memory.wrapUp.renewedAt : undefined,
+  }
+  const pointer: SessionMessage = { role: 'user', toolUses: [], text: pointerText(s.id, memory.parts, memory.removed, s.isMidJob ? s.repeated : [], wrapUp, hasRenewed) }
   const messages = trimmed(rows, cut, pointer)
   s.keptTexts = new Set(messages.filter(row => row.role === 'user' && row.text !== '').map(row => row.text))
   memory.before = messages.map(row => row.handle ?? null)
-  memory.offered = cutRows(rows, cut).flatMap(row => row.handle ?? [])
+  memory.offered = offered.flatMap(row => row.handle ?? [])
   await remember($, s)
   return { messages }
+}
+
+/** One answer of a server, whole. The client puts a long one into a file and names that instead. */
+async function wholeAnswer($: Engine, { tool, input }: Call, signal: AbortSignal): Promise<string> {
+  const name = tool.split('__').at(-1)!
+  // Not $.mcp.call: that cannot be stopped, and while one hangs the client holds every turn's end for a minute.
+  const { deny, isError, text: given = '' } = await $.agent.call({ tool, input }, { signal })
+  if (deny !== undefined) throw new Error(`${name} was refused: ${deny}`)
+  if (isError) throw new Error(`${name} answered with an error`)
+  const file = savedAnswer(given)
+  const text = file ? await $.fs.read(file) : given
+  if (file) {
+    const { size } = await $.fs.stat(file)
+    if (size > MOST_BYTES || new TextEncoder().encode(text).length !== size) throw new Error(`the answer of ${name}, ${size} bytes, could not be read whole`)
+  }
+  if (text.trim() === '') throw new Error(`${name} answered with nothing`)
+  JSON.parse(text) // both servers answer in JSON; this throws when it was cut short, or is a notice in its place
+  return text
+}
+
+/**
+ * The conversation with a fresh awakening where the one from before the last
+ * wrap-up stood: every half of it, or undefined and everything as it was.
+ */
+async function awakenAgain($: Engine, s: Session, rows: readonly SessionMessage[], room: number) {
+  const { wrapUp, arrivals } = s.memory!
+  if (!wrapUp || !isOutdated(rows, wrapUp)) return undefined
+  if (!(await settings($)).renews) return void (s.awakening = 'kept: renewing is switched off')
+  const renewal = renewalOf(rows, wrapUp)
+  if (!renewal) return void (s.awakening = 'kept: another agent awakened in the same turn')
+  const stop = new AbortController()
+  s.renewing = renewal.calls
+  try {
+    const late = $.clock.sleep(RENEW_MS).then(() => { throw new Error(`no whole answer within ${RENEW_MS / 1000} seconds`) })
+    const answers = await Promise.race([Promise.all(renewal.calls.map(call => wholeAnswer($, call, stop.signal))), late])
+    const gone = renewal.groups.flatMap(group => group.gone).sort((a, b) => a - b).map(index => rows[index]!)
+    const size = (some: readonly { length: number }[]) => some.reduce((sum, each) => sum + each.length, 0)
+    const old = gone.reduce((sum, row) => sum + length(row), 0)
+    if (size(answers) > Math.max(room * PER_TOKEN, old)) throw new Error(`the fresh one, ${size(answers)} characters, is larger than what a trim leaves`)
+    const arrived = (row: SessionMessage) => arrivals.filter(each => each.after === row.handle && isHisText(each.text)).map(each => each.text)
+    return { rows: renewed(rows, renewal, answers, arrived, await $.clock.now()), gone, files: new Set(renewal.files.map(samePath)), arrived }
+  } catch (error) {
+    s.awakening = `kept: ${reasonOf(error)}`
+    return undefined
+  } finally {
+    s.renewing = []
+    stop.abort()
+  }
 }
 
 /** The one way to trim, for Claude's own request, a typed /compact and the mod's: a file, a fork that saves, and the cut. */
 async function trim($: Engine, s: Session, all: readonly SessionMessage[], asked: 'user' | 'mod' | undefined): Promise<SessionCompactResult | Extract<Choice, { why: string }> | { why: typeof WAITING }> {
   const memory = s.memory!
   carryOver(s, all)
+  const isMidJob = s.isTurnRunning // now, because Esc can end the turn while this waits
   const [{ keep, waitUntil }, size] = [await settings($), await sizes($, all)]
   if (asked === undefined && mayWait(size.tokens, size.window, waitUntil) && isSavingMemory(all, s.isRequestOver ? [] : s.request)) return { why: WAITING }
+  const found = lastWrapUp(all, memory.agents)
+  if (found && found.id !== memory.wrapUp?.id) {
+    const { id, episode, agent, before } = found
+    const at = memory.savedAt?.[id]
+    memory.wrapUp = { id, episode, agent, before, ...(at && { at }) }
+    delete memory.savedAt
+    memory.episode = episode
+  }
+  // An earlier trim may have taken the call that loaded the procedure, and left the save.
+  const wrapUp = memory.wrapUp && placeOf(all, memory.wrapUp.id)
+
   // The client did not take the last trim. Its part has its file and its save, so the same cut is offered again.
   const again = memory.offered && cutAgain(all, memory.offered)
-  if (again) return without($, s, all, again, await nowRemoved($, memory, all, again))
+  if (again) return without($, s, all, again, await nowRemoved($, memory, all, cutRows(all, again)))
 
-  const choice = chooseCut(all, { keep, ...size, request: s.request, isTyped: asked === 'user' })
+  s.isMidJob = isMidJob
+  const facts = { keep, ...size, request: s.request, isTyped: asked === 'user' }
+  const plain = chooseCut(all, facts)
+  if ('why' in plain && plain.why !== 'no safe cut') return plain
+  const fresh = await awakenAgain($, s, all, (size.window * keep) / 100)
+  const whole = fresh?.rows ?? all
+  let choice = plain
+  if (fresh) {
+    const long = (some: readonly SessionMessage[]) => some.reduce((sum, row) => sum + length(row), 0)
+    choice = chooseCut(whole, { ...facts, tokens: size.fixed + (Math.max(size.tokens - size.fixed, 0) * long(whole)) / Math.max(long(all), 1) })
+    const end = openingEnd(whole)!
+    if ('why' in choice) choice = { from: end, to: end, kept: [] } // the old awakening was enough
+    memory.wrapUp!.renewedAt = await now($)
+    s.awakening = 'renewed'
+  }
   if ('why' in choice) return choice
-  const gone = cutRows(all, choice)
-  const removed = await nowRemoved($, memory, all, choice)
-  const rows = withoutSaves(all, gone, [...(memory.onlySaved ?? []), ...(s.onlySaving === undefined ? [] : [s.onlySaving])])
-  if (rows.length === 0) return without($, s, all, choice, removed) // nothing that is not saved, or in a file already
+  const cut = choice
+  const going = new Set([...(fresh?.gone ?? []), ...cutRows(whole, cut)])
+  const gone = all.filter(row => going.has(row))
+  const seen = await nowRemoved($, memory, fresh ? [...all, ...whole.filter(row => row.handle === undefined)] : all, gone)
+  // A file with an answer of the old awakening is out of date, so the note does not send the agent there.
+  const removed = seen.filter(entry => !(entry.isFile && entry.name && fresh?.files.has(samePath(entry.name))))
+  // What the wrap-up saved is not saved again. It had not seen what came while its save ran: messages, and results of calls beside it.
+  const isSaved = (row: SessionMessage) => {
+    if (!wrapUp) return false
+    const index = all.indexOf(row)
+    const isOwnResult = index === wrapUp.row && row.toolResults?.length === 1
+    return index < wrapUp.call || ((index === wrapUp.call || isOwnResult) && !memory.arrivals.some(arrival => arrival.after === row.handle))
+  }
+  const said = withoutSaves(all, gone, [...(memory.onlySaved ?? []), ...(s.onlySaving === undefined ? [] : [s.onlySaving])])
+  const rows = said.filter(row => !isSaved(row))
+  // The first row that stays behind the cut; the user's last message always does.
+  const next = all.indexOf(whole.slice(cut.to).find(row => row.handle !== undefined) ?? all.at(-1)!)
+
+  // Messages typed during this job hang on tool results; repeat those that go and do not stand with the fresh awakening.
+  if (isMidJob) {
+    const start = all.findIndex(row => row.handle !== undefined && row.handle === s.request[0])
+    const goneNow = gone.filter(row => all.indexOf(row) >= start)
+    const placed = new Set(fresh?.gone.flatMap(fresh.arrived))
+    s.repeated.push(...memory.arrivals.filter(({ after, text }) => goneNow.some(row => row.handle === after) && !placed.has(text)).map(arrival => arrival.text))
+  }
+  const told = fresh ? ' The agent was awakened again, because it had wrapped up.' : ''
+  if (rows.length === 0) { // nothing that is not saved, or in a file already
+    forget(memory, gone)
+    const result = await without($, s, whole, cut, removed, gone)
+    $.ui.log('The older part of this conversation was trimmed. It was saved in Munnin already.' + told)
+    return result
+  }
   const number = memory.rawCount + 1
   const base = `${await folderOf($, s.id)}/part-${number}`
   for (const [kind, text] of [['json', rawText(rows, memory.arrivals)], ['md', shortText(rows, memory.arrivals)]] as const) {
@@ -504,26 +629,25 @@ async function trim($: Engine, s: Session, all: readonly SessionMessage[], asked
       throw new Error(`part-${number}.${kind} could not be written whole: ${errorText(error)}`)
     })
   }
-  const part: Part = { ...(await partDates($, memory, all[choice.to]?.handle)), file: `${base}.md` }
+  const part: Part = { ...(await partDates($, memory, all[next]?.handle)), file: `${base}.md` }
 
-  // Messages typed during this job hang on tool results; repeat those that go.
-  if (s.isTurnRunning) {
-    const start = all.findIndex(row => row.handle !== undefined && row.handle === s.request[0])
-    const goneNow = new Set(rows.filter(row => all.indexOf(row) >= start).map(row => row.handle))
-    s.repeated.push(...memory.arrivals.filter(arrival => goneNow.has(arrival.after)).map(arrival => arrival.text))
-  }
   memory.rawCount = number
   memory.parts.push(part)
   forget(memory, gone)
-  const result = await without($, s, all, choice, removed)
+  const result = await without($, s, whole, cut, removed, gone)
 
   // Last, so that a trim that fails before has no save running, and the next one does not save the same part again.
   // The client has trimmed nothing yet, so the fork still holds what is about to go.
-  const what = { before: landmark(all, choice.to), awakenings: awakeningsWithin(all, choice.from, choice.to), hasSaves: rows.length < gone.length }
+  const from = Math.min(openingEnd(all)!, all.indexOf(gone[0]!))
+  const after = wrapUp && wrapUp.row >= from ? landmark(all, wrapUp.call) : undefined
+  const what = {
+    before: landmark(all, next), ...(after && { after }), awakenings: awakeningsWithin(all, after ? wrapUp!.row : from, next),
+    hasSaves: said.length < gone.length,
+  }
   const isSaving = await startFork($, s, newSave(memory, [part]), what)
   if (!isSaving && !s.isTurnRunning) later($, () => saveLeft($, s))
   $.ui.log('The older part of this conversation was moved to a file and trimmed. ' +
-    (isSaving ? 'It is being saved to Munnin in the background.' : 'It is saved to Munnin when no reply is running.'))
+    (isSaving ? 'It is being saved to Munnin in the background.' : 'It is saved to Munnin when no reply is running.') + told)
   return result
 }
 
@@ -703,6 +827,10 @@ export const register: Register = on => {
     }
     const episode = episodeOf(answer.text, (e as { uuid?: unknown }).uuid)
     if (episode) save?.episodes.push(episode)
+    const { tool_use_id: call } = e as { tool_use_id?: string }
+    if (episode && call && s.memory && e.agentId === undefined && !s.isCheckpointTurn) {
+      s.memory.savedAt = { ...s.memory.savedAt, [call]: await now($) }
+    }
     if (episode && e.agentId !== undefined) s.savedBy.set(e.agentId, episode)
     else if (episode && s.isCheckpointTurn) s.savedInTurn = episode
     return answer
@@ -732,6 +860,12 @@ export const register: Register = on => {
     if (!(await isOwnFile($, s, path))) return verdict
     const question = (await isAskedByEinherjar($, e.tool, verdict.rule)) ? { ...verdict, rule: undefined } : verdict
     return settled(question, true).decision === 'allow' ? { decision: 'allow' } : verdict
+  }).catch(($, e, next) => next(e))
+
+  on('tool.check', { tool: /^mcp__(munnin__awaken|hermod__awaken_coder)$/ }, async ($, e, next) => {
+    const verdict = await next(e)
+    const { renewing } = await current($)
+    return settled(verdict, e.agentId === undefined && renewing.some(call => call.tool === e.tool && sameInput(call.input) === sameInput(e.input as Record<string, unknown>)))
   }).catch(($, e, next) => next(e))
 
   // The user approved the saves in advance, so what a running save needs of Munnin is not asked about.
@@ -780,14 +914,15 @@ export const register: Register = on => {
     }
     const asked = isAuto ? undefined : s.isRetrying ? 'mod' : 'user'
     if (wasNotTaken(s.memory, e.messages)) await note($, { result: 'not taken', by: 'client', why: 'the client left the conversation as it was after the last trim' })
+    s.awakening = undefined
     const done = await orAsBefore(s, () => trim($, s, e.messages, asked))
     if ('why' in done) {
       if (done.why !== 'small enough' && done.why !== WAITING) s.isTrimDue ||= asked !== 'user'
-      await note($, { result: 'refused', by: 'mod', asked, why: done.why })
+      await note($, { result: 'refused', by: 'mod', asked, why: done.why, awakening: s.awakening })
       return { skip: asked === 'user' ? nothingToTrim(done.why as Exclude<typeof done.why, typeof WAITING>) : `joro-context: ${done.why}` }
     }
     s.isTrimDue = false
-    await note($, { result: 'trimmed', by: 'mod', asked })
+    await note($, { result: 'trimmed', by: 'mod', asked, awakening: s.awakening })
     return done
   }).catch(async ($, e, next) => {
     debug($, `joro-context: ${errorText(next.error)}`)

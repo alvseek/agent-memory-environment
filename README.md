@@ -6,7 +6,7 @@ Joro Awake is its own MIT-licensed product repository, [alvseek/joro-awake](http
 
 [BRYES](https://github.com/alvseek/BRYES), the computer-use agent that sees and operates a screen, is included the same way as the `BRYES/` submodule.
 
-[joro-context](mods/joro-context/README.md) is a Claude Code mod that lets one conversation go on for days: it trims the oldest part and saves it to Munnin, and never trims the awakening. It lives in this repository, under `mods/`.
+[joro-context](mods/joro-context/README.md) is a Claude Code mod that lets one conversation go on for days: it trims the oldest part and saves it to Munnin, and keeps the awakening, or renews it after a wrap-up. It lives in this repository, under `mods/`.
 
 [joro-voice](mods/joro-voice/README.md) is a Claude Code mod to talk to a conversation from any app: hold Caps Lock and speak, or tap it, speak and tap again. A small bar shows who has the PC and the latest reply. Speech is recognized on this PC. It also lives under `mods/`.
 

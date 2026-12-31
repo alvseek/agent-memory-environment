@@ -9,6 +9,8 @@ import { describe, expect, mock, test } from 'claude-code/testing'
 
 const DATA = 'C:/Users/x/.joro/context'
 const PART = `${DATA}/S1/part-1.md`
+/** Where the mod itself lies, as its hooks see it. */
+const ROOT = decodeURIComponent(new URL('..', import.meta.url).pathname).replace(/^\/(?=[A-Z]:)/i, '').replace(/\/$/, '')
 const STARTED = ['Bash(git push *)', 'Read', 'Edit', 'Write', 'NotebookEdit', 'Glob', 'Grep']
 
 type Client = {
@@ -28,6 +30,8 @@ type Client = {
   onCommand?: () => Promise<string | undefined>
   /** Answers a tool call. */
   onCall?: (e: any) => any
+  /** Answers what the mod itself asks a memory server. */
+  onServer?: (e: any) => any
   /** What the client says of the size of every file. */
   size?: number
 }
@@ -58,7 +62,7 @@ function stand(on: any, told: Client) {
   on('session.messages', () => value((typeof told.rows === 'function' ? told.rows() : told.rows ?? ROWS).map((row: any) => ({ ...row, uuid: row.handle }))))
   on('session.usage', () => value({ startedAt: 0, context: { tokens: typeof told.tokens === 'function' ? told.tokens() : told.tokens ?? 900_000, window: 1_000_000 } }))
   const clock = mock.clock(on)
-  const last = { asked: '', submitted: 0, forks: [] as string[], logs: [] as string[] }
+  const last = { asked: '', submitted: 0, cut: 0, forks: [] as string[], logs: [] as string[] }
   on('prompt.submit', (_: any, e: any) => { last.asked = e.text; last.submitted += 1; return { text: e.text } })
   on('turn.start', (_: any, e: any) => ({ turnId: e.turnId }))
   on('session.append', (_: any, e: any, next: any) => next(e))
@@ -68,6 +72,10 @@ function stand(on: any, told: Client) {
   on('command.run', async () => ({ text: await told.onCommand?.() }))
   on('fs.remove', (_: any, e: any) => { files.delete(slashes(e.path)); return value(undefined) })
   on('tool.call', (_: any, e: any) => told.onCall?.(e) ?? { deny: 'no such tool' })
+  on('agent.call', async (_: any, e: any, next: any) => {
+    const cut = new Promise(done => next.signal?.addEventListener('abort', () => { last.cut += 1; done({ deny: 'cut' }) }))
+    return value(await Promise.race([told.onServer?.(e) ?? { deny: 'no such tool' }, cut]))
+  })
   on('agent.spawn', (_: any, e: any) => { last.forks.push(e.prompt); return { deny: 'no forks in a test' } })
   on('settings.read', (_: any, e: any) => value({ permissions: { ask: told.ask?.[e.source] ?? [] } }))
   on('fs.exists', (_: any, e: any) => value(files.has(slashes(e.path))))
@@ -648,5 +656,287 @@ describe('while a procedure saves the memory, the trim waits', () => {
     await c.end('Which title?')
     expect((await c.compact('manual')).skip).toBeUndefined()
     expect(c.parts().length).toBe(1)
+  })
+})
+
+describe('after a wrap-up', () => {
+  /** He said yes to the calls of the wrap-up itself. */
+  const ALLOWED: Client = { verdict: { decision: 'allow' } }
+  /** Loads the procedure and saves an episode, as calls that the mod sees too. */
+  const wrapUp = async ($: any, c: any, n: number) => {
+    await c.begin(`wrap up ${n}`)
+    c.at.rows.push(...call('mcp__hermod__read_procedure', `load${n}`, '{"served":true}', { name: 'project-wrap-up' }))
+    const uuid = `${n}1111111-2222-4333-8444-555555555555`
+    c.at.rows.push(...call('mcp__munnin__create_episode', `save${n}`, `{"uuid":"${uuid}"}`, { agent_id: 'architect' }))
+    await $.tool.call({ tool: 'mcp__munnin__create_episode', tool_use_id: `save${n}`, agent_id: 'architect', body: 'x' })
+    return uuid
+  }
+  const grow = async (c: any, to: number) => { while (c.size() < to) await c.step() }
+  const steps = (text: string) => [...new Set(text.match(/step-\d+(?= )/g) ?? [])]
+
+  test('what it saved is not saved again, what came after it is, and nothing is missing', async ($, on) => {
+    const c = talk($, on, ALLOWED)
+    await c.begin('the first job')
+    await grow(c, 500_000)
+    await c.end()
+    const before = steps(JSON.stringify(c.at.rows))
+    const uuid = await wrapUp($, c, 1)
+    await c.end('Wrap-up complete.')
+    await c.begin('the second job')
+    while (c.parts().length === 0) await c.step()
+    const saved = steps(c.parts()[0]!)
+    const left = steps(JSON.stringify(c.at.rows))
+    expect(saved.filter(name => before.includes(name))).toEqual([])
+    const after = c.said.filter(name => name.startsWith('step-') && !before.includes(name))
+    expect(after.filter(name => !saved.includes(name) && !left.includes(name))).toEqual([])
+    expect(saved.length > 0).toBe(true)
+    expect(c.last.forks[0]).toContain('You wrapped up this conversation in between')
+    expect(c.last.forks[0]).toContain('your call of mcp__munnin__create_episode')
+    const note = c.at.rows.find(row => row.text.startsWith('[joro-context]')).text
+    expect(note).toMatch(new RegExp(`You wrapped up this conversation at \\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d UTC in Munnin episode ${uuid}`))
+    expect(note).toContain('The next wrap-up covers only what came after it')
+    expect(note).toContain('may be out of date')
+  })
+
+  test('when all that goes was saved by it, no file is written and no fork starts', async ($, on) => {
+    const c = talk($, on, ALLOWED)
+    await c.begin('the job')
+    await grow(c, 795_000)
+    await c.end()
+    await wrapUp($, c, 1)
+    await c.end('Wrap-up complete.')
+    await c.begin('next')
+    await grow(c, 800_000)
+    await c.step()
+    expect(c.lines().map(line => line.result)).toEqual(['trimmed'])
+    expect([c.parts().length, c.last.forks.length]).toEqual([0, 0])
+    expect(c.last.logs.at(-1)).toContain('saved in Munnin already')
+  })
+
+  test('the next wrap-up takes the place of the line, and the line outlives a trim', async ($, on) => {
+    const c = talk($, on, ALLOWED)
+    const note = () => c.at.rows.find(row => row.text.startsWith('[joro-context]')).text as string
+    const trims = async (count: number) => { while (c.lines().filter(line => line.result === 'trimmed').length < count) await c.step() }
+    await c.begin('one'); await grow(c, 400_000); await c.end()
+    const first = await wrapUp($, c, 1); await c.end()
+    await c.begin('two'); await trims(2); await c.end()
+    expect(note()).toContain(`episode ${first}`)
+    const second = await wrapUp($, c, 2); await c.end()
+    await c.begin('three'); await trims(3)
+    expect(note().includes(`${first}, and everything`)).toBe(false)
+    expect(note()).toContain(`${second}, and everything before that is saved`)
+    expect(note().split('You wrapped up').length).toBe(2)
+  })
+
+  test('its boundary holds when a trim took the load and left the save', async ($, on) => {
+    const c = talk($, on, ALLOWED)
+    await c.begin('wrap up')
+    c.at.rows.push(...call('mcp__hermod__read_procedure', 'load', '{"served":true}', { name: 'project-wrap-up' }))
+    await grow(c, 700_000) // it reviews for long before it saves
+    const uuid = '11111111-2222-4333-8444-555555555555'
+    c.at.rows.push(...call('mcp__munnin__create_episode', 'save1', `{"uuid":"${uuid}"}`, { agent_id: 'architect' }))
+    await c.end('Wrap-up complete.')
+    await c.begin('next')
+    await grow(c, 800_000)
+    await c.step()
+    const left = JSON.stringify(c.at.rows)
+    expect([left.includes('"load"'), left.includes('"save1"'), c.parts().length]).toEqual([false, true, 0])
+    const saved = steps(left.slice(0, left.indexOf('"save1"')))
+    expect(saved.length > 0).toBe(true)
+    while (c.parts().length === 0) await c.step()
+    expect(steps(c.parts()[0]!).filter(name => saved.includes(name))).toEqual([])
+  })
+
+  test('a message that came while its save ran is not lost', async ($, on) => {
+    const c = talk($, on, ALLOWED)
+    await c.begin('the job'); await grow(c, 500_000); await c.end()
+    await wrapUp($, c, 1)
+    await c.append('delivery', 'and use PLUM', 'd1') // after the row of the save's result
+    await c.end()
+    await c.begin('next')
+    while (c.parts().length === 0) await c.step()
+    expect(c.parts()[0]).toContain('and use PLUM')
+  })
+
+  test('a save is told which later awakenings stay, also when one stands before all that goes', async ($, on) => {
+    const c = talk($, on)
+    await c.begin('awaken b')
+    c.at.rows.push(...call('mcp__munnin__awaken', 'b', '{}', { domain: 'b' }))
+    await c.end()
+    await c.begin('the job'); await grow(c, 800_000); await c.step()
+    c.at.rows.splice(4, 0, c.at.rows.splice(c.at.rows.findIndex(row => row.text.startsWith('[joro-context]')), 1)[0]) // as an earlier trim leaves it
+    await grow(c, 800_000); await c.step()
+    expect(c.last.forks.length).toBe(2)
+    expect(c.last.forks[1]).toContain('"awaken b"')
+  })
+
+  test('the result of a call that ran beside its last save goes into the file', async ($, on) => {
+    const c = talk($, on, ALLOWED)
+    await c.begin('the job'); await grow(c, 500_000); await c.end()
+    await c.begin('wrap up')
+    c.at.rows.push(...call('mcp__hermod__read_procedure', 'load', '{"served":true}', { name: 'project-wrap-up' }))
+    const [side, save] = [call('Read', 'side', 'BESIDE-IT'), call('mcp__munnin__create_episode', 'save1', '{"uuid":"11111111-2222-4333-8444-555555555555"}', { agent_id: 'architect' })]
+    c.at.rows.push(side[0], save[0], side[1], save[1])
+    await c.end()
+    await c.begin('next')
+    while (c.parts().length === 0) await c.step()
+    expect(JSON.stringify(c.at.rows).includes('BESIDE-IT')).toBe(false)
+    expect(c.parts()[0]).toContain('BESIDE-IT')
+    expect(c.parts()[0]!.includes('You called mcp__munnin__create_episode')).toBe(false)
+  })
+
+  test('no wrap-up: the part is saved as always, and the note says nothing of one', async ($, on) => {
+    const c = talk($, on, ALLOWED)
+    await c.begin('the job'); await grow(c, 800_000); await c.step()
+    expect([c.parts().length, c.last.forks.length]).toEqual([1, 1])
+    expect(c.last.forks[0]!.includes('wrapped up')).toBe(false)
+    expect(c.at.rows.find(row => row.text.startsWith('[joro-context]')).text.includes('wrapped up')).toBe(false)
+  })
+
+  describe('the awakening is renewed', () => {
+    const answer = (text: string, isError = false) => ({ result: text, text, ...(isError && { isError }) })
+    const FRESH = (e: any) => answer(JSON.stringify({ [e.tool.split('__')[2]]: `FRESH ${c0++}` }))
+    let c0 = 0
+    /** An awakening with both halves and a first job in one turn, a wrap-up, and more work up to the trim. */
+    const lived = async ($: any, on: any, told: Client = {}) => {
+      const asked: any[] = []
+      const { onServer = FRESH, ...more } = told
+      const c = talk($, on, { ...ALLOWED, ...more, onServer: (e: any) => { asked.push(e); return onServer(e) } })
+      c.at.rows = [say('user', 'awaken, then work', 'q0'), ...call('mcp__munnin__awaken', 'a', '{"old":"OLD-M"}', { domain: 'architect', mode: 'fresh' }),
+        ...call('mcp__hermod__awaken_coder', 'b', '{"old":"OLD-H"}', { domain: 'architect', projects: ['p', 'q'] }),
+        ...call('Read', 'f', 'FIRST-JOB', { file_path: 'C:/first' }), say('assistant', 'did it', 'q9')]
+      await c.begin('the job'); await grow(c, 400_000); await c.end()
+      await wrapUp($, c, 1); await c.end('Wrap-up complete.')
+      const text = () => JSON.stringify(c.at.rows)
+      const note = () => c.at.rows.find(row => row.text.startsWith('[joro-context] An older')).text as string
+      const trims = () => c.lines().filter(line => line.result === 'trimmed')
+      return { ...c, c, asked, text, note, trims }
+    }
+    /** Whether every call has its result, and every result its call. */
+    const isPaired = (rows: any[]) => {
+      const calls = rows.flatMap(row => row.toolUses.map((each: any) => each.tool_use_id))
+      const results = rows.flatMap(row => (row.toolResults ?? []).map((each: any) => each.tool_use_id))
+      return JSON.stringify([...calls].sort()) === JSON.stringify([...results].sort()) && new Set(calls).size === calls.length
+    }
+
+    test('in the middle of a job: both halves with their arguments, the first job goes, and the note tells', async ($, on) => {
+      const l = await lived($, on)
+      await l.begin('next')
+      while (l.trims().length === 0) await l.step()
+      expect(l.asked.map(({ tool, input }) => [tool, input])).toEqual([['mcp__munnin__awaken', { domain: 'architect', mode: 'fresh' }], ['mcp__hermod__awaken_coder', { domain: 'architect', projects: ['p', 'q'] }]])
+      expect([/OLD-|FIRST-JOB/.test(l.text()), l.text().split('FRESH').length - 1, isPaired(l.at.rows)]).toEqual([false, 4, true]) // in a call and in its result
+      expect(l.at.rows[0].text).toBe('awaken, then work')
+      expect(l.note()).toMatch(/Your awakening was renewed after it, at .* do not awaken again/)
+      expect([l.note().includes('may be out of date'), l.note().includes('has approved these saves in advance')]).toEqual([false, true])
+      expect([l.note().includes('C:/first'), l.note().includes('awaken_coder')]).toEqual([true, false])
+      expect(l.trims()[0].awakening).toBe('renewed')
+      expect(l.at.rows.filter(row => row.text === 'next').length).toBe(1)
+    })
+
+    test('after a typed /compact between two turns, and after no wrap-up it is not', async ($, on) => {
+      const l = await lived($, on)
+      await l.compact('manual')
+      expect([l.text().includes('OLD-'), l.trims()[0].awakening, isPaired(l.at.rows)]).toEqual([false, 'renewed', true])
+      await l.begin('go on')
+      while (l.trims().length < 2) await l.step()
+      expect([l.asked.length, l.trims()[1].awakening]).toEqual([2, undefined])
+      expect(l.note()).toContain('Your awakening was renewed after it')
+    })
+
+    test('again after the second wrap-up, with trims after each', async ($, on) => {
+      const l = await lived($, on)
+      await l.begin('two'); while (l.trims().length < 1) await l.step()
+      await l.end()
+      await wrapUp($, l.c, 2); await l.end()
+      await l.begin('three'); while (l.trims().length < 3) await l.step()
+      expect([l.asked.length, l.text().split('FRESH').length - 1, isPaired(l.at.rows)]).toEqual([4, 4, true])
+      expect(l.trims().map(line => line.awakening)).toEqual(['renewed', 'renewed', undefined])
+      expect(l.at.rows[0].text).toBe('awaken, then work')
+    })
+
+    const failures: [string, (e: any) => any, string][] = [
+      ['one half fails', e => (e.tool.endsWith('__awaken') ? FRESH(e) : answer('store down', true)), 'awaken_coder answered with an error'],
+      ['one half is cut short', e => (e.tool.endsWith('__awaken') ? FRESH(e) : answer('{"half')), 'JSON'],
+      ['one half is refused', e => (e.tool.endsWith('__awaken') ? FRESH(e) : { deny: 'a rule of yours' }), 'was refused'],
+      ['one half is a notice of the client that the mod does not know', e => (e.tool.endsWith('__awaken') ? FRESH(e) : answer('Too long, see elsewhere. Preview: {')), 'JSON'],
+      ['one half is empty', e => (e.tool.endsWith('__awaken') ? FRESH(e) : answer('')), 'answered with nothing'],
+      ['one half is far too large', e => (e.tool.endsWith('__awaken') ? FRESH(e) : answer(JSON.stringify('x'.repeat(5_000_000)))), 'larger than what a trim leaves'],
+    ]
+    for (const [name, onServer, why] of failures) {
+      test(`${name}: the old awakening stays whole, the trim goes on, and the next one tries again`, async ($, on) => {
+        let isDown = true
+        const l = await lived($, on, { onServer: e => (isDown ? onServer(e) : FRESH(e)) })
+        const old = l.at.rows.slice(0, 8).map(row => [row.text, row.toolUses, row.toolResults])
+        await l.begin('next'); while (l.trims().length < 1) await l.step()
+        expect(l.at.rows.slice(0, 8).map(row => [row.text, row.toolUses, row.toolResults])).toEqual(old)
+        expect([l.trims()[0].awakening.includes('kept: '), l.trims()[0].awakening.includes(why)]).toEqual([true, true])
+        expect([l.note().includes('may be out of date'), l.note().includes('renewed')]).toEqual([true, false])
+        isDown = false
+        while (l.trims().length < 2) await l.step()
+        expect([l.trims()[1].awakening, l.text().includes('OLD-'), l.note().includes('Your awakening was renewed')]).toEqual(['renewed', false, true])
+      })
+    }
+
+    test('a server that hangs holds a trim for ten seconds', async ($, on) => {
+      const l = await lived($, on, { onServer: e => (e.tool.endsWith('__awaken') ? FRESH(e) : new Promise(() => {})) })
+      let isDone = false
+      const done = l.compact('manual').then(answer => { isDone = true; return answer })
+      await l.clock.settle()
+      await l.clock.advance(9_000)
+      expect(isDone).toBe(false)
+      await l.clock.advance(1_500)
+      expect((await done).skip).toBeUndefined()
+      expect([l.text().includes('OLD-M'), l.text().includes('OLD-H'), l.trims()[0].awakening]).toEqual([true, true, 'kept: no whole answer within 10 seconds'])
+      expect(l.last.cut > 0).toBe(true) // else the client holds the end of every turn for a minute
+    })
+
+    for (const isTaking of [true, false]) {
+      test(`after Esc while it waits, the note still tells what he wrote during the job, ${isTaking ? 'at once' : 'also when the client takes only the next offer'}`, async ($, on) => {
+        let answerNow = () => {}
+        const l = await lived($, on, { onServer: e => (e.tool.endsWith('__awaken') ? FRESH(e) : new Promise(done => { answerNow = () => done(FRESH(e)) })) })
+        await l.begin('next')
+        await l.step()
+        await l.append('delivery', 'and use PLUM', 'd1')
+        while (l.size() < 800_000) await l.step()
+        l.at.isTaking = isTaking
+        const trim = l.compact('auto')
+        await l.clock.settle()
+        await $.turn.complete({ turnId: 'x', reason: 'aborted', answer: '' } as any)
+        answerNow()
+        expect((await trim).skip).toBeUndefined()
+        l.at.isTaking = true
+        await l.clock.advance(2000)
+        expect(l.note()).toContain('and use PLUM')
+      })
+    }
+
+    test('an answer that the client put into a file is read whole, or not used', async ($, on) => {
+      const files: Record<string, string> = { 'C:/r/big.txt': JSON.stringify({ big: 'FRESH-BIG'.repeat(9000) }) }
+      const l = await lived($, on, { files, onServer: e => (e.tool.endsWith('__awaken') ? answer('Output too large (90KB). Full output saved to: C:/r/big.txt\n\nPreview') : FRESH(e)) })
+      const old = 'Output too large (90KB). Full output saved to: C:/r/old.txt\n\nPreview'
+      l.at.rows.splice(1, 2, ...call('mcp__munnin__awaken', 'a', old, { domain: 'architect', mode: 'fresh' }), ...call('Read', 'o', 'OLD', { file_path: 'C:\\r\\old.txt' }))
+      await l.compact('manual')
+      expect(l.note().includes('old.txt')).toBe(false) // it holds the old one
+      expect(l.note()).toContain('C:/first')
+      expect([l.at.rows[2].toolResults[0].text === files['C:/r/big.txt'], l.trims()[0].awakening]).toEqual([true, 'renewed'])
+    })
+
+    test('one setting switches it off', async ($, on) => {
+      const l = await lived($, on, { files: { [`${ROOT}/config.json`]: '{"renew_awakening": false}' } })
+      await l.compact('manual')
+      expect([l.asked.length, l.text().includes('OLD-M'), l.trims()[0].awakening]).toEqual([0, true, 'kept: renewing is switched off'])
+      expect(l.note()).toContain('You wrapped up this conversation')
+    })
+
+    test('a trim that the client does not take claims nothing, and the next one renews', async ($, on) => {
+      const l = await lived($, on)
+      l.at.isTaking = false
+      await l.compact('manual'); await l.compact('manual')
+      l.at.isTaking = true
+      await l.compact('manual')
+      expect([l.text().includes('OLD-'), l.note().includes('was renewed')]).toEqual([true, false])
+      await l.begin('next'); while (l.trims().length < 4) await l.step()
+      expect([l.text().includes('OLD-'), l.note().includes('was renewed'), isPaired(l.at.rows)]).toEqual([false, true, true])
+    })
   })
 })

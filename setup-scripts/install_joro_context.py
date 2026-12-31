@@ -30,7 +30,7 @@ import sys
 import uuid
 
 SOURCE = Path(__file__).resolve().parents[1] / "mods/joro-context"
-FILES = (".claude-plugin/plugin.json", "hooks/hooks.json", "hooks/allow.ts", "hooks/register.ts", "hooks/rule.ts",
+FILES = (".claude-plugin/plugin.json", "hooks/hooks.json", "hooks/allow.ts", "hooks/register.ts", "hooks/renew.ts", "hooks/rule.ts",
          "hooks/sources.ts", "hooks/words.ts", "guard/precompact.json", "guard/refuse.sh", "README.md")
 LIMITS = {"keep_percent": 30}  # as KEEP in hooks/rule.ts
 PLUGIN_DIRS = "CLAUDE_CODE_PLUGIN_DIRS"

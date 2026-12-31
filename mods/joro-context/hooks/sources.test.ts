@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'claude-code/testing'
-import { openingEnd, trimmed, type Row } from './rule'
+import { cutRows, openingEnd, trimmed, type Row } from './rule'
 import { argumentsOf, bounded, MOST, removedSources, type Removed } from './sources'
 import { sourcesText } from './words'
 
@@ -21,7 +21,7 @@ const opening = (...more: Row[][]) => turn('awaken', use('mcp__munnin__awaken', 
 const cut = (rows: Row[], at: string, earlier: Removed[] = [], readers: string[] = [], stays: Row[] = []) => {
   const where = { from: openingEnd(rows)!, to: rows.findIndex(row => row.text === at), kept: stays.map(row => rows.indexOf(row)) }
   return {
-    list: removedSources(rows, where, earlier, new Set(readers)),
+    list: removedSources(rows, cutRows(rows, where), earlier, new Set(readers)),
     left: trimmed(rows, where, say('user', '[joro-context] pointer')),
   }
 }
