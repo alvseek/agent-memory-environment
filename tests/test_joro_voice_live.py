@@ -62,7 +62,6 @@ class Session:
         clean = {**apart.environment(self.folder, clean), **(env or {})}  # Claude and all it starts, the speech program too
         apart.check(clean, apart.NOWHERE)
         self.events = []
-        self.box = None  # the text box of the panel, as {"text", "cursor"}, once there is one
         self._errors = open(self.folder / "stderr.txt", "w", encoding="utf-8")
         self.process = subprocess.Popen(command, cwd=self.cwd, env=clean, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         stderr=self._errors, text=True, encoding="utf-8")
@@ -78,8 +77,6 @@ class Session:
                 if event.get("type") == "control_request":
                     if event["request"]["subtype"] == "can_use_tool":
                         threading.Timer(1.5, self._decide, [event]).start()     # as a person at the panel
-                    else:
-                        self._answer(event)
                 self.events.append({"at": time.time(), **event})
 
     def _write(self, message):
@@ -91,29 +88,16 @@ class Session:
             apart.check_stand_in(self.mod)    # looked at each time, because a test may have changed the files
         self._write({"type": "user", "message": {"role": "user", "content": text}})
 
-    def show_panel(self, draft, cursor):
+    def show_panel(self):
         """What the VS Code extension 2.1.357 does when its panel is visible."""
-        self.box = {"text": draft, "cursor": cursor}
         self._write({"type": "control_request", "request_id": "attach", "request": {
             "subtype": "ui_attach", "surface": "vscode", "client_id": "test",
             "viewport": {"columns": 80, "rows": 24, "isFullscreen": False, "locale": "en"},
-            "answers": ["ui_copy", "ui_prompt_read", "ui_prompt_fill", "ui_prompt_suggest"]}})
+            "answers": ["ui_copy"]}})
         self.wait(lambda: any(event.get("type") == "control_response" for event in list(self.events)), 10, "the panel")
 
     def _decide(self, event):
         answer = {"behavior": "allow", "updatedInput": event["request"]["input"]} if self._person == "allow" else {"behavior": "deny", "message": "No."}
-        self._write({"type": "control_response", "response": {"subtype": "success", "request_id": event["request_id"], "response": answer}})
-
-    def _answer(self, event):
-        """The panel's own rule, answerPromptAsk in the extension's webview: insert means at the cursor."""
-        asked, answer = event["request"], {}
-        if asked["subtype"] == "ui_prompt_read":
-            answer = self.box
-        elif asked["subtype"] == "ui_prompt_fill":
-            text, cursor = self.box["text"], self.box["cursor"]
-            self.box["text"] = {"replace": asked["text"], "append": text + asked["text"],
-                                "insert": text[:cursor] + asked["text"] + text[cursor:]}[asked["mode"]]
-            answer = {"filled": True}
         self._write({"type": "control_response", "response": {"subtype": "success", "request_id": event["request_id"], "response": answer}})
 
     def speech(self, **message):
@@ -389,11 +373,11 @@ def waits(root):
 
 
 def stop_button(root):
-    """The Stop button of the panel drops waiting words. They come back, and the text box still takes them."""
+    """The Stop button of the panel drops waiting words. They come back, and go in again once he has typed something there."""
     s = Session(root, "stop_button")
     try:
         s.voice_on()
-        s.show_panel("", 0)
+        s.show_panel()
         step(s, 40)
         s.speech(kind="heard", text="My code is PLUM.")
         s.wait(lambda: counts(s) == [1], 3, "the note that they wait")
@@ -404,8 +388,6 @@ def stop_button(root):
         s.speech(kind="heard", text=first["text"])  # he taps
         second = s.wait(lambda: len(s.told("undrafted")) > 1 and s.told("undrafted")[1], 10, "the refusal")
         assert "until you type" in second["why"], second
-        s.speech(kind="draft", text=first["text"])  # he taps with Shift
-        s.wait(lambda: s.box["text"] == "My code is PLUM.", 10, "the text box")
         s.type("Which code did I tell you? One word.")
         s.wait(lambda: s.results() and s.results()[-1]["at"] > second["at"], 40, "a reply")
         assert "PLUM" not in s.results()[-1]["result"], "Claude had the words after all"
@@ -666,24 +648,6 @@ def awakened(root):
         again.close()
 
 
-def text_box(root):
-    """Words for the text box land at the cursor, the draft stays, and nothing is sent. Without a panel they come back."""
-    s = Session(root, "text_box")
-    try:
-        s.voice_on()
-        s.speech(kind="draft", text="the map")
-        back = s.wait(lambda: s.told("undrafted"), 20, "the words that no box took")[0]
-        assert back["text"] == "the map", back
-        s.show_panel("Look at and tell me.", 7)
-        s.speech(kind="draft", text="the second map")
-        s.wait(lambda: s.told("status"), 20, "the filled box")
-        assert s.box["text"] == "Look at the second map and tell me.", s.box
-        assert not s.results(), "something was sent"
-        return f"without a panel: {back['why']!r}; with one: {s.box['text']!r}"
-    finally:
-        s.close()
-
-
 def read_page(root):
     """The page holds the whole conversation, newest last, and follows it."""
     s = Session(root, "read_page")
@@ -739,7 +703,7 @@ def nobody_there(root):
 
 SCENARIOS = {each.__name__: each for each in (speak, typed, stop_bash, stop_powershell, stop_mcp, stop_agent, stop_everything, join_turn, waits, stop_button, stop_while_waiting, turn_ends_first, compacted, trimmed, during_compaction,
                                           trim_plain, trim_typed, trim_by_mod,
-                                          off_and_on, awakened, text_box, read_page, first_paragraph, nobody_there)}
+                                          off_and_on, awakened, read_page, first_paragraph, nobody_there)}
 
 
 @unittest.skipUnless(WANTED, "set JORO_LIVE to run real Claude sessions")

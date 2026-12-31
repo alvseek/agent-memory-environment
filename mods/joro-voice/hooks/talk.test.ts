@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'claude-code/testing'
-import { agentIn, fitted, leftRunning, line, linesOf, NOTE, refusal, spoken, noteText, switchTo, whyBack, whyNot, wishOf } from './talk'
+import { agentIn, leftRunning, line, linesOf, NOTE, refusal, spoken, noteText, switchTo, whyBack, wishOf } from './talk'
 
 describe('lines from the speech program', () => {
   test('arrive in pieces of any size', async () => {
@@ -79,15 +79,6 @@ test('background work is known by its id', async () => {
   expect(leftRunning('text')).toEqual([])
 })
 
-test('words fit into a draft without touching its own', async () => {
-  expect([fitted('x', '', 0), fitted('x', 'a', 1), fitted('x', 'a ', 2), fitted('x', 'ab', 1), fitted('x', 'a\nb', 2)]).toEqual(['x', ' x', 'x', ' x ', 'x '])
-})
-
-test('a text box that may have taken the words after all is named so', async () => {
-  expect(whyNot('unanswered')).toContain('Look there')
-  expect(new Set(['unanswered', 'dialog', 'no_composer', undefined].map(whyNot)).size).toBe(4)
-})
-
 test('the agent is asked for another form, not for less', async () => {
   expect(NOTE).toContain('one or two short sentences')
   expect(NOTE).toContain('complete reply')
@@ -97,10 +88,10 @@ test('the agent is asked for another form, not for less', async () => {
 test('why words came back is told with what to do', async () => {
   expect(whyBack('the prompt was removed from the queue before it ran')).toContain('stopped before it got these words')
   expect(whyBack('the session was stopped and nobody has sent input since')).toContain('until you type')
-  for (const each of ['removed from the queue', 'the session was stopped']) expect(whyBack(each)).toContain('Shift')
+  for (const each of ['removed from the queue', 'the session was stopped']) expect(whyBack(each)).toContain('tap to send')
   expect(whyBack('odd')).toContain('odd')
   for (const each of ['removed from the queue', 'the session was stopped', 'odd']) {
     expect(whyBack(each, false)).toContain('back in the box')
-    expect(whyBack(each, false).includes('Shift')).toBe(false)
+    expect(whyBack(each).includes('Shift')).toBe(false) // it does not lead into Claude's text box any more
   }
 })

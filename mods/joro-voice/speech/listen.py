@@ -65,7 +65,7 @@ def next_cut(take, start):
 class _Hold:
     def __init__(self):
         self.take = sound.Take()
-        self.is_over = False
+        self.is_over = self.is_for_box = False                 # for the box: "stop" is a word like any other
         self.start, self.text, self.is_overlap = 0, "", False  # the pieces that are finished
         self.is_first = True                                   # no words before the piece that is spoken now
         self.looked, self.last_text = 0, None                  # the last look, and its text if it may be final
@@ -119,6 +119,12 @@ class Listener:
         """Seconds since the last voice, or None when there was none."""
         with self._news:
             return None if not self._holds or not self._holds[-1].take.last_voice else self.silence()[0]
+
+    def write(self, is_for_box):
+        """Whether what he says now goes into the box, as far as anybody knows yet."""
+        with self._news:
+            if self._holds and not self._holds[-1].is_over:
+                self._holds[-1].is_for_box = is_for_box
 
     def release(self, is_wanted=True):
         """`is_wanted=False` drops what was said."""
@@ -214,6 +220,10 @@ class Listener:
     def _ask(self, hold, end, is_quick=False, seconds=30):
         return self._engine.recognize(bytes(hold.take.pcm[hold.start * 2:end * 2]), self._get_words().hint, is_quick, seconds).strip()
 
+    @staticmethod
+    def _meaning(hold, text, is_last_alone=False):
+        return words.interpret(text, is_last_alone, hold.is_for_box and not hold.stop)      # a stop that acted before Shift came stays one
+
     def _whole(self, hold, text):
         return self._get_words().correct(words.join(hold.text, text, hold.is_overlap))
 
@@ -272,7 +282,7 @@ class Listener:
         with self._news:
             if is_breath:
                 hold.last_text = text
-            meaning = words.interpret(self._whole(hold, text), hold.take.is_last_alone())
+            meaning = self._meaning(hold, self._whole(hold, text), hold.take.is_last_alone())
             hold.is_command = (meaning.stop is not None or meaning.is_cancelled) and not meaning.text
         self._on_live(self._whole(hold, text))
 
@@ -297,7 +307,8 @@ class Listener:
         if meaning.text or not (meaning.stop or meaning.is_cancelled):
             return
         with self._news:
-            hold.last_text, hold.is_command, hold.command_end = text, True, last
+            is_command = not self._meaning(hold, text).text
+            hold.last_text, hold.is_command, hold.command_end = text, is_command, last
         self._on_live(text)
 
     def _checked(self, hold, end, text):
@@ -319,7 +330,7 @@ class Listener:
         """The last words were "stop", nothing followed, and he has paused since."""
         if not hold.last_text or hold.take.last_sound > hold.looked or hold.take.rest() < STOP_REST:
             return False
-        meaning = words.interpret(self._whole(hold, hold.last_text))
+        meaning = self._meaning(hold, self._whole(hold, hold.last_text))
         return self._new_stop(hold, meaning) is not None and not meaning.text
 
     @staticmethod
@@ -330,7 +341,7 @@ class Listener:
         return meaning.last_stop if meaning.stops > hold.stops else None
 
     def _act_on_stop(self, hold, meaning=None):
-        meaning = meaning or words.interpret(self._whole(hold, hold.last_text))
+        meaning = meaning or self._meaning(hold, self._whole(hold, hold.last_text))
         scope = self._new_stop(hold, meaning)
         if scope:
             hold.stop, hold.stops = max(hold.stop, meaning.stop, key=_WEIGHT.get), max(hold.stops, meaning.stops)
@@ -348,6 +359,6 @@ class Listener:
             end = len(take.pcm) // 2
             text = self._checked(hold, end, self._ask(hold, end))
         text = self._whole(hold, self._believed(hold, None, text))
-        meaning = words.interpret(text, take.is_last_alone())
+        meaning = self._meaning(hold, text, take.is_last_alone())
         self._act_on_stop(hold, meaning)
         return meaning

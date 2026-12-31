@@ -1,7 +1,7 @@
 import type { EngineInterface, Register } from 'claude-code'
 import { fromOldPage } from './old-page'
 import { callOf, finished, fromRows, his, joined, MOST, shortened, stored, withDelivered, type Call, type Exchange, type Part, type Words } from './reading'
-import { agentIn, AWAKENING, fitted, FROM_PERSON, leftRunning, line, linesOf, nameOf, NO_COMMAND, NOTE, NOT_ASKED, noteText, refusal, renewed, spoken, SWITCH, SWITCH_TOOL, switchTo, whyBack, whyNot, wishOf, type FromSpeech, type Note, type Renewed, type ToSpeech, type Work } from './talk'
+import { agentIn, AWAKENING, FROM_PERSON, leftRunning, line, linesOf, nameOf, NO_COMMAND, NOTE, NOT_ASKED, noteText, refusal, renewed, spoken, SWITCH, SWITCH_TOOL, switchTo, whyBack, wishOf, type FromSpeech, type Note, type Renewed, type ToSpeech, type Work } from './talk'
 
 // joro-voice connects one Claude Code conversation to the speech program, which
 // it starts as its own child process. Nothing listens for other programs.
@@ -344,20 +344,6 @@ async function goOn($: Engine, session: string) {
 
 // ---- what he says -------------------------------------------------------------------
 
-/** Into the text box, where he can change them. What he typed there stays. */
-async function draft($: Engine, text: string) {
-  let why = whyNot(undefined)
-  try {
-    const box = await $.prompt.read()
-    const { isFilled, refusal } = await $.prompt.fill({ text: fitted(text, box.text, box.cursor), mode: 'insert' })
-    if (isFilled) return await tell($, { kind: 'status', text: 'In the text box, not sent.' })
-    why = whyNot(refusal)
-  } catch (error) {
-    debug($, errorText(error))
-  }
-  await tell($, { kind: 'undrafted', text, why })
-}
-
 const showWaiting = ($: Engine) => tell($, { kind: 'waiting', count: waiting.size })
 
 /**
@@ -452,8 +438,6 @@ async function act($: Engine, message: FromSpeech) {
       if (message.text.startsWith('/')) return tell($, { kind: 'undrafted', text: message.text, typed: true, why: NO_COMMAND })
       void say($, message.text, false)
       return
-    case 'draft':
-      return draft($, message.text)
     case 'open':
       return tellTalk($, true)
     case 'stop':
@@ -533,7 +517,7 @@ async function switchOn($: Engine, origin: string): Promise<{ text: string; cont
   $.clock.after(0, () => { void listen($, mine) }) // a timer, because this command must not wait for it
   return {
     text: 'Voice is on. The talk key is Caps Lock unless you changed it. Hold it, speak, and let go to send. ' +
-      'Or tap it, speak, and tap again to send; between the two taps you can pause as long as you like. With Shift the words go into the text box instead; Ctrl with the key opens the conversation for reading, and Alt with the key a small box to type in. Say "cancel" to send nothing, "stop" to end the reply, "stop everything" to end background work too.',
+      'Or tap it, speak, and tap again to send; between the two taps you can pause as long as you like. With Shift the words go into a small box below the bar instead, where you can change them and Enter sends them; Alt with the key opens that box to type in, and Ctrl with the key the conversation for reading. Say "cancel" to send nothing, "stop" to end the reply, "stop everything" to end background work too.',
     context: [NOTE],
   }
 }

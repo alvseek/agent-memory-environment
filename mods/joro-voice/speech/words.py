@@ -50,14 +50,15 @@ def _sentences(text):
     return found
 
 
-def interpret(text, is_last_alone=False):
+def interpret(text, is_last_alone=False, is_for_box=False):
     """Reads the sentences in order. "Stop" and "cancel" count only as a sentence of their own,
     and both drop what was said before them. `is_last_alone`: the last word came after a pause.
+    `is_for_box`: he wants to change the words before he sends them, so "stop" is one of them, and only "cancel" counts.
     """
     kept, dropped, stop, last_stop, stops, is_cancelled, has_cancel = [], [], None, None, 0, False, False
     for sentence in _sentences(text):
         is_rest = last_stop == "reply" and not kept and not is_cancelled and _is(_REST_OF_IT, sentence)
-        if is_rest or _is(_EVERYTHING, sentence) or _is(_STOP, sentence):
+        if not is_for_box and (is_rest or _is(_EVERYTHING, sentence) or _is(_STOP, sentence)):
             last_stop = "reply" if _is(_STOP, sentence) else "everything"
             stop = "everything" if "everything" in (stop, last_stop) else "reply"
             stops += not is_rest

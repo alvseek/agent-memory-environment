@@ -8,7 +8,7 @@ The Claude Code mod starts it and talks to it over its input and output, one JSO
        {kind: "switch", to, id?}                    he wants to talk to another agent; what stands after /talk --switch. With an id
                                                     the agent of this conversation asks for him, and `to` is a name or an id
        {kind: "asks", is_open}                      a permission question of this conversation waits for him in Claude's panel, or no longer
-       {kind: "undrafted", text, why, typed?}       the text box or the conversation did not take these words
+       {kind: "undrafted", text, why, typed?}       the conversation did not take these words
        {kind: "work", now, ...}                     what is known about the running reply; see progress.py
        {kind: "cache", at?, lifetime?}              when the last request of this conversation went out, in milliseconds since 1970, and
                                                     how many seconds its prompt cache lives. Without `at` nobody knows
@@ -17,7 +17,6 @@ The Claude Code mod starts it and talks to it over its input and output, one JSO
   out  {kind: "ready"}                              the engine is loaded
        {kind: "heard", text, session_id}            a sentence for the conversation
        {kind: "typed", text, session_id}            what he typed in the box at the bar, without mistakes of recognition
-       {kind: "draft", text, session_id}            a sentence for Claude's text box
        {kind: "open"}                               he wants to read the conversation
        {kind: "stop", scope: "reply"|"everything", session_id}
        {kind: "unsent", text, typed?}               he said or typed it and it is not sent; shown to the person
@@ -94,6 +93,7 @@ class Conversation:
         self.pages = None                 # the talks that he reads; see pages.Pages
         self.open_pages = lambda: None    # makes them, or says why not
         self.put_back = lambda text: None  # into the box where he types
+        self.add_to_box, self.open_box = lambda text: False, lambda: None
         self._takes_typed = False
         self._names = ()
 
@@ -262,14 +262,11 @@ class Conversation:
         return not (begun.bridge and words.yes_or_no(text) is not None) and self._talks.decides(text, begun.talk)
 
     def _deliver(self, text, purpose, begun):
-        """To the text box, to the one he is with, or to the Bridge when it answers the bar's question."""
-        self._show(said=text)
-        if purpose == "edit" and self._talks.away:
-            self._return_typed(text)     # another agent has no text box of its own
-            return
+        """Into the box at the bar, to the one he is with, or to the Bridge when it answers the bar's question."""
         if purpose == "edit":
-            self._send({"kind": "draft", "text": text, "session_id": self._session})
+            self._write(text, begun)
             return
+        self._show(said=text)
         answer = words.yes_or_no(text) if begun.bridge else None
         if answer is None:
             if not self._talks.takes(text, True, begun.talk):
@@ -293,6 +290,15 @@ class Conversation:
         else:
             self._typing, self._draft_from = None, self._typing or _UNKNOWN
         self._show(is_writing=is_open, has_draft=bool(text.strip()))
+
+    def _write(self, text, begun):
+        """What he said with Shift: he changes it in the box and sends it there. Together with older words it counts from when those were
+        begun, so that a yes never answers a question that came later."""
+        if not self.add_to_box(text) and not self._typing:
+            self._draft_from = begun
+        self._show(said="", has_draft=True)
+        if not self._typing:
+            self.open_box()
 
     def typed(self, text):
         """A command only when it is all he typed. Words he spoke and did not send go on waiting, except after "cancel"."""
@@ -448,6 +454,7 @@ class Program:
         if why in gesture.NOT_HIS and self._options.end_sound:
             chime.play()  # after the microphone has closed
         self._conversation.ended(purpose)
+        self._listener.write(purpose == "edit")
         self._listener.release(is_wanted=purpose != "drop")
 
     def silence(self):
@@ -468,11 +475,14 @@ class Program:
         """Its key opens it, and closes it again."""
         if self._box.is_open:
             self._box.dismiss()
-            return
+        else:
+            self._open_box()
+
+    def _open_box(self):
         self._conversation.writes(True)
         self._window.draw()              # the box stands below what the bar shows now
         if not self._box.open(self._window.below()):
-            self._conversation.told({"kind": "warning", "text": "Windows did not let the text box come to the front. Press its key again."})
+            self._conversation.told({"kind": "warning", "text": "Windows did not let the text box come to the front. Press its key to open it."})
 
     # ---- other threads -----------------------------------------------------------------------
     def _read(self, lines):
@@ -543,7 +553,7 @@ class Program:
         try:
             self._window = bar.Window(view, time.monotonic, self._options.monitor)
             self._box = box.Box(self._conversation.typed, lambda: self._conversation.writes(False, self._box.text))
-            self._conversation.put_back = self._box.put_back
+            self._conversation.put_back, self._conversation.add_to_box, self._conversation.open_box = self._box.put_back, self._box.add, self._open_box
             watch = bridge.Watch(there, self.on_main(self._conversation.saw))
             others.start()
             self._conversation.open_pages = self._open_pages
@@ -601,6 +611,7 @@ class Program:
         warning = self._gesture.tick(now)
         if self._gesture.mode:
             self._conversation.goes_on(self._gesture.mode, self._gesture.to_box)
+            self._listener.write(self._gesture.to_box)
         self._conversation.tick()
         if warning:
             self._conversation.told({"kind": "warning", "text": warning})

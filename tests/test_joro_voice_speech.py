@@ -518,7 +518,7 @@ class EndTests(unittest.TestCase):
         self.addCleanup(setattr, chime, "play", before)
         program = voice.Program(settings.Settings(journal_file=str(self.file), **options), None)
         program._conversation = type("Conversation", (), {"ended": lambda *_: None})()
-        program._listener = type("Listener", (), {"since_voice": lambda _: 12.34, "release": lambda *_, **__: None})()
+        program._listener = type("Listener", (), {"since_voice": lambda _: 12.34, "release": lambda *_, **__: None, "write": lambda *_: None})()
         self.is_open = True
         program._recording = type("Recording", (), {"stop": lambda _: setattr(self, "is_open", False)})()
         program._began = time.monotonic() - 60
@@ -1054,6 +1054,30 @@ class ListenerTests(unittest.TestCase):
         listener.release()
         time.sleep(0.1)
         self.assertEqual((self.stops, [result.text for result in self.results]), ([], ["Stop the server."]))
+
+    def test_with_shift_a_stop_is_a_word_and_a_cancel_still_counts(self):
+        for spoken, heard, expected in (("Stop.", tone(0.5), "Stop."), ("Stop.", hasty(), "Stop."), ("Stop everything.", tone(0.5), "Stop everything."),
+                                        ("Cancel.", tone(0.5), "")):
+            with self.subTest(spoken, size=len(heard)):
+                self.results.clear()
+                listener = self.listener(FakeEngine([(0.1, 0.6, spoken)]))
+                listener._engine.audio = listener.press()
+                listener.write(True)
+                for step in numbered((quiet(0.3), heard, quiet(1.5))):
+                    listener.hear(step)
+                time.sleep(0.15)
+                self.assertEqual(listener.silence()[1], spoken == "Cancel.")     # only that ends a listening
+                listener.release()
+                time.sleep(0.15)
+                self.assertEqual((self.stops, [(each.text, each.is_cancelled) for each in self.results]), ([], [(expected, spoken == "Cancel.")]))
+
+    def test_a_stop_that_acted_before_shift_came_is_not_written_too(self):
+        listener = self.feed(FakeEngine([(0.1, 0.6, "Stop.")]), tone(0.7), quiet(1.5))
+        self.assertEqual(self.stops, ["reply"])
+        listener.write(True)
+        listener.release()
+        time.sleep(0.15)
+        self.assertEqual((self.stops, [each.text for each in self.results]), (["reply"], [""]))
 
     def test_an_engine_that_takes_too_long_about_a_short_sound_is_no_failure(self):
         class Slow(FakeEngine):
@@ -1829,18 +1853,36 @@ class ProgramTests(unittest.TestCase):
         self.assertTrue(self.view.is_small(10 ** 9))
 
     # ---- the text box and reading ----------------------------------------------------------
-    def test_words_for_the_text_box_are_not_sent(self):
-        self.finish(words.Meaning("Hello."), purpose="edit")
-        self.assertEqual(self.sent, [{"kind": "draft", "text": "Hello.", "session_id": "s1"}])
-        self.assertFalse(self.program.has_unsent())
+    def with_box(self, held=""):
+        """The box at the bar, without a window."""
+        self.in_box, self.opened = held, 0
 
-    def test_a_text_box_that_takes_nothing_leaves_them_unsent(self):
+        def add(text):
+            before, self.in_box = self.in_box, f"{self.in_box} {text}".strip()
+            return bool(before)
+
+        def open_box():
+            self.opened += 1
+            self.program.writes(True)
+        self.program.add_to_box, self.program.open_box = add, open_box
+
+    def test_words_with_shift_go_into_the_box_and_are_not_sent(self):
+        self.with_box()
         self.finish(words.Meaning("Hello."), purpose="edit")
-        self.program.told({"kind": "undrafted", "text": "Hello.", "why": "The panel is closed."})
-        self.assertEqual((self.view.unsent, self.view.note), ("Hello.", "The panel is closed."))
+        self.assertEqual((self.in_box, self.opened, self.sent, self.view.is_writing), ("Hello.", 1, [], True))
+        self.finish(words.Meaning("And more."), purpose="edit")           # it is open already
+        self.assertEqual((self.in_box, self.opened, self.sent), ("Hello. And more.", 1, []))
+        self.assertFalse(self.program.has_unsent())
+        self.assertEqual(self.view.said_line(), "")                       # the bar does not show it as sent
+
+    def test_kept_words_go_into_the_box_with_shift_too(self):
+        self.with_box()
+        self.finish(words.Meaning("Open the map."), purpose="keep")
         self.program.send_unsent(to_box=True)
-        self.assertEqual([message["kind"] for message in self.sent], ["draft", "draft"])
-        self.assertEqual(self.view.unsent, "")
+        self.assertEqual((self.in_box, self.view.unsent, self.sent), ("Open the map.", "", []))
+        self.finish(words.Meaning("One."), purpose="keep")
+        self.finish(words.Meaning("Two."), purpose="edit")
+        self.assertEqual((self.in_box, self.view.unsent, self.sent), ("Open the map. One. Two.", "", []))
 
     def test_the_mod_tells_how_the_reply_goes_on(self):
         self.program.told({"kind": "work", "now": "began", "seconds": 5})
@@ -1857,12 +1899,15 @@ class ProgramTests(unittest.TestCase):
         self.assertEqual(self.view.waiting_line(), "")
 
     def test_a_yes_for_the_text_box_answers_nothing(self):
+        self.with_box()
         self.finish(words.Meaning("Yes."), {"state": "checking_with_user"}, purpose="edit")
-        self.assertEqual((self.posts, self.sent[0]["kind"]), ([], "draft"))
+        self.assertEqual((self.posts, self.sent, self.in_box), ([], [], "Yes."))
 
-    def test_stop_and_cancel_work_there_too(self):
-        self.finish(words.interpret("Hello. Cancel."), purpose="edit")
-        self.assertEqual(self.sent, [])
+    def test_a_cancel_with_shift_writes_nothing_and_opens_nothing(self):
+        self.with_box()
+        for text in ("Hello. Cancel.", "Cancel.", ""):
+            self.finish(words.interpret(text), purpose="edit")
+        self.assertEqual((self.sent, self.in_box, self.opened), ([], "", 0))
 
     def test_reading_asks_the_mod_and_the_talk_goes_to_the_page(self):
         self.program.pages = mock.Mock()

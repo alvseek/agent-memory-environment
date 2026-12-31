@@ -1,4 +1,4 @@
-"""The text box at the bar: he types to the conversation while he works in another app.
+"""The text box at the bar: he types to the conversation while he works in another app, or changes there what he said.
 
 Unlike the bar it takes the keyboard, and gives it back to the window he came from. The words he
 has not sent stay in it while it is hidden, and nowhere else.
@@ -78,6 +78,13 @@ class Box(panel.Panel):
         if mine:
             at = len(_for_windows(f"{text}\n").encode("utf-16-le")) // 2 + end.value
             self._tell(_SELECT, at, at)
+
+    def add(self, text):
+        """New words, behind what stands here, and the caret behind them. Whether anything stood here."""
+        mine = self.text if self.text.strip() else ""
+        self._fill(f"{mine}{' ' if mine and not mine[-1].isspace() else ''}{text}")
+        self._tell(_SHOW_CARET)
+        return bool(mine)
 
     def _fill(self, text):
         held = ctypes.create_unicode_buffer(_for_windows(text))

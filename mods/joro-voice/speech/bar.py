@@ -105,7 +105,7 @@ class View:
         self.seen = ""           # the question that the window has drawn whole; it alone writes this
         self.listening = None    # "pressed", "hold" or "tap": see gesture.py
         self.is_open = False     # the microphone delivers sound
-        self.to_box = False      # the words go into the text box
+        self.to_box = False      # the words go into the box at the bar
         self.unsent = ""         # words that wait for a tap
         self.work = progress.Progress()
         self.is_writing = False  # the text box is open

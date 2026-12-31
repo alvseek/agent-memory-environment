@@ -555,12 +555,56 @@ class TalksTests(unittest.TestCase):
         self.program.typed("Too early.")
         self.assertEqual((self.said(), self.to_home(), self.box), ([], [], ["Too early."]))
 
-    def test_words_for_claudes_text_box_go_into_the_one_at_the_bar(self):
-        self.join()
+    def shifted(self, text, meanwhile=lambda: None):
+        """He speaks with Shift, and the box at the bar gets the words."""
+        def open_box():
+            self.program.writes(True)
+        self.program.add_to_box, self.program.open_box = lambda text: self.box.append(text) or len(self.box) > 1, open_box
+        self.look()
         self.program.pressed()
         self.program.ended("edit")
-        self.program.finished(words.interpret("Hello."))
+        meanwhile()
+        self.program.finished(words.interpret(text))
+
+    def enter(self):
+        text, self.box[:] = " ".join(self.box), []
+        self.program.typed(text)
+        self.program.writes(False)
+
+    def test_words_with_shift_go_to_the_one_he_is_with_when_he_presses_enter(self):
+        self.shifted("Hello.")
         self.assertEqual((self.box, self.home, self.said()), (["Hello."], [], []))
+        self.program.writes(False, "Hello.")                    # Esc
+        self.join()
+        self.program.writes(True)
+        self.enter()
+        self.assertEqual((self.to_home(), self.said()), ([], [("Hello.", False, "ask")]))      # not as spoken
+
+    def test_a_yes_with_shift_answers_the_question_that_stood_there_when_he_spoke(self):
+        self.join()
+        self.ask()
+        self.shifted("Yes.")
+        self.enter()
+        self.assertEqual([(each["question"], each["allow"]) for each in self.reach.told if each["kind"] == "answer"], [("q1", True)])
+        self.reach.told.clear()
+        self.ask("q2", "Bash: ls")
+        self.shifted("Yes.", meanwhile=lambda: self.ask("q3", "Bash: rm -r /"))      # a newer one, before the words were written down
+        self.look()
+        self.enter()
+        self.assertEqual([each for each in self.reach.told if each["kind"] == "answer"], [])
+
+    def test_words_behind_a_draft_count_from_when_the_draft_was_begun(self):
+        self.join()
+        self.ask()
+        self.look()
+        self.program.writes(True)
+        self.program.writes(False, "ye")
+        self.box.append("ye")
+        self.ask("q2", "Bash: rm -r /")
+        self.shifted("yes")
+        self.box[:] = ["yes"]                                   # he corrects it
+        self.enter()
+        self.assertEqual([each for each in self.reach.told if each["kind"] == "answer"], [])
 
     # ---- an agent at work --------------------------------------------------------------------
     def busy(self, state="working", task="build the arena"):

@@ -98,7 +98,14 @@ class Case(unittest.TestCase):
         return made
 
     def stored(self, id=ID):
-        text = (self.reading / f"joro-talk-{id}.js").read_text(encoding="ascii")
+        path, end = self.reading / f"joro-talk-{id}.js", time.monotonic() + 2
+        while True:
+            try:
+                text = path.read_text(encoding="ascii")
+                break
+            except PermissionError:              # it is being replaced at this moment
+                self.assertLess(time.monotonic(), end)
+                time.sleep(0.005)
         self.assertTrue(text.startswith("talk({") and text.endswith("})\n"))
         return json.loads(text[5:-2])
 

@@ -18,7 +18,6 @@ export type FromSpeech =
   | { kind: 'heard'; text: string; session_id: string }
   | { kind: 'stop'; scope: 'reply' | 'everything'; session_id: string }
   | { kind: 'typed'; text: string; session_id: string }
-  | { kind: 'draft'; text: string; session_id: string }
   | { kind: 'open' }
   | { kind: 'unsent'; text: string; typed?: boolean }
   | Note
@@ -104,7 +103,7 @@ function parse(text: string): FromSpeech | undefined {
   const isKnown =
     kind === 'ready' || kind === 'moved' || kind === 'open' ||
     ((kind === 'problem' || kind === 'unsent') && isText(value.text)) ||
-    ((kind === 'heard' || kind === 'typed' || kind === 'draft') && isText(value.text) && value.text.trim() !== '' && isText(value.session_id)) ||
+    ((kind === 'heard' || kind === 'typed') && isText(value.text) && value.text.trim() !== '' && isText(value.session_id)) ||
     (kind === 'switched' && isText(value.id) && typeof value.is_done === 'boolean' && isText(value.text)) ||
     (kind === 'note' && isText(value.from) && isText(value.agent) && isText(value.platform) && isText(value.text) &&
       ['note', 'none', 'private', 'nothing'].includes(String(value.outcome)) &&
@@ -177,12 +176,6 @@ export const NOTE =
   'After it write the complete reply as you would without voice, no shorter. Draw diagrams as Mermaid: the page where they read it shows them. ' +
   `When they ask to talk to another agent, the tool ${SWITCH_TOOL} lets them.`
 
-/** The words with a blank to each side where the draft has none. */
-export function fitted(text: string, draft: string, cursor: number): string {
-  const [before, after] = [draft.slice(0, cursor), draft.slice(cursor)]
-  return (/\S$/.test(before) ? ' ' : '') + text + (/^\S/.test(after) ? ' ' : '')
-}
-
 export type Wish = 'on' | 'off' | 'status' | 'switch'
 
 /** What stands after `/talk --switch`; the speech program knows the agents. */
@@ -196,13 +189,6 @@ export function wishOf(args: string, isOn: boolean): Wish | undefined {
   return word === 'on' || word === 'off' || word === 'status' ? word : undefined
 }
 
-/** Why the text box took nothing. The client gives no reason when another mod refused. */
-export const whyNot = (refusal: string | undefined): string =>
-  refusal === 'unanswered' ? 'The text box did not answer. Look there before you send these words again.'
-    : refusal === 'dialog' ? 'Claude shows a question, so the text box could not take your words.'
-      : refusal === 'no_composer' ? 'The conversation is not visible, so its text box could not take your words.'
-        : 'The text box could not take your words.'
-
 /** The client refuses it from a mod (2.1.357), because it would run a command. */
 export const NO_COMMAND = "Claude takes nothing from here that begins with a slash. Type commands in Claude's own text box. Your words are back in the box where you typed them."
 
@@ -215,10 +201,10 @@ export function whyBack(reason: string, isSpoken = true): string {
     return `${why} They are back in the box where you typed them.`
   }
   if (reason.includes('removed from the queue')) {
-    return 'Claude was stopped before it got these words. Tap with Shift to put them into its text box, or type something there first.'
+    return 'Claude was stopped before it got these words. Type something in Claude\'s panel first, then tap to send them.'
   }
   if (reason.includes('session was stopped')) {
-    return 'Claude was stopped in its panel and takes no spoken words until you type something there. Tap with Shift to put these into its text box.'
+    return 'Claude was stopped in its panel and takes no spoken words until you type something there. Then tap to send these.'
   }
   return `Your words did not reach the conversation: ${reason}`
 }

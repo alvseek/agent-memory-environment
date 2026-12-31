@@ -3,9 +3,9 @@
 Recording always begins at the press, because nobody knows yet whether it will be a tap. A press
 shorter than `tap_seconds` listens on until the next press; a longer one ends when it is let go.
 
-A listening ends for one of four purposes: "send"; "edit", which puts the words into Claude's text
-box instead, when Shift was held at its first or its last press, or pressed during a hold; "keep", which shows the words but does not
-send them; and "drop", for the sound of a press that only sent what was kept.
+A listening ends for one of four purposes: "send"; "edit", which puts the words into the box at
+the bar instead, when Shift was held at its first or its last press, or pressed during a hold; "keep", which shows the words but does
+not send them; and "drop", for the sound of a press that only sent what was kept.
 
 After a tap, a pause does not end it: he may think as long as he likes.
 """

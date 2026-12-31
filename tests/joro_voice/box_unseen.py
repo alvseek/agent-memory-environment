@@ -65,7 +65,10 @@ class BoxTests(unittest.TestCase):
     def setUp(self):
         self.pressed, self.sent, self.closed = [], [], []
         # A desktop that nobody sees has no window in front, only an active one for each thread.
-        for name, stand_in in (("in_front", user.GetActiveWindow), ("_send_the_last_input", lambda: None),
+        # Windows itself does not always bring one to the front there, so that is done for it.
+        give_back = windows.give_back
+        for name, stand_in in (("in_front", user.GetActiveWindow), ("_send_the_last_input", lambda: user.SetActiveWindow(self.box.handle)),
+                               ("give_back", lambda window: (give_back(window), user.SetActiveWindow(window))),
                                ("send_key", lambda *values: self.pressed.append(values)), ("is_down", lambda code: True)):
             self.addCleanup(setattr, windows, name, getattr(windows, name))
             setattr(windows, name, stand_in)
@@ -223,6 +226,26 @@ class BoxTests(unittest.TestCase):
         self.box.put_back("older")
         self.assertEqual(self.box.text, "older")
 
+    def test_new_words_come_after_what_stands_there_with_the_caret_behind_them(self):
+        for held, whole in (("", "Second."), ("First.", "First. Second."), ("First.\n", "First.\nSecond."), (" \n", "Second.")):
+            with self.subTest(held):
+                self.box._fill(held)
+                self.assertEqual(self.box.add("Second."), bool(held.strip()))
+                self.open()
+                self.write("!")
+                self.assertEqual(self.box.text, f"{whole}!")
+                self.key(ESC)
+        self.open()
+        self.box._fill("one two")
+        self.box._tell(0xB1, 0, 3)                                  # his selection is not written over
+        self.box.add("three")
+        self.write(".")
+        self.assertEqual(self.box.text, "one two three.")
+        self.box._fill("\n".join(f"line {number}" for number in range(60)))
+        self.box.add("the end")
+        self.turn()
+        self.assertGreater(self.box._tell(0xCE), 40)                # and he sees them, also in a long text
+
     def test_windows_that_refuse_leave_everything_as_it_was(self):
         windows.in_front = lambda: self.app.handle
         self.assertFalse(self.box.open(self.window.below()))
@@ -316,12 +339,28 @@ class ProgramTests(unittest.TestCase):
             time.sleep(0.05)
         self.assertEqual(apart.asked(self.folder), ["stop --all"])   # the made-up workers
 
+    def test_words_spoken_with_shift_wait_in_the_box_until_enter(self):
+        self.tell("hello", session_id="s1", typed=True)
+        self.tell("shifted", text="Look at the mep.")
+        self.tell("type", text=" Now.")                              # it has the keyboard, and the caret is at the end
+        self.tell("esc")
+        self.tell("shifted", text="Stop. And the lights.")           # it opens again with what it kept
+        self.tell("shifted", text="Open. Cancel.")
+        self.tell("shifted", text="All of them.")                    # it is open already
+        self.tell("enter")
+        self.tell("shifted", text="stop the")
+        self.tell("backspace", count=4)
+        self.tell("enter")                                           # a command, but only now
+        said = self.finish()
+        self.assertEqual(said, [{"kind": "typed", "text": "Look at the mep. Now. Stop. And the lights. All of them.", "session_id": "s1"},
+                                {"kind": "stop", "scope": "reply", "session_id": "s1"}])
+
     def test_the_talk_he_reads_from_the_mod_to_the_page(self):
         reading = self.folder / "reading"
         talk = {"id": "a1", "name": "Admiral", "about": "", "is_home": True, "exchanges": [{"number": 1, "parts": [{"who": "you", "text": "Hi"}]}]}
         self.tell("hello", session_id="s1", typed=True)
         self.tell("talk", talk=talk, is_asked=True)
-        self.wait((self.folder / "opened.txt").exists)
+        self.wait(lambda: (self.folder / "opened.txt").exists() and (self.folder / "opened.txt").stat().st_size)
         self.assertRegex((self.folder / "opened.txt").read_text(encoding="utf-8"), r"^file:///.*/page/talk\.html#a1\n$")
         place = json.loads((reading / "live.js").read_text(encoding="ascii")[5:-2])
         line, _, page = ask(place["port"], f"/{place['secret']}/a1")

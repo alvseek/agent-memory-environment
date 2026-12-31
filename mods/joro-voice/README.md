@@ -12,7 +12,7 @@ Type `/talk` in the conversation that should hear you. `/talk` again, or `/talk 
 |---|---|
 | Hold Caps Lock, speak, let go | The text is sent about a second after you let go. For short commands, or with other people in the room. |
 | Tap it, speak, tap again | The same, with your hand free meanwhile. For longer talk. |
-| The same with Shift | The words go into Claude's text box, where you can change them, and are not sent. |
+| The same with Shift | The words go into a box below the bar, where you [can change them](#changing-the-words-before-they-are-sent). Enter sends them. |
 | Ctrl + Caps Lock | Opens the conversation for reading. |
 | Alt + Caps Lock | Opens a box below the bar [to type in](#typing-instead-of-speaking). |
 | Say "cancel" | What you said before it is dropped. |
@@ -40,7 +40,7 @@ Your words join the running reply when its running step ends, and that can take 
 
 - **The reply ends first:** your words begin a new one.
 - **You say "stop":** they still go in, but the reply ends, so no answer comes. The bar says so. Claude sees them with your next message.
-- **You press Stop in Claude's panel:** the client drops waiting words. They come back to the bar as "Not sent". From then on it takes no spoken words until you type something there; a tap with Shift puts yours into the text box, where Enter sends them.
+- **You press Stop in Claude's panel:** the client drops waiting words. They come back to the bar as "Not sent". From then on it takes no spoken words until you type something there; after that, a tap sends yours.
 - **The conversation is compacted or trimmed:** they arrive as usual.
 - **Claude closes while they wait:** they are lost with it.
 
@@ -55,7 +55,7 @@ Your words join the running reply when its running step ends, and that can take 
 
 - **Pauses:** think as long as you like. It listens until you tap again, and everything you said arrives as one message. The bar stays open meanwhile, with its blue edge and "Listening until you tap again".
 - **Half an hour** after the first tap the listening ends by itself. Nothing is sent then. The bar keeps your words, marked "Not sent".
-    - **Tap** to send them, or tap with Shift to put them into the text box.
+    - **Tap** to send them, or tap with Shift to change them in the box first.
     - **Hold** and speak to add to them; letting go sends both together. Hold and say "cancel" to drop them.
     - After five minutes they move to the chat as a notice, so that a later tap does not send old words by surprise.
 - **Commands** work without another tap: "stop" and "stop everything" act after you pause for 0.6 seconds. After "stop" or "cancel" alone, three seconds of silence end the listening. If you go on speaking instead, it is ordinary text again.
@@ -70,9 +70,11 @@ A very short press, silence or noise sends nothing.
 
 ### Changing the words before they are sent
 
-With Shift, the words land in the text box of this conversation, at the cursor. What you typed there stays. The focus does not move: click the box when you want to change something, then press Enter as usual. Words sent that way are your typing and carry no `[spoken]`.
+With Shift, the words go into the box below the bar, the same one that Alt + Caps Lock opens. It opens with them and has the keyboard, the cursor behind the last word. Change what you like, then press Enter to send, or Esc to close it and keep them for later.
 
-If the box cannot take them, because the conversation is not visible or Claude shows a question, they wait in the bar as "Not sent".
+- **What stands in the box already** stays, and the new words come after it. If it is open, they go in there.
+- **Nothing is sent before you press Enter,** and "stop" is a word like any other there: it stops something only when it is all that stands in the box and you press Enter. To stop at once, say it without Shift. "Cancel" still drops what you said.
+- **They count as typed:** they carry no `[spoken]`, and go to the one you are with, as all that you type there. A "yes" answers only the question that stood there when you began.
 
 ### Typing instead of speaking
 

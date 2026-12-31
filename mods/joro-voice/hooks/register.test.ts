@@ -2,13 +2,13 @@ import { describe, expect, mock, test } from 'claude-code/testing'
 
 // The mod with a made-up client and a made-up speech program beneath it.
 
-type Said = { sent: any[]; submitted: any[]; aborted: string[]; opened: string[][]; logs: string[]; filled: any[]; tools: string[] }
+type Said = { sent: any[]; submitted: any[]; aborted: string[]; opened: string[][]; logs: string[]; tools: string[] }
 
 const plain = (path: string) => path.replace(/\\/g, '/')
 
-function world($: any, on: any, { attended = '1', agents = [] as any[], rows = [] as any[], api = [] as any[], old = [] as string[], box = { text: '', cursor: 0 },
-  fill = { isFilled: true, text: '', cursor: 0 } as any, page = '', pageText = '', store = new Map<string, any>() } = {}) {
-  const seen: Said = { sent: [], submitted: [], aborted: [], opened: [], logs: [], filled: [], tools: [] }
+function world($: any, on: any, { attended = '1', agents = [] as any[], rows = [] as any[], api = [] as any[], old = [] as string[],
+  page = '', pageText = '', store = new Map<string, any>() } = {}) {
+  const seen: Said = { sent: [], submitted: [], aborted: [], opened: [], logs: [], tools: [] }
   const waiting: ((piece: any) => void)[] = []
   const pieces: any[] = []
   const clock = mock.clock(on)
@@ -70,8 +70,6 @@ function world($: any, on: any, { attended = '1', agents = [] as any[], rows = [
       part.who === 'tools' ? `used ${part.calls.map((call: any) => `${call.name}(${call.text})`).join(' ')}`
         : `${part.who === 'you' ? `You ${part.isSpoken ? 'said' : 'typed'}: ` : ''}${part.text}${part.state ? ` [${part.state}]` : ''}`)].join('\n')).join('\n')
   }
-  on('prompt.read', () => ({ value: box }))
-  on('prompt.fill', (_: any, e: any) => { seen.filled.push(e); return fill })
   const talk = (args = '', kind = 'composer') => $.command.run({ command: 'talk', args, origin: { kind } })
   const settle = async () => { for (let step = 0; step < 5; step++) await clock.settle() }
   return { seen, clock, speech, talk, text, held, settle, client, store }
@@ -609,27 +607,6 @@ describe('a reply that is still being written', () => {
     await settle()
     expect(text().includes('Wrong.')).toBe(false)
     expect(text().split('Right.').length).toBe(2)
-  })
-})
-
-describe('the text box', () => {
-  test('takes the words where the cursor is, and what he typed stays', async ($, on) => {
-    const { seen, talk, speech, clock } = world($, on, { box: { text: 'Look atand go on', cursor: 7 } })
-    await talk('on')
-    await clock.settle()
-    await speech({ kind: 'draft', text: 'the map', session_id: 's1' })
-    expect(seen.filled.map(each => [each.text, each.mode])).toEqual([[' the map ', 'insert']])
-    expect(seen.submitted).toEqual([])
-    expect(seen.sent.at(-1).kind).toBe('status')
-  })
-  test('when it takes nothing, the words go back to the bar', async ($, on) => {
-    const { seen, talk, speech, clock } = world($, on, { fill: { isFilled: false, text: '', cursor: 0 } })
-    await talk('on')
-    await clock.settle()
-    await speech({ kind: 'draft', text: 'the map', session_id: 's1' })
-    expect(seen.sent.at(-1).kind).toBe('undrafted')
-    expect(seen.sent.at(-1).text).toBe('the map')
-    expect(seen.sent.at(-1).why).toContain('could not take')
   })
 })
 

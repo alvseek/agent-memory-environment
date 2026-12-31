@@ -4,7 +4,8 @@ An input line {"kind": "speak", "wav": path} holds the key while that file is "s
 is tapped, the file is said, and silence follows until {"kind": "tap"} or the program ends the listening.
 
 Only on a desktop that nobody sees (unseen.py): {"kind": "write"} presses Alt and the key, {"kind": "type", "text"} writes
-into the box, and {"kind": "enter"} and {"kind": "esc"} press and release those keys there.
+into the box, {"kind": "backspace", "count"} takes signs away, and {"kind": "enter"} and {"kind": "esc"} press and release those keys
+there. {"kind": "shifted", "text"} is what the engine made of words that were spoken with Shift, without an engine.
 
 What the bar shows in pink is written to `questions.txt` beside the settings, a line for each change.
 """
@@ -30,6 +31,7 @@ import talk_key  # noqa: E402
 import unseen  # noqa: E402
 import voice  # noqa: E402
 import windows  # noqa: E402
+import words  # noqa: E402
 
 # Before anything starts: "stop everything" must not reach the real workers of this PC.
 apart.check(os.environ, json.loads(Path(sys.argv[1]).read_text(encoding="utf-8")).get("bridge_url"))
@@ -37,8 +39,10 @@ os.environ["PYTHONUTF8"] = "1"
 # No window of the page either, and none of his is touched: what would be opened is written down.
 browser.raise_window = lambda: False
 browser.open_window = lambda address: Path(sys.argv[1]).with_name("opened.txt").open("a", encoding="utf-8").write(f"{address}\n")
-rule, wav, said, typing = None, None, threading.Event(), None
-post = ctypes.WinDLL("user32").PostMessageW
+rule, wav, said, typing, program = None, None, threading.Event(), None, None
+user = ctypes.WinDLL("user32")
+user.SetActiveWindow.argtypes = [wintypes.HWND]
+post = user.PostMessageW
 post.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
 
 
@@ -114,11 +118,13 @@ class Box(box.Box):
 
     def open(self, area):
         unseen.check()
-        windows._send_the_last_input = lambda: None
+        windows._send_the_last_input = lambda: user.SetActiveWindow(self.handle)     # Windows itself brings nothing to the front there
         windows.send_key = lambda *_: None
         windows.in_front = ctypes.WinDLL("user32").GetActiveWindow
         windows.in_front.restype = wintypes.HWND
-        return super().open(area)
+        is_open = super().open(area)
+        assert is_open, "the box did not open"
+        return is_open
 
 
 def until(ready):
@@ -153,6 +159,22 @@ def press_there(code):
     until(lambda: not typing.is_open)
 
 
+def shifted(text):
+    """From the end of the listening on."""
+    unseen.check()
+    done = threading.Event()
+
+    def finish():
+        there = program._conversation
+        there.pressed()
+        there.ended("edit")
+        there.finished(words.interpret(text, is_for_box=True))
+        done.set()
+    program._work.put(finish)
+    assert done.wait(5)
+    time.sleep(0.05)
+
+
 def lines():
     for line in real_input:
         message = json.loads(line)
@@ -164,6 +186,10 @@ def lines():
             write()
         elif message["kind"] == "type":
             type_text(message["text"])
+        elif message["kind"] == "shifted":
+            shifted(message["text"])
+        elif message["kind"] == "backspace":
+            type_text("\b" * message["count"])
         elif message["kind"] in ("enter", "esc"):
             press_there({"enter": 0x0D, "esc": 0x1B}[message["kind"]])
         else:
@@ -185,5 +211,13 @@ talk_key.switch_capitals_off = lambda *_: True  # sends no real key
 chime.play = lambda: print(json.dumps({"kind": "sound"}), flush=True)  # plays nothing
 real_input = sys.stdin
 real_run = voice.Program.run
-voice.Program.run = lambda self, _: real_run(self, lines())
+
+
+def run(self, _):
+    global program
+    program = self
+    real_run(self, lines())
+
+
+voice.Program.run = run
 voice.main()
