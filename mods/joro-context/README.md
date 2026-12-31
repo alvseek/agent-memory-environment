@@ -22,11 +22,11 @@ The saving is done by a fork: a background copy of the conversation, with everyt
 
 A trim in the middle of a wrap-up would save the same part twice, and its "To file" list would come too late for the step that files such lists. So it waits for `project-wrap-up`, `wrap-up`, `update-project-memory` and `update-memory`, from the moment one of them is loaded: through a server's `read_procedure`, as a skill, or as a command. A file of that name, or the words in a message, do not count.
 
-- It waits until the turn ends. If the turn ends with a question to you before it has saved an episode, your answer goes on with it. The mod takes it for a question when the last line ends with a question mark; after any other end, the next message brings the trim.
+- It waits until the turn ends. If the turn ends with a question to you before it has saved an episode, your answer goes on with it. The mod takes it for a question when the last line ends with a question mark; after any other end, the next message brings the trim. A turn that a background task or a plugin began in between changes nothing.
 - After Esc or an error it does not wait any longer.
-- When it is over, the mod asks for no trim of its own. Your next message brings it.
+- When it is over, the mod asks for no trim of its own. Your next message brings it. Only a trim that was refused for another reason, such as a file that could not be written, is asked for once more after Esc or an error.
 - A `/compact` that you type never waits.
-- That a procedure was loaded only to read it cannot be told. The trim then waits too, for that turn at most.
+- That a procedure was loaded only to read it cannot be told. The trim then waits too, until that turn ends, and longer when the turn ends with a question: as long as each of your turns ends with one, and never beyond 80%.
 
 **Workers of Einherjar's.** Einherjar sets `EINHERJAR_WORKER` to the kind of worker. Only an `ask` worker saves, as the agent it is. In any other the mod does nothing, also when it awakened an agent, and Claude compacts by itself.
 

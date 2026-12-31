@@ -366,6 +366,7 @@ describe('while a procedure saves the memory', () => {
     for (const name of ['project-wrap-up', 'wrap-up', 'update-project-memory', 'update-memory']) {
       expect(isSaving([say('user', 'go')], served(name))).toBe(true)
       expect(isSaving([say('user', 'go')], load('mcp__claude_ai_Hermod__read_procedure', { name }))).toBe(true)
+      expect(isSaving([say('user', 'go')], load('mcp__my-hermod.v2__read_procedure', { name }))).toBe(true)
       expect(isSaving([say('user', 'go')], load('Skill', { skill: `hermod:${name}` }))).toBe(true)
       for (const command of [`/mcp__hermod__${name}`, `/munnin:${name} (MCP)`, `/${name}`]) {
         expect(isSaving([say('user', `<command-message>x</command-message>\n<command-name>${command}</command-name>`), say('user', '# Text')])).toBe(true)
@@ -392,7 +393,15 @@ describe('while a procedure saves the memory', () => {
     expect(isSaving(asked, [say('user', 'the first')])).toBe(true)
     expect(isSaving(asked, [say('user', 'the first'), ask, say('user', 'yes')])).toBe(true)
     expect(isSaving(asked, [say('user', 'the first'), ...save(), say('assistant', 'done'), say('user', 'now the job')])).toBe(false)
-    expect(isSaving(asked, talk('<task-notification>'), [say('user', 'the job')])).toBe(false)
+  })
+  test('a turn that a background task or a plugin began does not stand between a question and its answer', async () => {
+    const asked = [say('user', 'go'), ...served('project-wrap-up'), ask]
+    const others = [...talk('<task-notification>'), ...talk('The keep-awake plugin sent a message:'), say('user', '<task-notification>'), interrupted()]
+    expect(isSaving(asked, others, [say('user', 'the first')])).toBe(true)
+    expect(isSaving(asked, [say('user', '<task-notification>')])).toBe(true) // while such a turn runs
+    // His own words in between end it, and so does a save.
+    expect(isSaving(asked, talk('something else'), others, [say('user', 'the job')])).toBe(false)
+    expect(isSaving(asked, [say('user', '<task-notification>'), ...save(), say('assistant', 'done')], [say('user', 'the job')])).toBe(false)
   })
   test('the noted request tells where the turn began when the rows alone do not', async () => {
     const request = say('user', 'go')

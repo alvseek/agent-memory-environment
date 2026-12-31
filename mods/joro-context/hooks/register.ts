@@ -482,16 +482,16 @@ async function without($: Engine, s: Session, rows: readonly SessionMessage[], c
 }
 
 /** The one way to trim, for Claude's own request, a typed /compact and the mod's: a file, a fork that saves, and the cut. */
-async function trim($: Engine, s: Session, all: readonly SessionMessage[], isTyped: boolean): Promise<SessionCompactResult | Extract<Choice, { why: string }> | { why: typeof WAITING }> {
+async function trim($: Engine, s: Session, all: readonly SessionMessage[], asked: 'user' | 'mod' | undefined): Promise<SessionCompactResult | Extract<Choice, { why: string }> | { why: typeof WAITING }> {
   const memory = s.memory!
   carryOver(s, all)
   const [{ keep, waitUntil }, size] = [await settings($), await sizes($, all)]
-  if (!isTyped && mayWait(size.tokens, size.window, waitUntil) && isSavingMemory(all, s.isRequestOver ? [] : s.request)) return { why: WAITING }
+  if (asked === undefined && mayWait(size.tokens, size.window, waitUntil) && isSavingMemory(all, s.isRequestOver ? [] : s.request)) return { why: WAITING }
   // The client did not take the last trim. Its part has its file and its save, so the same cut is offered again.
   const again = memory.offered && cutAgain(all, memory.offered)
   if (again) return without($, s, all, again, await nowRemoved($, memory, all, again))
 
-  const choice = chooseCut(all, { keep, ...size, request: s.request, isTyped })
+  const choice = chooseCut(all, { keep, ...size, request: s.request, isTyped: asked === 'user' })
   if ('why' in choice) return choice
   const gone = cutRows(all, choice)
   const removed = await nowRemoved($, memory, all, choice)
@@ -528,14 +528,14 @@ async function trim($: Engine, s: Session, all: readonly SessionMessage[], isTyp
 }
 
 /** After a reply: when a trim was refused, or the client did not take it, the mod asks for it once more itself. */
-async function retryTrim($: Engine, s: Session) {
+async function retryTrim($: Engine, s: Session, reason: string) {
   const memory = s.memory!
   if (!s.isTrimDue && !memory.offered) return
   const rows = await allRows($, s.id)
   carryOver(s, rows)
   if (!s.isTrimDue && !memory.offered) return
-  // The wrap-up saved it all, and the user may be done here, or it waits for an answer. If not, Claude asks at the next message.
-  if (isWrappedUp(rows) || isSavingMemory(rows, s.request)) return debug($, 'joro-context: no trim, the memory was just saved')
+  // The memory was saved, and the user may be done here, or the procedure waits for an answer. If not, Claude asks at the next message.
+  if (isWrappedUp(rows) || (reason === 'answer' && isSavingMemory(rows, s.request))) return debug($, 'joro-context: no trim, the memory was just saved')
   if (s.isTurnRunning) return
   s.isTrimDue = true
   s.isRetrying = true
@@ -606,7 +606,7 @@ async function afterReply($: Engine, s: Session, reason: string) {
       s.hasJustAwakened = false
       await adopt($, s)
     }
-    await retryTrim($, s)
+    await retryTrim($, s, reason)
     await saveLeft($, s, reason === 'answer')
   })
 }
@@ -780,7 +780,7 @@ export const register: Register = on => {
     }
     const asked = isAuto ? undefined : s.isRetrying ? 'mod' : 'user'
     if (wasNotTaken(s.memory, e.messages)) await note($, { result: 'not taken', by: 'client', why: 'the client left the conversation as it was after the last trim' })
-    const done = await orAsBefore(s, () => trim($, s, e.messages, asked === 'user'))
+    const done = await orAsBefore(s, () => trim($, s, e.messages, asked))
     if ('why' in done) {
       if (done.why !== 'small enough' && done.why !== WAITING) s.isTrimDue ||= asked !== 'user'
       await note($, { result: 'refused', by: 'mod', asked, why: done.why })

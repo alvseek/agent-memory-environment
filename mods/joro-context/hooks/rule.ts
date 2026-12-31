@@ -35,7 +35,7 @@ const FAILED = /^\s*(([^\n]{1,100} · )?API Error|You've hit your [^\n]*limit)/
 const NOT_USER = /^\s*(<task-notification|The \S+ plugin sent a message:)/
 
 // How a procedure is loaded: from a server, as a skill, or as a command that the client writes down.
-const LOADER = /^(mcp__\w+__read_procedure|Skill)$/
+const LOADER = /^(mcp__.+__read_procedure|Skill)$/
 const LOADED_COMMAND = /<command-name>\/?([^<\s]+)( \(MCP\))?<\/command-name>/
 const NOT_SERVED = /^\s*\{\s*"served"\s*:\s*false/
 const WRAP_UP = /(^|[:_])(project-)?wrap-up$/
@@ -196,7 +196,7 @@ function asksFirst(turn: readonly Row[]): boolean {
 
 /**
  * Whether the running turn saves the memory of the conversation: such a procedure was loaded in it, or in the
- * turn before, which then asked the user something, and so on back. `request` are the rows that began the turn.
+ * user's turn before, which then asked the user something, and so on back. `request` are the rows that began the turn.
  * That a procedure was loaded only to read it cannot be told.
  */
 export function isSavingMemory(rows: readonly Row[], request: readonly string[]): boolean {
@@ -210,7 +210,10 @@ export function isSavingMemory(rows: readonly Row[], request: readonly string[])
     while (COMMAND_ROW.test(rows[from - 1]?.text ?? '')) from--
     if (loaded.some(index => index >= from && index < end)) return true
     const before = starts.findLast(index => index < from)
-    if (before === undefined || !asksFirst(rows.slice(before, from))) return false
+    if (before === undefined) return false
+    const turn = rows.slice(before, from)
+    // A turn that a background task or a plugin began is no answer of the user's, so the question still stands.
+    if (isByUser(rows[before]!) ? !asksFirst(turn) : succeeded(turn, EPISODE_SAVES).length > 0) return false
     end = from
     start = before
   }

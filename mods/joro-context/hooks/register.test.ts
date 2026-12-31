@@ -548,8 +548,8 @@ describe('one trigger, one way', () => {
 describe('while a procedure saves the memory, the trim waits', () => {
   const WAITS = 'waits, because a procedure is saving the memory of this conversation'
   /** A conversation at 55% with a level of 60%, in the first step of a turn. */
-  const at55 = async ($: any, on: any, words: string) => {
-    const c = talk($, on)
+  const at55 = async ($: any, on: any, words: string, told: Client = {}) => {
+    const c = talk($, on, told)
     c.at.level = 588_000
     await c.begin('work')
     while (c.size() < 510_000) await c.step()
@@ -609,6 +609,33 @@ describe('while a procedure saves the memory, the trim waits', () => {
       expect(c.parts().length).toBe(1)
     })
   }
+
+  for (const [reason, size] of [['aborted', 800_000], ['error', 800_000], ['error', 600_000]] as const) {
+    test(`a trim that failed at ${size} is asked for again after "${reason}", also when such a procedure was loaded`, async ($, on) => {
+      let isBroken = true
+      const c = await at55($, on, 'save it', { onWrite: path => { if (isBroken && path.endsWith('part-1.json')) throw new Error('EBUSY') } })
+      if (size < 784_000) while (c.lines().length === 0) await c.step() // refused before it was loaded
+      c.load('update-memory')
+      await c.grow(size)
+      await c.step()
+      expect(c.results().some(([, why]) => why!.includes('could not be written'))).toBe(true)
+      isBroken = false
+      await c.end('API Error: overloaded', reason)
+      expect([c.at.commands, c.parts().length, c.lines().at(-1).asked]).toEqual([1, 1, 'mod'])
+    })
+  }
+
+  test('one that failed is not asked for again when the procedure came to its end', async ($, on) => {
+    let isBroken = true
+    const c = await at55($, on, 'save it', { onWrite: path => { if (isBroken && path.endsWith('part-1.json')) throw new Error('EBUSY') } })
+    c.load('update-memory')
+    await c.grow(800_000)
+    await c.step()
+    isBroken = false
+    c.save()
+    await c.end('Saved.')
+    expect([c.at.commands, c.parts().length]).toEqual([0, 0])
+  })
 
   test('the answer to its question still waits, and a typed /compact never does', async ($, on) => {
     const c = await at55($, on, 'wrap up')
