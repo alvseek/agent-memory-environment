@@ -19,6 +19,7 @@ import time
 PLACE = "live.js"
 _GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 _MOST_HEAD, _MOST_PAGES, _MOST_WAITING = 8192, 16, 500
+_MOST_ASKING, _ASKING = 8, 5.0       # so many may be asking at the same time, and for so many seconds in all
 _FROM_A_FILE = "null"        # what a browser calls the origin of a page that is a file; a web site has its own
 
 
@@ -59,18 +60,22 @@ class Live:
 
     def __init__(self, folder, first, changing):
         self._place, self._first, self._changing = Path(folder) / PLACE, first, changing
-        self._pages = {}
+        self._pages, self._asking = {}, threading.BoundedSemaphore(_MOST_ASKING)
         self._server = socket.socket()
         self._server.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)     # nobody else can take this port beside us
         self._server.bind(("127.0.0.1", 0))
         self._server.listen()
         self.port, self.secret = self._server.getsockname()[1], secrets.token_urlsafe(32)
         self._written = f"live({json.dumps({'port': self.port, 'secret': self.secret})})\n"
-        threading.Thread(target=self._accept, name="pages", daemon=True).start()
-        self._place.parent.mkdir(parents=True, exist_ok=True)
-        beside = self._place.with_suffix(".new")
-        beside.write_text(self._written, encoding="ascii")
-        replace(beside, self._place)
+        try:
+            self._place.parent.mkdir(parents=True, exist_ok=True)
+            beside = self._place.with_suffix(".new")
+            beside.write_text(self._written, encoding="ascii")
+            replace(beside, self._place)
+            threading.Thread(target=self._accept, name="pages", daemon=True).start()
+        except BaseException:
+            self._server.close()
+            raise
 
     @property
     def is_seen(self):
@@ -111,30 +116,52 @@ class Live:
             try:
                 page, _ = self._server.accept()
             except OSError:
-                return
-            threading.Thread(target=self._serve, args=(page,), name="page", daemon=True).start()
+                if self._server.fileno() < 0:
+                    return                       # closed by us
+                time.sleep(0.05)                 # the other side was gone again already
+                continue
+            if not self._asking.acquire(blocking=False):
+                page.close()                     # ours tries again by itself
+                continue
+            try:
+                threading.Thread(target=self._serve, args=(page,), name="page", daemon=True).start()
+            except RuntimeError:                 # no thread to be had just now
+                self._asking.release()
+                page.close()
 
     def _serve(self, page):
         try:
             with page:
-                page.settimeout(5)
-                head = b""
-                while b"\r\n\r\n" not in head and len(head) < _MOST_HEAD:
-                    piece = page.recv(4096)
-                    if not piece:
-                        return
-                    head += piece
-                asked = wanted(head.partition(b"\r\n\r\n")[0].decode("latin-1"), self.port, self.secret)
-                if asked is None or len(self._pages) >= _MOST_PAGES:
-                    page.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                    return
-                key, talk = asked
-                accept = base64.b64encode(hashlib.sha1((key + _GUID).encode()).digest()).decode()
-                page.sendall(f"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n".encode())
-                page.settimeout(None)
-                self._show(page, talk)
-        except OSError:
+                try:
+                    talk = self._let_in(page)
+                finally:
+                    self._asking.release()
+                if talk is not None:
+                    page.settimeout(None)
+                    self._show(page, talk)
+        except (OSError, RuntimeError):
             pass
+        finally:
+            with self._changing:
+                self._drop(page)
+
+    def _let_in(self, page):
+        """The talk that our page asks for, or None for anybody else."""
+        end, head = time.monotonic() + _ASKING, b""
+        while b"\r\n\r\n" not in head and len(head) < _MOST_HEAD:
+            page.settimeout(max(end - time.monotonic(), 0.001))
+            piece = page.recv(4096)
+            if not piece:
+                return None
+            head += piece
+        asked = wanted(head.partition(b"\r\n\r\n")[0].decode("latin-1"), self.port, self.secret)
+        if asked is None or len(self._pages) >= _MOST_PAGES:
+            page.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            return None
+        key, talk = asked
+        accept = base64.b64encode(hashlib.sha1((key + _GUID).encode()).digest()).decode()
+        page.sendall(f"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n".encode())
+        return talk
 
     def _show(self, page, talk):
         waiting = queue.SimpleQueue()

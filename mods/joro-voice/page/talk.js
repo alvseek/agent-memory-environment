@@ -22,7 +22,8 @@ const markdown = window.markdownit({ html: false, linkify: true })
 markdown.linkify.set({ fuzzyLink: false, fuzzyEmail: false })
 markdown.disable('image') // it would be a request to the internet
 // Only the web opens. `src/a.ts` would be a file beside this page, so it stays text.
-markdown.validateLink = address => /^https?:\/\//i.test(address)
+const isWeb = address => /^https?:\/\//i.test(address)
+markdown.validateLink = isWeb
 markdown.renderer.rules.link_open = (tokens, index, options, _, self) => {
   tokens[index].attrSet('target', '_blank')
   tokens[index].attrSet('rel', 'noopener noreferrer')
@@ -78,6 +79,17 @@ function withMermaid() {
   }))
 }
 
+/** Mermaid's strict mode lets links such as `mailto:` through, and pictures. Here the same holds as for other text. */
+function clean(figure) {
+  for (const picture of figure.querySelectorAll('image, img')) picture.remove()
+  for (const link of figure.querySelectorAll('a')) {
+    const address = link.getAttribute('href') ?? link.getAttribute('xlink:href') ?? ''
+    for (const name of ['href', 'xlink:href']) link.removeAttribute(name)
+    if (!isWeb(address)) continue
+    for (const [name, value] of Object.entries({ href: address, target: '_blank', rel: 'noopener noreferrer' })) link.setAttribute(name, value)
+  }
+}
+
 async function diagram(block, text) {
   try {
     if (!drawn.has(text)) drawn.set(text, withMermaid().then(mermaid => mermaid.render(`diagram-${++diagrams}`, text)))
@@ -85,6 +97,7 @@ async function diagram(block, text) {
     if (!block.isConnected) return
     const figure = make('div', 'diagram')
     figure.innerHTML = svg
+    clean(figure)
     source.set(figure, source.get(block)) // undefined for one within a list, whose block stays
     keep(() => block.replaceWith(figure))
   } catch (error) {

@@ -91,6 +91,7 @@ class Conversation:
         self._live, self._unsent_since = "", 0.0
         self.open_file = browser.open_file
         self.pages = None                 # the talks that he reads; see pages.Pages
+        self.open_pages = lambda: None    # makes them, or says why not
         self.put_back = lambda text: None  # into the box where he types
         self._takes_typed = False
         self._names = ()
@@ -138,8 +139,11 @@ class Conversation:
             else:
                 self._keep(text, _UNKNOWN)
             self._show(note=str(message.get("why", "")))
-        elif kind in ("talk", "part") and self.pages:
-            self.pages.told(message)
+        elif kind in ("talk", "part"):
+            if not self.pages and message.get("is_asked"):
+                self.pages = self.open_pages()       # it could not start before
+            if self.pages:
+                self.pages.told(message)
 
     def _open(self, path):
         try:
@@ -410,6 +414,16 @@ class Program:
     def quit(self):
         self._is_over = True
 
+    def _open_pages(self):
+        """The page for reading. Voice goes on without it."""
+        def warn(text):
+            self._conversation.told({"kind": "warning", "text": text})
+        try:
+            return pages.Pages(pages.folder(), self.on_main(warn))
+        except Exception as error:
+            warn(f"The page for reading could not start: {error}. Voice works without it; Ctrl with the talk key tries again.")
+            return None
+
     def on_main(self, action):
         return lambda *values: self._work.put(lambda: action(*values))
 
@@ -528,7 +542,8 @@ class Program:
             self._conversation.put_back = self._box.put_back
             watch = bridge.Watch(there, self.on_main(self._conversation.saw))
             others.start()
-            self._conversation.pages = pages.Pages(pages.folder(), self.on_main(lambda text: self._conversation.told({"kind": "warning", "text": text})))
+            self._conversation.open_pages = self._open_pages
+            self._conversation.pages = self._open_pages()
             threading.Thread(target=self._read, args=(lines,), name="input", daemon=True).start()
             threading.Thread(target=self._load, args=(engine,), name="load", daemon=True).start()
             key.start()  # before the light is looked at: from here on no hand can change it

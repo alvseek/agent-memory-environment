@@ -112,9 +112,9 @@ class Pages:
                     return
             if time.monotonic() - self._opened < _COMES_BACK_IN and not self._live.is_seen:
                 return                       # it was opened just now, and is on its way
+            self._write()
             if self._is_over.is_set():
                 return                       # he switched voice off meanwhile
-            self._write()
             self._opened = time.monotonic()
             self._window.open_window(f"{self._page.as_uri()}#{talk_id}")
         except OSError as error:

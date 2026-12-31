@@ -346,6 +346,20 @@ class ProgramTests(unittest.TestCase):
         self.assertEqual(len(json.loads((reading / "joro-talk-a1.js").read_text(encoding="ascii")[5:-2])["exchanges"][0]["parts"]), 31)
         print(f"from the mod's line to the page's connection: {sorted(waits)[15]:.0f} ms, at most {max(waits):.0f} ms")
 
+    def test_a_page_that_cannot_start_does_not_keep_voice_from_starting(self):
+        self.end()
+        place = self.folder / "reading/live.js"
+        place.write_text("live({})", encoding="ascii")
+        talk = {"id": "a1", "name": "Admiral", "about": "", "is_home": True, "exchanges": [{"number": 1, "parts": [{"who": "you", "text": "Hi"}]}]}
+        with place.open(encoding="ascii"):               # Windows does not let it be replaced
+            self.begin()
+            self.tell("hello", session_id="s1", typed=True)
+            self.write("Look at the map.")
+            self.wait(lambda: any(each["kind"] == "typed" for each in self.said))
+        self.tell("talk", talk=talk, is_asked=True)       # and once nobody holds it, the key brings the page
+        self.wait((self.folder / "opened.txt").exists)
+        self.assertEqual([each["text"] for each in self.finish()], ["Look at the map."])
+
     def wait(self, is_so, seconds=15):
         end = time.monotonic() + seconds
         while not is_so():

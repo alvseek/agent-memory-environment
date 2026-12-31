@@ -18,6 +18,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 MOD = HERE.parent / "mods/joro-voice"
@@ -160,6 +161,18 @@ class StoredTests(Case):
             with self.assertRaises(ValueError):
                 made.told(whole(talk([you("Hi")], id=bad), is_asked=True))
 
+    def test_voice_that_goes_off_while_the_talk_is_written_opens_no_window(self):
+        made = self.begin()
+        write = made._write
+
+        def written_as_voice_ends():
+            write()
+            made._is_over.set()
+        made._write = written_as_voice_ends
+        made._talks[ID] = talk([you("Hi")])
+        made._show(ID)
+        self.assertEqual(self.window.opened, [])
+
     def test_a_reader_does_not_keep_it_from_being_written(self):
         made = self.begin()
         made.told(whole(talk([you("Hi")]), is_asked=True))
@@ -260,6 +273,45 @@ class ConnectionTests(Case):
             self.assertLess(time.monotonic() - began, 10)
             until(lambda: len(self.live._pages) == 1, "the deaf one dropped")
 
+    def test_those_who_never_finish_asking_are_few_and_get_one_deadline(self):
+        before = threading.active_count()
+        crowd = [socket.create_connection(("127.0.0.1", self.port), 3) for _ in range(60)]
+        for each in crowd:
+            self.addCleanup(each.close)
+        time.sleep(0.3)
+        self.assertLess(threading.active_count() - before, 20)
+        slow, began = crowd[0], time.monotonic()
+        with contextlib.suppress(OSError):
+            while time.monotonic() - began < 9:               # a byte now and then does not make it longer
+                slow.sendall(b"x")
+                time.sleep(0.2)
+        self.assertLess(time.monotonic() - began, 7)
+        line, _, connection = ask(self.port, f"/{self.secret}/{ID}")
+        with connection:
+            self.assertIn("101", line)
+
+    def test_a_connection_that_cannot_be_served_ends_nothing(self):
+        real = threading.Thread
+        for broken in ("thread", "accept"):
+            with self.subTest(broken):
+                server = self.live._server
+                if broken == "thread":
+                    def none(*_, name=None, **more):
+                        if name == "page":
+                            raise RuntimeError("can't start new thread")
+                        return real(*_, name=name, **more)
+                    with mock.patch.object(live.threading, "Thread", none), contextlib.suppress(OSError):
+                        ask(self.port, f"/{self.secret}/{ID}")[2].close()
+                else:
+                    self.live._server = mock.Mock(wraps=server, accept=mock.Mock(side_effect=ConnectionResetError))
+                    with contextlib.suppress(OSError):        # the one that waits in the real accept goes first
+                        ask(self.port, f"/{self.secret}/{ID}")[2].close()
+                    time.sleep(0.2)
+                    self.live._server = server
+                line, _, connection = ask(self.port, f"/{self.secret}/{ID}")
+                with connection:
+                    self.assertIn("101", line)
+
     def test_the_place_goes_with_voice_but_not_when_another_voice_has_it(self):
         self.assertIn(self.secret, (self.reading / "live.js").read_text(encoding="ascii"))
         other = live.Live(self.reading, lambda id: None, threading.RLock())
@@ -323,6 +375,24 @@ class PageTests(Case):
     text = staticmethod(lambda page: page.inner_text("main"))
     rest = staticmethod(lambda page: page.evaluate("document.documentElement.scrollHeight - innerHeight - scrollY"))
 
+    def web(self):
+        """A server like one on the internet, and what was asked of it."""
+        hits = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                hits.append(self.path)
+                self.send_response(204)
+                self.end_headers()
+
+            def log_message(self, *_):
+                pass
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return server, hits
+
     def test_it_shows_all_kinds_of_text(self):
         tools = {"who": "tools", "calls": [{"name": "Bash", "text": "echo <b>x</b> **y**"}, {"name": "Read", "text": "{}"}]}
         made, page = self.start(talk([you("A\nB `c`", isSpoken=True), claude("**Yes**, so.\n\n# Big\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n- one\n\n```js\nlet a\n```\n\n```mermaid\nflowchart LR\n  A --> B\n```"), tools],
@@ -353,21 +423,25 @@ class PageTests(Case):
         self.assertEqual(page.locator("main img, main script, main iframe").count(), 0)
         self.assertEqual([each for each in page.asked if not each.startswith(("file:", "ws://127.0.0.1:"))], [])
 
+    def test_a_diagram_brings_no_link_or_picture_of_another_kind(self):
+        server, hits = self.web()
+        kinds = ("mailto:a@example.com", "file:///C:/Windows/notepad.exe", "ms-settings:x", "vscode://x", "//example.com/x", "https://example.com/ok")
+        diagrams = ["flowchart LR\n" + "\n".join(f'  N{n}[n{n}]\n  click N{n} href "{kind}" "tip"' for n, kind in enumerate(kinds)),
+                    'flowchart LR\n  P@{ img: "file:///C:/x.png", label: "p", w: 60, h: 60 }\n  Q@{ img: "http://127.0.0.1:%s/spy.png", label: "q", w: 60, h: 60 }' % server.server_port,
+                    'sequenceDiagram\n  participant A\n  link A: Mail @ mailto:a@example.com\n  link A: File @ file:///C:/x.exe\n  A->>A: hi',
+                    "classDiagram\n  class K\n  click K href \"file:///C:/x.exe\" \"tip\"",
+                    'gantt\n  dateFormat YYYY-MM-DD\n  section S\n  T :t1, 2026-01-01, 3d\n  click t1 href "file:///C:/x.exe"']
+        made, page = self.start(talk([claude("\n\n".join(f"```mermaid\n{each}\n```" for each in diagrams))]))
+        drawn(page, f"document.querySelectorAll('.diagram svg').length === {len(diagrams)}")
+        found = page.evaluate("""[...document.querySelectorAll('.diagram *')].flatMap(each => [...each.attributes]
+          .filter(a => /^(xlink:)?href$|^src$/.test(a.name) && !a.value.startsWith('#')).map(a => `${each.localName} ${a.value}`))""")
+        self.assertEqual(set(found) - {"a https://example.com/ok"}, set())
+        self.assertEqual(page.locator(".diagram image, .diagram img, .diagram foreignObject a").count(), 0)
+        self.assertIn("n0", self.text(page))
+        self.assertEqual(hits, [])                # Mermaid asks for the picture to measure it, and the page's policy stops that
+
     def test_the_page_can_reach_nothing_else(self):
-        hits = []
-
-        class Handler(http.server.BaseHTTPRequestHandler):
-            def do_GET(self):
-                hits.append(self.path)
-                self.send_response(204)
-                self.end_headers()
-
-            def log_message(self, *_):
-                pass
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.addCleanup(server.server_close)
-        self.addCleanup(server.shutdown)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+        server, hits = self.web()
         made, page = self.start(talk([you("Hi")]))
         done = page.evaluate("""async url => {
           const image = new Promise(end => { const i = new Image(); i.onload = () => end('image'); i.onerror = () => end('no'); i.src = url + 'image' })
