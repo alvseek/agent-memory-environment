@@ -172,7 +172,7 @@ class DrawingTests(unittest.TestCase):
             view, window = self.bar()
             view.change(0, agent=agent, is_away=is_away)
             texts = {}
-            for control in ({"state": "running"}, {"state": "running", "owner": "Unreal test"}, {"state": "checking_with_user"}, {"state": "stopped"}, None):
+            for control in ({"state": "running"}, {"state": "running", "owner": "Unreal test"}, {"state": "running", "owner": "Unreal test", "input_begun": False}, {"state": "checking_with_user"}, {"state": "stopped"}, None):
                 view.change(0, control=control)
                 width, _, shapes = window._layout(scale, False, 0)
                 name, pc = [shape for shape in shapes if isinstance(shape, panel.Text)][:2]
@@ -182,22 +182,56 @@ class DrawingTests(unittest.TestCase):
                 texts[pc.colour] = pc.text
             self.assertNotIn(bar._AWAY, texts)                                             # its colour means nothing about the PC
 
+    def test_every_state_of_the_pc_fits_beside_the_longest_name(self):
+        """Nothing is cut off: not the longest title, and not a title that is one long word."""
+        running = {"state": "running"}
+        controls = (running, {**running, "owner": "x", "input_begun": False}, *({**running, "owner": owner, "input_begun": True} for owner in (
+            "Unreal test", "Software Architect Two: check the new inventory window in the Unreal editor, all of it", "W" * 300, "W " * 300,
+            "Joro: C:/Work/IM/_worktrees/agent-memory-environment/worktree-2/BP_CombatBody_Party")),
+            {"state": "stopped"}, {"state": "user_took_over"}, {"state": "checking_with_user"}, None)
+        for scale, (agent, is_private), control in itertools.product((1.0, 1.25, 1.5, 1.75, 2.0), (("", False), ("Admiral", False), ("Software Architect Two", True), ("W" * 60, True)), controls):
+            view, window = self.bar()
+            view.change(0, control=control, agent=agent, is_private=is_private)
+            width, _, shapes = window._layout(scale, False, 0)
+            texts = [shape for shape in shapes if isinstance(shape, panel.Text)]
+            said = next(number for number, shape in enumerate(texts) if shape.text == view.said)
+            lines = texts[1 if agent else 0:said]
+            edge = texts[0].left if agent else width
+            self.assertEqual(texts[0].text.endswith("… · private"), len(agent) == 60)
+            colour, words = bar.bridge.describe(control)
+            if "WW" not in words and "W W" not in words:
+                self.assertLessEqual(len({shape.top for shape in lines}), 9, (scale, agent, words))
+            self.assertEqual("".join("".join(shape.text for shape in lines).split()), "".join(words.split()))
+            for shape in lines:
+                self.assertEqual(shape.colour, bar.COLOURS[colour])
+                self.assertLess(shape.left + window._window.wide(shape.text, shape.size, True), edge, (scale, agent, words))
+                self.assertLess(shape.top, texts[said].top)
+
+    def test_a_free_or_reserved_pc_takes_one_line_beside_the_usual_name_and_the_widest_age(self):
+        for scale, control in itertools.product((1.0, 1.25, 1.5, 1.75, 2.0), ({"state": "running"}, {"state": "running", "owner": "x", "input_begun": False})):
+            view, window = self.bar()
+            window._wall = lambda: (9 * 60 + 59) * 60.0
+            view.change(0, control=control, agent="Admiral", cache=cache.Cache(0, 3600))
+            texts = [shape.text for shape in window._layout(scale, False, 0)[2] if isinstance(shape, panel.Text)]
+            self.assertEqual(texts[:3], ["Admiral", bar.bridge.describe(control)[1], "9h 59m"], scale)
+
     def ages(self, view, window, scale=1.0):
         """The age as it is drawn, if it is, with its colour, and everything else that is drawn."""
         height, shapes = window._layout(scale, False, 0)[1:]
-        found = [shape for shape in shapes if isinstance(shape, panel.Text) and shape.text in view.age(window._wall())[0]]
+        found = [shape for shape in shapes if isinstance(shape, panel.Text) and shape.text == view.age(window._wall())[0]]
         self.assertLessEqual(len(found), 1)
         return found[0] if found else None, (height, [shape for shape in shapes if shape not in found])
 
     def test_the_age_stands_beside_the_name_moves_nothing_and_turns_orange(self):
         wall = [0.0]
-        states = {"state": "running"}, {"state": "running", "owner": "Unreal test"}, {"state": "checking_with_user"}, {"state": "stopped"}, None
+        states = {"state": "running"}, {"state": "running", "owner": "Unreal test"}, {"state": "running", "owner": "Unreal test", "input_begun": False}, {"state": "checking_with_user"}, {"state": "stopped"}, None
         for scale, agent, control in itertools.product((1.0, 1.25, 1.5, 1.75, 2.0), ("", "Admiral", "Software Architect", "Software Architect Two"), states):
             view, window = self.bar()
             window._wall = lambda: wall[0]
             view.change(0, agent=agent, control=control)
-            without = self.ages(view, window, scale)
             view.change(0, cache=cache.Cache(0, 3600))
+            wall[0] = 0.0
+            without = self.ages(view, window, scale)
             seen = []
             for minutes in (0, 1, 9, 59, 60, 61, 125, 599, 600, 1439, 2000, 60 * 24 * 99):
                 wall[0] = minutes * 60.0
@@ -208,11 +242,9 @@ class DrawingTests(unittest.TestCase):
                     name, pc = texts[:2] if agent else (None, texts[0])
                     self.assertEqual(age.colour, bar._COLD if minutes >= 60 else bar._FAINT)
                     self.assertLessEqual(age.left + age.width, name.left if name else round(408 * scale))
-                    if window._window.flow(0, 0, 10 ** 6, ((pc.text, True),), pc.colour, pc.size)[1] == window._window.flow(0, 0, pc.width, ((pc.text, True),), pc.colour, pc.size)[1]:
-                        self.assertLess(pc.left + window._window.wide(pc.text, pc.size, True), age.left)
+                    self.assertLess(pc.left + window._window.wide(pc.text, pc.size, True), age.left)
                     seen.append(minutes)
-            if control and control["state"] == "running" and not (control.get("owner") and agent == "Software Architect Two"):
-                self.assertEqual(seen, [1, 9, 59, 60, 61, 125, 599, 600, 1439, 2000, 60 * 24 * 99], (scale, agent, control))
+            self.assertEqual(seen, [1, 9, 59, 60, 61, 125, 599, 600, 1439, 2000, 60 * 24 * 99], (scale, agent, control))
 
     def test_the_age_is_drawn_anew_and_opens_nothing(self):
         now, drawn = [0.0], []

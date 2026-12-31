@@ -1432,14 +1432,29 @@ class AgentsTests(unittest.TestCase):
 class BridgeTests(unittest.TestCase):
     def test_colours(self):
         seen = {name: bridge.describe(control)[0] for name, control in {
-            "his": {"state": "running"}, "agent": {"state": "running", "owner": "Unreal test"}, "stopped": {"state": "stopped"},
+            "his": {"state": "running"}, "prepares": {"state": "running", "owner": "Unreal test", "input_begun": False},
+            "agent": {"state": "running", "owner": "Unreal test", "input_begun": True}, "older Bridge": {"state": "running", "owner": "Unreal test"},
+            "stopped": {"state": "stopped"}, "stopped before its first input": {"state": "stopped", "owner": "x", "input_begun": False},
             "taken": {"state": "user_took_over", "owner": "x"}, "asking": {"state": "checking_with_user"}, "off": None,
             "unknown": {"state": "new"}}.items()}
-        self.assertEqual(seen, {"his": "green", "agent": "red", "stopped": "yellow", "taken": "yellow", "asking": "yellow",
+        self.assertEqual(seen, {"his": "green", "prepares": "yellow", "agent": "red", "older Bridge": "red", "stopped": "pink",
+                                "stopped before its first input": "pink", "taken": "pink", "asking": "pink",
                                 "off": "grey", "unknown": "grey"})
         self.assertIn("not running", bridge.describe(None)[1])
         self.assertIn("Did you mean to take over?", bridge.describe({"state": "checking_with_user"})[1])
-        self.assertIn("Unreal test", bridge.describe({"state": "running", "owner": "Unreal test"})[1])
+        self.assertEqual(bridge.describe({"state": "running"})[1], "Bridge connected - no agent using it")
+        self.assertEqual(bridge.describe({"state": "running", "owner": "x", "input_begun": False})[1], "Bridge connected - agent preparing")
+        self.assertEqual(bridge.describe({"state": "running", "owner": "Unreal test"})[1], "Bridge used - Unreal test")
+        waiting = [bridge.describe({"state": state})[1] for state in ("stopped", "user_took_over", "checking_with_user")]
+        self.assertTrue(all(words.startswith("Bridge connected - waiting for your answer") for words in waiting))
+        self.assertEqual(len(set(waiting)), 3)
+
+    def test_a_title_of_any_length_stays_short(self):
+        def title(owner):
+            return bridge.describe({"state": "running", "owner": owner})[1].removeprefix("Bridge used - ")
+        self.assertEqual(title("x" * bridge.TITLE_MOST), "x" * bridge.TITLE_MOST)
+        self.assertEqual(title("x" * (bridge.TITLE_MOST + 1)), "x" * (bridge.TITLE_MOST - 1) + "…")
+        self.assertEqual(title("Joro:\n  fill in\tthe form"), "Joro: fill in the form")
 
     def test_only_an_address_on_this_pc(self):
         for bad in ("http://example.com:8110", "https://127.0.0.1:8110", "http://127.0.0.1@evil.test:1"):

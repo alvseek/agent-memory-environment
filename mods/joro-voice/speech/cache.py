@@ -15,14 +15,14 @@ class Cache:
     def is_cold(self, now):
         return self.lifetime is not None and now - self.at >= self.lifetime
 
-    def ages(self, now):
-        """The age in words, the most exact first and shorter ones after it. None in the first minute."""
+    def age(self, now):
+        """In words. Nothing in the first minute."""
         minutes = int((now - self.at) // 60)
         hours = minutes // 60
         if minutes < 1:
-            return ()
+            return ""
         if hours < 1:
-            return (f"{minutes}m",)
+            return f"{minutes}m"
         if hours < 10 and minutes % 60:
-            return f"{hours}h {minutes % 60}m", f"{hours}h"
-        return (f"{hours}h",) if hours < 48 else (f"{hours // 24}d",)
+            return f"{hours}h {minutes % 60}m"
+        return f"{hours}h" if hours < 48 else f"{hours // 24}d"

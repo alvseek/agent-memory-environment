@@ -294,14 +294,14 @@ class TalksTests(unittest.TestCase):
         self.join()
         self.hear("cache", at=1_000_000, lifetime=300)
         self.now = 240
-        self.assertEqual(self.view.age(1240), (("4m",), False))
+        self.assertEqual(self.view.age(1240), ("4m", False))
         self.hear("work", now="began", seconds=0)
         self.hear("work", now="answer")
-        self.assertEqual(self.view.age(1240), (("4m",), False))
+        self.assertEqual(self.view.age(1240), ("4m", False))
         self.now = 400
-        self.assertEqual(self.view.age(1400), (("6m",), True))
+        self.assertEqual(self.view.age(1400), ("6m", True))
         self.hear("cache", at=1_390_000)
-        self.assertEqual(self.view.age(1400), ((), False))
+        self.assertEqual(self.view.age(1400), ("", False))
 
     # ---- switching ---------------------------------------------------------------------------
     def test_he_switches_by_id_or_name_and_comes_back(self):
@@ -1173,37 +1173,37 @@ class TalksTests(unittest.TestCase):
     def test_the_age_of_the_prompt_cache_is_that_of_the_one_he_is_with(self):
         def age():
             return self.view.age(1000 + self.now)
-        self.assertEqual(age(), ((), False))
+        self.assertEqual(age(), ("", False))
         self.program.told({"kind": "cache", "at": 1_000_000, "lifetime": 300})
         self.now = 240
-        self.assertEqual(age(), (("4m",), False))
+        self.assertEqual(age(), ("4m", False))
         self.now = 300
-        self.assertEqual(age(), (("5m",), True))                  # what the client tells goes before the usual hour
+        self.assertEqual(age(), ("5m", True))                  # what the client tells goes before the usual hour
         self.join()
-        self.assertEqual(age(), ((), False))                      # nobody told when its last request was
+        self.assertEqual(age(), ("", False))                      # nobody told when its last request was
         self.hear("work", now="began", seconds=60)
         self.hear("work", now="asked")
         self.now = 310
         self.hear("work", now="writes")
         self.program.told({"kind": "cache", "at": 1_305_000, "lifetime": 3600})      # home goes on meanwhile
         self.now = 3700
-        self.assertEqual(age(), ((), False))                      # a reply runs
+        self.assertEqual(age(), ("", False))                      # a reply runs
         self.hear("work", now="answer")
-        self.assertEqual(age(), (("56m",), False))
+        self.assertEqual(age(), ("56m", False))
         self.now = 3900
-        self.assertEqual(age(), (("1h",), True))                  # the hour that is usual for its platform
+        self.assertEqual(age(), ("1h", True))                  # the hour that is usual for its platform
         self.hear("work", now="began", seconds=0)
         self.hear("work", now="asked")
         self.hear("work", now="again", count=1)
         self.hear("work", now="error")
-        self.assertEqual(age(), (("1h",), True))                  # a request that nothing answered renewed nothing
+        self.assertEqual(age(), ("1h", True))                  # a request that nothing answered renewed nothing
         self.now = 4000
         self.program.typed("/talk --switch home")
-        self.assertEqual(age(), (("1h 1m", "1h"), True))
+        self.assertEqual(age(), ("1h 1m", True))
         self.program.told({"kind": "hello", "session_id": "s1", "typed": True, "name": "Admiral"})
-        self.assertEqual(age()[0], ("1h 1m", "1h"))
+        self.assertEqual(age()[0], "1h 1m")
         self.program.told({"kind": "hello", "session_id": "s2", "typed": True, "name": "Admiral"})
-        self.assertEqual(age(), ((), False))                      # /clear began another conversation
+        self.assertEqual(age(), ("", False))                      # /clear began another conversation
 
     def test_a_turn_without_the_time_of_its_request_gets_no_other_ones(self):
         def turn(*states, at):
@@ -1213,13 +1213,13 @@ class TalksTests(unittest.TestCase):
             self.now = at + 120
             return self.view.age(1000 + self.now)[0]
         self.join()
-        self.assertEqual(turn("began", "asked", "writes", "answer", at=0), ("2m",))
-        self.assertEqual(turn("began", "asked", "error", at=600), ("12m",))          # nothing answered, so it is as old as before
-        self.assertEqual(turn("began", "asked", "aborted", at=1200), ("22m",))
-        self.assertEqual(turn("began", "writes", "answer", at=1800), ())             # a request that nobody told: its time is not known
-        self.assertEqual(turn("began", "asked", "answer", at=2400), ("2m",))
-        self.assertEqual(turn("began", "answer", at=3000), ())
-        self.assertEqual(turn("began", "asked", "tool", "asked", "error", at=3600), ("2m",))
+        self.assertEqual(turn("began", "asked", "writes", "answer", at=0), "2m")
+        self.assertEqual(turn("began", "asked", "error", at=600), "12m")          # nothing answered, so it is as old as before
+        self.assertEqual(turn("began", "asked", "aborted", at=1200), "22m")
+        self.assertEqual(turn("began", "writes", "answer", at=1800), "")             # a request that nobody told: its time is not known
+        self.assertEqual(turn("began", "asked", "answer", at=2400), "2m")
+        self.assertEqual(turn("began", "answer", at=3000), "")
+        self.assertEqual(turn("began", "asked", "tool", "asked", "error", at=3600), "2m")
 
     def test_without_a_known_lifetime_nothing_is_called_cold(self):
         other = {**UNREAL, "platform": "opencode"}
@@ -1229,7 +1229,7 @@ class TalksTests(unittest.TestCase):
         for now in ("began", "asked", "writes", "answer"):
             self.hear("work", now=now)
         self.now = 9000
-        self.assertEqual(self.view.age(1000 + self.now), (("2h 30m", "2h"), False))
+        self.assertEqual(self.view.age(1000 + self.now), ("2h 30m", False))
 
     def test_what_comes_from_an_agent_that_he_is_not_with_changes_nothing(self):
         for kind, more in (("reply", {"text": "x"}), ("work", {"now": "began"}), ("joined", {}), ("left", {"why": "x"}), ("page_ready", {"path": "C:\\x.md"})):

@@ -150,18 +150,21 @@ The page of another agent looks the same, in the same window, with its name in v
 
 ## The bar
 
-| Dot | Meaning |
-|---|---|
-| Green | The PC is yours |
-| Red | An agent reserved the mouse and keyboard |
-| Yellow | Stopped, paused, or asking you |
-| Grey, crossed out | The Bridge is not running |
+| Dot | Words beside it | Meaning |
+|---|---|---|
+| Green | "Bridge connected - no agent using it" | No agent has reserved the mouse and keyboard |
+| Yellow | "Bridge connected - agent preparing" | An agent has reserved them and has not used them yet |
+| Red | "Bridge used - " and the title of the task | The agent has begun to use them. It stays red until the task ends. A title of more than 80 characters is cut |
+| Pink | "Bridge connected - waiting for your answer." and what it is about | The agent goes on only after your word: you or an agent stopped the Bridge, you took over, or it asks "Did you mean to take over?" |
+| Grey, crossed out | "The Bridge is not running" | |
+
+Yellow needs a Bridge that reports the first input. With an older one the dot turns red as soon as an agent reserves.
 
 A blue edge means that it listens, and the line beside it says until when: "while you hold" or "until you tap again". A yellow edge means that words are not sent.
 
 It shrinks to the dot when nothing changed for 12 seconds and nothing waits for you. A new reply keeps it open for a minute, so that you can read to the end; what else the bar shows then stays with it. When you begin to speak, that minute is over and the 12 seconds count again. It never takes the focus, clicks go through it, and it is not in screen pictures. An app that owns the screen exclusively, as some games do, covers it; use borderless window mode there.
 
-After the Bridge was halted it refuses input until the agent resumes it on your word, so the dot stays yellow until then.
+After the Bridge was halted it refuses input until the agent resumes it on your word, so the dot stays pink until then.
 
 ## Install
 

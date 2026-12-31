@@ -20,6 +20,8 @@ _LISTENING = "#58a6ff"
 _DOTS, _STEP = 8, 0.125   # of the ring that turns, and seconds for each step
 _BACK, _TEXT, _FAINT = "#161b22", "#f0f6fc", "#a5afba"
 _COLD = "#ff8c37"         # the age of a prompt cache whose lifetime is over
+_WIDEST_AGE = "9h 59m"
+_WORDS_LEAST = 90         # at a scale of 100%, for the words about the PC: the age is left out before that, and then a long name is cut
 _AWAY = "#d2a8ff"         # the name of an agent that is not the one at home
 _RING = "#58a6ff", "#3f77b5", "#2c5078", "#24384f"
 
@@ -154,7 +156,7 @@ class View:
     def age(self, wall):
         """Of the prompt cache, in words, and whether it is cold. Nothing while a reply runs: each of its requests makes it new.
         It is no change of the bar, so it opens nothing and keeps nothing open."""
-        return (self.cache.ages(wall), self.cache.is_cold(wall)) if self.cache and not self.work.is_running else ((), False)
+        return (self.cache.age(wall), self.cache.is_cold(wall)) if self.cache and not self.work.is_running else ("", False)
 
     def is_small(self, now):
         is_asking = bool(self.control) and self.control.get("state") == "checking_with_user"
@@ -270,6 +272,15 @@ class Window:
             self._made = key, *self._window.whole(0, 0, width, text, COLOURS["pink"], size, True)
         return self._made[1:]
 
+    def _whom(self, most, size):
+        """The name of the one he is with and its width. A task may stand for a name, so it is cut where it is too wide."""
+        name, private = self._view.agent, " · private" if self._view.is_private else ""
+        whom, kept = name + private, len(name)
+        while name and (wide := self._window.wide(whom, size, True)) > most and kept > 1:
+            kept -= 1
+            whom = name[:kept].rstrip() + "…" + private
+        return (whom, wide) if name else ("", 0)
+
     def _laid(self, scale, is_small, now, question, left_out):
         view, panel = self._view, self._panel
         self._ring = None
@@ -287,22 +298,24 @@ class Window:
         signal = _LISTENING if view.listening else COLOURS["yellow"]
         top = unit(4)
         # Who has the PC stands with the dot, that means the same. Whom he is with is another matter, at the other end.
-        whom = f"{view.agent} · private" if view.is_private else view.agent
-        name = self._window.wide(whom, unit(13), True) if whom else 0
+        whom, name = self._whom(width - dot - 2 * unit(12) - unit(_WORDS_LEAST), unit(13))
         if name:
             shapes += self._window.flow(width - unit(12) - name, top, name, ((whom, True),), _AWAY if view.is_away else _TEXT, unit(13))[0]
         room = width - dot - unit(12) - (name + unit(12) if name else 0)
-        made, tall = self._window.flow(dot, top, room, ((who, True),), COLOURS[colour], unit(13))
+        # The place of the age is kept as soon as there is a cache, so that these words never move when it comes or grows.
+        gap = unit(6 if name else 12)
+        kept = self._window.wide(_WIDEST_AGE, unit(13), False) + gap if view.cache else 0
+        if room - kept < unit(_WORDS_LEAST):
+            kept = 0
+        # A long word of a task's title goes on in the next line, instead of being cut off at the name.
+        made, tall = self._window.whole(dot, top, room - kept, who, COLOURS[colour], unit(13), True)
         shapes += made
-        # Left of the name, which keeps its place. Where it would break the words about the PC, a shorter one stands there, or none.
-        ages, is_cold = view.age(self._wall())
-        for age in ages:
+        # Left of the name, which keeps its place.
+        age, is_cold = view.age(self._wall())
+        if age and kept:
             wide = self._window.wide(age, unit(13), False)
-            taken = wide + unit(6 if name else 12)
-            if self._window.flow(dot, top, room - taken, ((who, True),), COLOURS[colour], unit(13))[1] == tall:
-                right = width - unit(12) - (name + unit(6) if name else 0)
-                shapes += self._window.flow(right - wide, top, wide, ((age, False),), _COLD if is_cold else _FAINT, unit(13))[0]
-                break
+            right = width - unit(12) - (name + unit(6) if name else 0)
+            shapes += self._window.flow(right - wide, top, wide, ((age, False),), _COLD if is_cold else _FAINT, unit(13))[0]
         top += tall + unit(4)
         for text, fill, size, weight in (*(((each, _AWAY if number else _TEXT, 13, False) for number, each in enumerate(("Which one? Say or type its number", *view.choices)))
                                            if view.choices else ()), (question, COLOURS["pink"], 15, "question"), (view.listening_line(), signal, 14, False),

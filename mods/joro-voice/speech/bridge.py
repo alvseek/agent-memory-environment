@@ -6,19 +6,30 @@ import threading
 from urllib.parse import urlsplit
 
 USUAL = "http://127.0.0.1:8110"
+TITLE_MOST = 80      # signs of a task's title, which may be of any length
+_WAITS = "Bridge connected - waiting for your answer. "
+
+
+def _title(owner):
+    title = " ".join(str(owner).split())
+    return title if len(title) <= TITLE_MOST else title[:TITLE_MOST - 1].rstrip() + "…"
 
 
 def describe(control):
     """The colour of the dot and the words beside it."""
     state = control.get("state") if control else None
     if state == "running":
-        return ("red", f"{control['owner']} is using the PC") if control.get("owner") else ("green", "The PC is yours")
+        if not control.get("owner"):
+            return "green", "Bridge connected - no agent using it"
+        if control.get("input_begun") is False:  # an older Bridge does not tell, and then the PC counts as used
+            return "yellow", "Bridge connected - agent preparing"
+        return "red", f"Bridge used - {_title(control['owner'])}"
     if state == "stopped":
-        return "yellow", "Stopped. The agent waits for your word"
+        return "pink", _WAITS + "Stopped: say when to go on"
     if state == "user_took_over":
-        return "yellow", "Paused. You have the PC"
+        return "pink", _WAITS + "You have the PC: say when to go on"
     if state == "checking_with_user":
-        return "yellow", "Did you mean to take over? Say yes or no"
+        return "pink", _WAITS + "Did you mean to take over? Say yes or no"
     return "grey", "The Bridge is not running" if control is None else "The Bridge gives an unknown state"
 
 
