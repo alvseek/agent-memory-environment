@@ -532,6 +532,7 @@ export const register: Register = on => {
       if (turn === e.turnId) turn = undefined
       running.clear()
       wanted.clear()
+      await noteRequest($).catch(error => debug($, errorText(error))) // before the end, or the bar shows the old age for a moment
       progress($, { now: e.reason })
       if (e.reason === 'aborted' && isUnanswered) {
         void tell($, { kind: 'status', text: 'Claude was stopped before it answered your last words. It has them, and sees them with your next message.' })

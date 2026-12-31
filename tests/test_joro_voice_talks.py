@@ -951,6 +951,22 @@ class TalksTests(unittest.TestCase):
         self.program.told({"kind": "hello", "session_id": "s2", "typed": True, "name": "Admiral"})
         self.assertEqual(age(), ((), False))                      # /clear began another conversation
 
+    def test_a_turn_without_the_time_of_its_request_gets_no_other_ones(self):
+        def turn(*states, at):
+            self.now = at
+            for now in states:
+                self.hear("work", now=now)
+            self.now = at + 120
+            return self.view.age(1000 + self.now)[0]
+        self.join()
+        self.assertEqual(turn("began", "asked", "writes", "answer", at=0), ("2m",))
+        self.assertEqual(turn("began", "asked", "error", at=600), ("12m",))          # nothing answered, so it is as old as before
+        self.assertEqual(turn("began", "asked", "aborted", at=1200), ("22m",))
+        self.assertEqual(turn("began", "writes", "answer", at=1800), ())             # a request that nobody told: its time is not known
+        self.assertEqual(turn("began", "asked", "answer", at=2400), ("2m",))
+        self.assertEqual(turn("began", "answer", at=3000), ())
+        self.assertEqual(turn("began", "asked", "tool", "asked", "error", at=3600), ("2m",))
+
     def test_without_a_known_lifetime_nothing_is_called_cold(self):
         other = {**UNREAL, "platform": "opencode"}
         self.here(other)

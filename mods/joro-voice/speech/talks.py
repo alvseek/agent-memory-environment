@@ -48,7 +48,7 @@ class Talk:
     is_private: bool = False
     has_replied: bool = False    # in the turn that runs
     prompt_cache: cache.Cache | None = None  # None: when its last request went out is not known
-    asked: float | None = None   # when a request went out that nothing has answered yet
+    asked: float | None = None   # when the newest request of this turn went out, if that was told
 
 
 @dataclass(frozen=True)
@@ -195,11 +195,12 @@ class Talks:
             self._talks[key].work.told(self._clock(), message)
 
     def _requested(self, talk, now):
-        """A connector tells no time, but each request as it goes out. One that nothing answered has renewed nothing."""
-        if now == "asked":
-            talk.asked = self._wall()
-        elif now in ("thinks", "writes", "wants", "tool") and talk.asked is not None:
-            talk.prompt_cache, talk.asked = cache.Cache(talk.asked), None
+        """A connector tells no time, but each request as it goes out, if it knows. One that nothing answered has renewed nothing.
+        One that was answered and not told makes the older time wrong, so then nobody knows it."""
+        if now in ("began", "asked"):
+            talk.asked = self._wall() if now == "asked" else None
+        elif now in ("thinks", "writes", "wants", "tool", "answer", "refusal"):
+            talk.prompt_cache = cache.Cache(talk.asked) if talk.asked is not None else None
 
     # ---- connectors --------------------------------------------------------------------------
     def able(self, connector, can):

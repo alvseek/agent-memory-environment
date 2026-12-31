@@ -15,9 +15,9 @@ function world($: any, on: any, { attended = '1', agents = [] as any[], rows = [
   const held = { isOn: false, waiting: [] as ((drop?: string) => void)[] }
   on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
   on('command.register', () => ({ value: { command: 'talk' } }))
-  const client = { session: 's1', promptCache: undefined as any }
+  const client = { session: 's1', promptCache: undefined as any, slow: undefined as Promise<void> | undefined }
   on('session.id', () => ({ value: client.session }))
-  on('session.usage', () => ({ value: { startedAt: 0, context: {}, rateLimits: [], ...(client.promptCache && { promptCache: client.promptCache }) } }) as any)
+  on('session.usage', async () => (await client.slow, { value: { startedAt: 0, context: {}, rateLimits: [], ...(client.promptCache && { promptCache: client.promptCache }) } }) as any)
   on('session.measure', (_: any, e: any) => ({ changed: e.changed }))
   on('store.get', (_: any, e: any) => ({ value: store.get(e.key) }))
   on('store.set', (_: any, e: any) => { store.set(e.key, e.value); return { value: undefined } })
@@ -405,6 +405,24 @@ describe('the age of the prompt cache', () => {
     await step($, on, { agentId: 'a1' })
     await settle()
     expect(caches(seen)).toEqual([{ at: 4 * HOUR, lifetime: 3600 }])
+  })
+  test('is told before the end of the reply, or the bar would show the old one for a moment', async ($, on) => {
+    const { seen, talk, settle, client } = world($, on)
+    answers(on)
+    client.promptCache = until(2 * HOUR)
+    await talk('on')
+    await settle()
+    await $.turn.start({ text: 'x', turnId: 't1' } as any)
+    let go = () => {}
+    client.slow = new Promise(resolve => { go = resolve })
+    client.promptCache = until(5 * HOUR)
+    await step($, on)
+    const end = $.turn.complete({ turnId: 't1', reason: 'answer', answer: '' } as any)
+    await settle()
+    go()
+    await end
+    await settle()
+    expect(seen.sent.map(each => each.at ?? each.now).filter(each => [HOUR, 4 * HOUR, 'answer'].includes(each))).toEqual([HOUR, 4 * HOUR, 'answer'])
   })
   test('is right again after a restart, also when the last request came while voice was off', async ($, on) => {
     const store = new Map<string, any>([['cache-s1', { at: 1, lifetime: 300 }]])
