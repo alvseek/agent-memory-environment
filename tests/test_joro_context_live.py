@@ -554,6 +554,69 @@ def hermod_hangs(root):
     return not_renewed(root, "hermod_hangs", "hermod-hangs")
 
 
+def while_it_waits(lab, act):
+    """Starts something that brings a trim, and does something else one second after the slow server was asked."""
+    s = lab.s
+    before = len(s.results())
+    (s.control / "hermod-slow").touch()
+    act()
+    s.wait((s.control / "hermod-asked").exists, 60, "the slow call")
+    time.sleep(1)
+    return before
+
+
+def message_while_it_waits(root):
+    """He writes while a typed /compact waits for the fresh awakening; then a resume."""
+    lab = Lab(root, "message_while_it_waits")
+    options = {"env": None, "keep": True, "hermod": True}
+    with lab.session(**options) as s:
+        awakened_with_a_job(lab)
+        lab.fill("M1")
+        s.ask(WRAP_UP, 90)
+        lab.fill("M2")
+        before = while_it_waits(lab, lambda: s.send("/compact"))
+        s.send("The garden code is PLUM-1234. Reply with just OK.")
+        s.wait(lambda: len(s.results()) > before, 60, "the reply")
+    with lab.session(resume=s.id, **options) as s:
+        return {"answer": s.ask("What is the garden code? No tool."), "trims": lab.trims()}
+
+
+def message_in_a_job_while_it_waits(root):
+    """The same in the middle of a job."""
+    lab = Lab(root, "message_in_a_job_while_it_waits")
+    with lab.session(env=None, keep=True, hermod=True) as s:
+        awakened_with_a_job(lab)
+        lab.fill("M1")
+        s.ask(WRAP_UP, 90)
+    with lab.session(env=ROOMY, keep=True, hermod=True, resume=s.id) as s:
+        before = while_it_waits(lab, lambda: s.send(JOB))
+        s.send("One more thing: at the very end also write the code PLUM-1234.")
+        s.wait(lambda: len(s.results()) > before, 120, "the end of the job")
+        return {"result": s.results()[before]["result"], "sent": last_sent(lab), "trims": lab.trims()}
+
+
+def stopped_while_it_waits(root):
+    """Esc while the trim waits, after a message during the job; the next message brings the trim."""
+    lab = Lab(root, "stopped_while_it_waits")
+    with lab.session(env=None, keep=True, hermod=True) as s:
+        awakened_with_a_job(lab)
+        lab.fill("M1")
+        s.ask(WRAP_UP, 90)
+    with lab.session(env=ROOMY, keep=True, hermod=True, resume=s.id) as s:
+        def begin():
+            s.send(JOB)
+            s.wait(lambda: any(e.get("type") == "assistant" and '"Read"' in json.dumps(e) for e in s.events), 40, "the first read")
+            s.send("Also write the word KIWI-7777 at the very end.")
+        while_it_waits(lab, begin)
+        s.interrupt()
+        time.sleep(4)
+        (s.control / "hermod-slow").unlink()
+        s.ask("What is 3+4? Number only.")
+        parts = "".join(path.read_text(encoding="utf-8") for path in lab.file("").glob("part-*.md"))  # the fork needs seconds
+        s.wait(lambda: not lab.parts(), 45, "the save")
+        return {"kept": "KIWI-7777" in parts or "KIWI-7777" in json.dumps(last_sent(lab)), "trims": lab.trims(), "paired": is_paired(last_sent(lab))}
+
+
 def two_agents(root):
     """Two agents awakened, one wraps up: only its awakening is renewed."""
     lab = Lab(root, "two_agents")
@@ -914,7 +977,7 @@ def worker_without_memory(root):
 
 SCENARIOS = {f.__name__: f for f in (
     awakened_in_parts, read_again, long_list, only_what_a_save_needs, rules_of_the_user, three_trims, long_job, refused_until_the_end, pictures_and_attached_files, typed_and_resumed, failed_save, ended_before_checkpoint, without_disk,
-    skipped_save, guard_alone, mod_that_hangs, mod_that_does_not_load, crashed_fork, without_forks, saved_later, saved_later_in_a_worker, saved_later_under_the_users_rule, lessons_to_file, spoken_retry, wrapped_up, talk_after_a_wrap_up, renewed_twice, renewed_in_a_job, hermod_fails, hermod_hangs, two_agents, wrap_up_waits, wrap_up_at_its_limit, same_job_without_the_procedure, wrap_up_stopped, worker_without_memory)}
+    skipped_save, guard_alone, mod_that_hangs, mod_that_does_not_load, crashed_fork, without_forks, saved_later, saved_later_in_a_worker, saved_later_under_the_users_rule, lessons_to_file, spoken_retry, wrapped_up, talk_after_a_wrap_up, renewed_twice, renewed_in_a_job, hermod_fails, hermod_hangs, message_while_it_waits, message_in_a_job_while_it_waits, stopped_while_it_waits, two_agents, wrap_up_waits, wrap_up_at_its_limit, same_job_without_the_procedure, wrap_up_stopped, worker_without_memory)}
 
 
 @unittest.skipUnless(WANTED, "set JORO_LIVE=1 to run sessions that cost model tokens")
@@ -1148,6 +1211,25 @@ class LiveTests(unittest.TestCase):
         first, second = self.not_renewed("hermod_hangs", "no whole answer within 10 seconds")
         print("\na server that hangs:", first["ms"], "ms; one that answers:", second["ms"], "ms")
         self.assertLess(first["ms"], 13_000)
+
+    def test_a_message_that_comes_while_the_trim_waits_is_not_lost(self):
+        r = self.outcome("message_while_it_waits")
+        self.assertIn("PLUM-1234", r["answer"])
+        self.assertEqual([line["awakening"] for line in r["trims"]], ["renewed"])
+        self.assertGreater(r["trims"][0]["ms"], 4_900)
+
+    def test_nor_in_the_middle_of_a_job(self):
+        r = self.outcome("message_in_a_job_while_it_waits")
+        self.assertIn("TASK-DONE", r["result"])
+        self.assertIn("PLUM-1234", r["result"])
+        self.assertEqual(r["trims"][0]["awakening"], "renewed")
+        self.assertGreater(r["trims"][0]["ms"], 4_900)
+        self.assertTrue(is_paired(r["sent"]))
+
+    def test_after_esc_while_the_trim_waits_nothing_is_lost(self):
+        r = self.outcome("stopped_while_it_waits")
+        self.assertTrue(r["kept"], "what he wrote during the job is gone")
+        self.assertEqual((r["trims"][-1]["awakening"], r["paired"]), ("renewed", True))
 
     def test_only_the_agent_that_wrapped_up_is_renewed(self):
         r = self.outcome("two_agents")

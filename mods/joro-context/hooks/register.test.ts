@@ -770,6 +770,21 @@ describe('after a wrap-up', () => {
     expect(c.last.forks[1]).toContain('"awaken b"')
   })
 
+  test('the result of a call that ran beside its last save goes into the file', async ($, on) => {
+    const c = talk($, on, ALLOWED)
+    await c.begin('the job'); await grow(c, 500_000); await c.end()
+    await c.begin('wrap up')
+    c.at.rows.push(...call('mcp__hermod__read_procedure', 'load', '{"served":true}', { name: 'project-wrap-up' }))
+    const [side, save] = [call('Read', 'side', 'BESIDE-IT'), call('mcp__munnin__create_episode', 'save1', '{"uuid":"11111111-2222-4333-8444-555555555555"}', { agent_id: 'architect' })]
+    c.at.rows.push(side[0], save[0], side[1], save[1])
+    await c.end()
+    await c.begin('next')
+    while (c.parts().length === 0) await c.step()
+    expect(JSON.stringify(c.at.rows).includes('BESIDE-IT')).toBe(false)
+    expect(c.parts()[0]).toContain('BESIDE-IT')
+    expect(c.parts()[0]!.includes('You called mcp__munnin__create_episode')).toBe(false)
+  })
+
   test('no wrap-up: the part is saved as always, and the note says nothing of one', async ($, on) => {
     const c = talk($, on, ALLOWED)
     await c.begin('the job'); await grow(c, 800_000); await c.step()
@@ -843,8 +858,9 @@ describe('after a wrap-up', () => {
       ['one half fails', e => (e.tool.endsWith('__awaken') ? FRESH(e) : answer('store down', true)), 'awaken_coder answered with an error'],
       ['one half is cut short', e => (e.tool.endsWith('__awaken') ? FRESH(e) : answer('{"half')), 'JSON'],
       ['one half is refused', e => (e.tool.endsWith('__awaken') ? FRESH(e) : { deny: 'a rule of yours' }), 'was refused'],
+      ['one half is a notice of the client that the mod does not know', e => (e.tool.endsWith('__awaken') ? FRESH(e) : answer('Too long, see elsewhere. Preview: {')), 'JSON'],
       ['one half is empty', e => (e.tool.endsWith('__awaken') ? FRESH(e) : answer('')), 'answered with nothing'],
-      ['one half is far too large', e => (e.tool.endsWith('__awaken') ? FRESH(e) : answer('x'.repeat(5_000_000))), 'larger than what a trim leaves'],
+      ['one half is far too large', e => (e.tool.endsWith('__awaken') ? FRESH(e) : answer(JSON.stringify('x'.repeat(5_000_000)))), 'larger than what a trim leaves'],
     ]
     for (const [name, onServer, why] of failures) {
       test(`${name}: the old awakening stays whole, the trim goes on, and the next one tries again`, async ($, on) => {
@@ -873,6 +889,26 @@ describe('after a wrap-up', () => {
       expect([l.text().includes('OLD-M'), l.text().includes('OLD-H'), l.trims()[0].awakening]).toEqual([true, true, 'kept: no whole answer within 10 seconds'])
       expect(l.last.cut > 0).toBe(true) // else the client holds the end of every turn for a minute
     })
+
+    for (const isTaking of [true, false]) {
+      test(`after Esc while it waits, the note still tells what he wrote during the job, ${isTaking ? 'at once' : 'also when the client takes only the next offer'}`, async ($, on) => {
+        let answerNow = () => {}
+        const l = await lived($, on, { onServer: e => (e.tool.endsWith('__awaken') ? FRESH(e) : new Promise(done => { answerNow = () => done(FRESH(e)) })) })
+        await l.begin('next')
+        await l.step()
+        await l.append('delivery', 'and use PLUM', 'd1')
+        while (l.size() < 800_000) await l.step()
+        l.at.isTaking = isTaking
+        const trim = l.compact('auto')
+        await l.clock.settle()
+        await $.turn.complete({ turnId: 'x', reason: 'aborted', answer: '' } as any)
+        answerNow()
+        expect((await trim).skip).toBeUndefined()
+        l.at.isTaking = true
+        await l.clock.advance(2000)
+        expect(l.note()).toContain('and use PLUM')
+      })
+    }
 
     test('an answer that the client put into a file is read whole, or not used', async ($, on) => {
       const files: Record<string, string> = { 'C:/r/big.txt': JSON.stringify({ big: 'FRESH-BIG'.repeat(9000) }) }

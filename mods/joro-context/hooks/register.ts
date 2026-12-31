@@ -81,6 +81,8 @@ type Session = {
   request: string[]
   /** Messages that arrived during the running job and whose row was cut since. */
   repeated: string[]
+  /** The last trim came in the middle of a job, so its note tells of those messages, also when it is offered again later. */
+  isMidJob: boolean
   /** What the user's rows say that the last trim kept: the client appends those once more. */
   keptTexts: Set<string>
   /** The next message begins a new request. */
@@ -282,7 +284,7 @@ async function openSession($: Engine, id: string): Promise<Session> {
     if (agents.length > 0) memory = { ...(await newMemory($, agents[0]!, turnStarts(rows).length)), agents }
   }
   return {
-    id, memory, replies: memory?.replies ?? 0, request: [], repeated: [], keptTexts: new Set(), isRequestOver: true, isTurnRunning: false,
+    id, memory, replies: memory?.replies ?? 0, request: [], repeated: [], isMidJob: false, keptTexts: new Set(), isRequestOver: true, isTurnRunning: false,
     saves: [], savedBy: new Map(), ended: new Set(), hasAsked: false, isLooking: false, isCheckpointTurn: false,
     savedInTurn: undefined, onlySaving: undefined, isTrimDue: false, isRetrying: false, awakening: undefined, renewing: [], hasJustAwakened: false,
   }
@@ -493,7 +495,7 @@ async function without($: Engine, s: Session, rows: readonly SessionMessage[], c
   const wrapUp = memory.wrapUp && {
     ...memory.wrapUp, isOutdated: isOutdated(rows, memory.wrapUp), renewedAt: hasRenewed ? memory.wrapUp.renewedAt : undefined,
   }
-  const pointer: SessionMessage = { role: 'user', toolUses: [], text: pointerText(s.id, memory.parts, memory.removed, s.isTurnRunning ? s.repeated : [], wrapUp, hasRenewed) }
+  const pointer: SessionMessage = { role: 'user', toolUses: [], text: pointerText(s.id, memory.parts, memory.removed, s.isMidJob ? s.repeated : [], wrapUp, hasRenewed) }
   const messages = trimmed(rows, cut, pointer)
   s.keptTexts = new Set(messages.filter(row => row.role === 'user' && row.text !== '').map(row => row.text))
   memory.before = messages.map(row => row.handle ?? null)
@@ -516,7 +518,7 @@ async function wholeAnswer($: Engine, { tool, input }: Call, signal: AbortSignal
     if (size > MOST_BYTES || new TextEncoder().encode(text).length !== size) throw new Error(`the answer of ${name}, ${size} bytes, could not be read whole`)
   }
   if (text.trim() === '') throw new Error(`${name} answered with nothing`)
-  if (/^\s*[{[]/.test(text)) JSON.parse(text) // throws when it was cut short
+  JSON.parse(text) // both servers answer in JSON; this throws when it was cut short, or is a notice in its place
   return text
 }
 
@@ -554,6 +556,7 @@ async function awakenAgain($: Engine, s: Session, rows: readonly SessionMessage[
 async function trim($: Engine, s: Session, all: readonly SessionMessage[], asked: 'user' | 'mod' | undefined): Promise<SessionCompactResult | Extract<Choice, { why: string }> | { why: typeof WAITING }> {
   const memory = s.memory!
   carryOver(s, all)
+  const isMidJob = s.isTurnRunning // now, because Esc can end the turn while this waits
   const [{ keep, waitUntil }, size] = [await settings($), await sizes($, all)]
   if (asked === undefined && mayWait(size.tokens, size.window, waitUntil) && isSavingMemory(all, s.isRequestOver ? [] : s.request)) return { why: WAITING }
   const found = lastWrapUp(all, memory.agents)
@@ -571,6 +574,7 @@ async function trim($: Engine, s: Session, all: readonly SessionMessage[], asked
   const again = memory.offered && cutAgain(all, memory.offered)
   if (again) return without($, s, all, again, await nowRemoved($, memory, all, cutRows(all, again)))
 
+  s.isMidJob = isMidJob
   const facts = { keep, ...size, request: s.request, isTyped: asked === 'user' }
   const plain = chooseCut(all, facts)
   if ('why' in plain && plain.why !== 'no safe cut') return plain
@@ -592,10 +596,12 @@ async function trim($: Engine, s: Session, all: readonly SessionMessage[], asked
   const seen = await nowRemoved($, memory, fresh ? [...all, ...whole.filter(row => row.handle === undefined)] : all, gone)
   // A file with an answer of the old awakening is out of date, so the note does not send the agent there.
   const removed = seen.filter(entry => !(entry.isFile && entry.name && fresh?.files.has(samePath(entry.name))))
-  // What the wrap-up saved is not saved again. It had not seen a message that arrived while its save ran.
+  // What the wrap-up saved is not saved again. It had not seen what came while its save ran: messages, and results of calls beside it.
   const isSaved = (row: SessionMessage) => {
-    const index = wrapUp ? all.indexOf(row) : -1
-    return wrapUp !== undefined && index <= wrapUp.row && !(index >= wrapUp.call && memory.arrivals.some(arrival => arrival.after === row.handle))
+    if (!wrapUp) return false
+    const index = all.indexOf(row)
+    const isOwnResult = index === wrapUp.row && row.toolResults?.length === 1
+    return index < wrapUp.call || ((index === wrapUp.call || isOwnResult) && !memory.arrivals.some(arrival => arrival.after === row.handle))
   }
   const said = withoutSaves(all, gone, [...(memory.onlySaved ?? []), ...(s.onlySaving === undefined ? [] : [s.onlySaving])])
   const rows = said.filter(row => !isSaved(row))
@@ -603,7 +609,7 @@ async function trim($: Engine, s: Session, all: readonly SessionMessage[], asked
   const next = all.indexOf(whole.slice(cut.to).find(row => row.handle !== undefined) ?? all.at(-1)!)
 
   // Messages typed during this job hang on tool results; repeat those that go and do not stand with the fresh awakening.
-  if (s.isTurnRunning) {
+  if (isMidJob) {
     const start = all.findIndex(row => row.handle !== undefined && row.handle === s.request[0])
     const goneNow = gone.filter(row => all.indexOf(row) >= start)
     const placed = new Set(fresh?.gone.flatMap(fresh.arrived))

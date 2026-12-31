@@ -2,12 +2,14 @@
 
 usage: fake_hermod.py <control folder>
 The code in its answer comes from coder.txt there. While a file named "hermod-fails" exists it
-answers with an error, and while "hermod-hangs" exists it does not answer at all.
+answers with an error, while "hermod-hangs" exists it does not answer at all, and while "hermod-slow"
+exists it answers after five seconds. It makes a file "hermod-asked" before it waits.
 """
 
 import json
 from pathlib import Path
 import sys
+import time
 
 CONTROL = Path(sys.argv[1])
 
@@ -37,5 +39,8 @@ for line in sys.stdin:
     message = json.loads(line)
     if message.get("method") == "tools/call" and (CONTROL / "hermod-hangs").exists():
         continue
+    if message.get("method") == "tools/call" and (CONTROL / "hermod-slow").exists():
+        (CONTROL / "hermod-asked").touch()
+        time.sleep(5)
     if "id" in message and "method" in message:
         print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": respond(message)}), flush=True)
