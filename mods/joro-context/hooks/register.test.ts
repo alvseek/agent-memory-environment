@@ -553,6 +553,72 @@ describe('one trigger, one way', () => {
   })
 })
 
+describe('a trim that would take out too little', () => {
+  /** Much in the turn of the awakening, which stays, and a job that goes on after it. */
+  const heavy = async ($: any, on: any, size: number) => {
+    const c = talk($, on)
+    c.at.rows.splice(3, 0, ...call('Read', 'heavy', 'h'.repeat(size)))
+    await c.begin('the job')
+    return c
+  }
+
+  test('is refused at each step without a change, until enough can go, and then it helps', async ($, on) => {
+    const c = await heavy($, on, 60_000)
+    while (c.parts().length === 0) {
+      const [ids, size] = [c.at.rows.map(row => row.handle), c.size()]
+      await c.step()
+      if (c.parts().length === 0) expect(c.at.rows.slice(0, ids.length).map(row => row.handle)).toEqual(ids) // no new ids: the client wrote nothing again
+      else expect(size - c.size() > 50_000).toBe(true)
+    }
+    const found = c.lines()
+    expect(found.slice(0, -1).every(line => line.result === 'refused')).toBe(true)
+    expect(found.filter(line => line.why === 'too little could go').length > 1).toBe(true)
+    expect(found.at(-1).result).toBe('trimmed')
+  })
+
+  test('no three trims follow each other closely, which would end the turn', async ($, on) => {
+    const c = await heavy($, on, 50_000)
+    const trims: number[] = []
+    for (let step = 0; step < 40; step++) {
+      const before = c.parts().length
+      await c.step()
+      if (c.parts().length > before) trims.push(step)
+    }
+    expect(trims.length > 1).toBe(true)
+    expect(trims.slice(1).every((step, n) => step - trims[n]! > 3)).toBe(true)
+  })
+
+  test('is done all the same when the window is nearly full', async ($, on) => {
+    const c = await heavy($, on, 70_000)
+    while (c.parts().length === 0) await c.step()
+    const { tokens } = c.lines().at(-1)
+    expect([tokens > 930_000, tokens < 1_000_000, c.lines().some(line => line.why === 'too little could go')]).toEqual([true, true, true])
+  })
+
+  test('is told to the one who typed /compact', async ($, on) => {
+    const c = await heavy($, on, 60_000)
+    await c.step(); await c.step()
+    await c.end()
+    expect((await c.compact('manual')).skip).toContain('too little is left that could go')
+  })
+})
+
+test('what arrived during an earlier job is not repeated, also when the request began with a row that the client hides', async ($, on) => {
+  const c = talk($, on)
+  await c.begin('the first job')
+  await c.step()
+  await c.append('delivery', 'use PLUM there', 'd1')
+  await c.step()
+  await c.end()
+  await c.append('command', '<local-command-caveat>x</local-command-caveat>', 'hidden')
+  await c.begin('the second job')
+  await c.step()
+  await c.append('delivery', 'use QUINCE here', 'd2')
+  while (c.parts().length === 0) await c.step()
+  const note = c.at.rows.find(row => row.text.startsWith('[joro-context]')).text
+  expect([note.includes('QUINCE'), note.includes('PLUM')]).toEqual([true, false])
+})
+
 describe('while a procedure saves the memory, the trim waits', () => {
   const WAITS = 'waits, because a procedure is saving the memory of this conversation'
   /** A conversation at 55% with a level of 60%, in the first step of a turn. */
@@ -958,7 +1024,7 @@ describe('after a wrap-up', () => {
     }
 
     test('an answer that the client put into a file is read whole, or not used', async ($, on) => {
-      const files: Record<string, string> = { 'C:/r/big.txt': JSON.stringify({ big: 'FRESH-BIG'.repeat(9000) }) }
+      const files: Record<string, string> = { 'C:/r/big.txt': JSON.stringify({ big: 'FRESH-BIG'.repeat(900) }) }
       const l = await lived($, on, { files, onServer: e => (e.tool.endsWith('__awaken') ? answer('Output too large (90KB). Full output saved to: C:/r/big.txt\n\nPreview') : FRESH(e)) })
       const old = 'Output too large (90KB). Full output saved to: C:/r/old.txt\n\nPreview'
       l.at.rows.splice(1, 2, ...call('mcp__munnin__awaken', 'a', old, { domain: 'architect', mode: 'fresh' }), ...call('Read', 'o', 'OLD', { file_path: 'C:\\r\\old.txt' }))
@@ -973,6 +1039,61 @@ describe('after a wrap-up', () => {
       await l.compact('manual')
       expect([l.asked.length, l.text().includes('OLD-M'), l.trims()[0].awakening]).toEqual([0, true, 'kept: renewing is switched off'])
       expect(l.note()).toContain('You wrapped up this conversation')
+    })
+
+    describe('begun by a command, whose text the client does not show', () => {
+      const COMMAND = '<command-message>mcp__hermod__awaken-coder</command-message>\n<command-name>/mcp__hermod__awaken-coder</command-name>\n<command-args>architect</command-args>'
+      /** The same life, as rows that the mod really gets: the command, then at once the agent, which thinks first. */
+      const commanded = async ($: any, on: any, told: Client = {}) => {
+        const l = await lived($, on, told)
+        l.at.rows.splice(0, 1, say('user', COMMAND, 'q0'), say('assistant', '', 'q1'))
+        return l
+      }
+
+      test('the awakening is renewed once, old rows go, and Claude does not have to ask again', async ($, on) => {
+        const l = await commanded($, on)
+        await l.begin('next')
+        while (l.lines().length === 0) await l.step()
+        expect([l.lines()[0].result, l.lines()[0].awakening, l.size() < 450_000]).toEqual(['trimmed', 'renewed', true])
+        expect([l.at.rows[0].text, /OLD-|FIRST-JOB/.test(l.text()), isPaired(l.at.rows)]).toEqual([COMMAND, false, true])
+        expect(l.at.rows.some(row => row.toolUses.some((each: any) => each.tool_use_id.startsWith('toolu_joro')))).toBe(true)
+        for (let step = 0; step < 5; step++) await l.step()
+        expect([l.lines().length, l.asked.length]).toEqual([1, 2])
+      })
+
+      test('a wrap-up by command is known at once: the trim waits, and the next one renews', async ($, on) => {
+        const l = await commanded($, on)
+        // Instead of the wrap-up in his own words.
+        l.at.rows.splice(l.at.rows.findIndex(row => row.text === 'wrap up 1'), 3, say('user', COMMAND.replaceAll('awaken-coder', 'project-wrap-up'), 'w0'), say('assistant', '', 'w1'))
+        l.at.rows.pop()
+        while (l.size() < 800_000) l.at.rows.push(...call('Read', `w${l.at.rows.length}`, 'y'.repeat(4000)))
+        l.at.rows.push(say('assistant', 'Wrap-up complete.', 'w2'))
+        await l.compact('manual')
+        expect([l.trims()[0].awakening, l.trims()[0].wrapUp]).toEqual(['renewed', undefined])
+      })
+    })
+
+    test('an awakening whose turn is not found is not said to be renewed, and nobody is asked', async ($, on) => {
+      const l = await lived($, on)
+      l.at.rows.splice(0, 1) // the client shows nothing that began the first turn
+      await l.begin('next')
+      while (l.lines().length === 0) await l.step()
+      expect([l.lines()[0].result, l.lines()[0].awakening, l.asked.length]).toEqual(['trimmed', 'kept: the turn of the old one was not found', 0])
+      expect([l.text().includes('OLD-M'), l.note().includes('was renewed'), l.size() < 450_000]).toEqual([true, false, true])
+    })
+
+    test('when a fresh one leaves too little to go it is refused, the servers are asked once in five minutes, and nothing is claimed', async ($, on) => {
+      const l = await lived($, on)
+      l.at.rows = [...l.at.rows.slice(0, 5), say('assistant', 'here', 'z0'), ...l.at.rows.slice(-6)] // the awakening and the wrap-up, and nothing to cut
+      await l.begin('a picture of everything')
+      l.at.rows.push(...call('Read', 'huge', 'z'.repeat(75_000)))
+      const before = l.text()
+      for (let step = 0; step < 5; step++) await l.compact('auto')
+      expect(l.lines().map(line => [line.result, line.why, line.awakening])).toEqual(Array(5).fill(['refused', 'too little could go', 'kept: with a fresh one too little could go']))
+      expect([l.asked.length, l.text() === before, l.parts().length, l.last.forks.length]).toEqual([2, true, 0, 0])
+      await l.clock.advance(5 * 60_000)
+      await l.compact('auto')
+      expect(l.asked.length).toBe(4)
     })
 
     test('a trim that the client does not take claims nothing, and the next one renews', async ($, on) => {

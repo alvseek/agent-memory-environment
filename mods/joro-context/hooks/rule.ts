@@ -28,8 +28,11 @@ const MUNNIN = 'mcp__munnin__awaken'
 // An agent can awaken in several calls: Munnin gives it its memories, Hermod the coding half.
 const AWAKENINGS = [MUNNIN, 'mcp__hermod__awaken_coder']
 
-// Rows the client writes as the user, which begin no turn of their own.
-const COMMAND_ROW = /^\s*(<command-|<local-command-)/
+// Rows that the client writes for a typed command. In an editor it puts a note of the open file before them.
+const COMMAND_ROW = /^\s*(?:<(ide_\w+)>[\s\S]*?<\/\1>\s*)*<(?:command-|local-command-)/
+// A command that the agent answers names its message first, one that the client answers itself its name. The text that
+// the agent got for it is a row that a mod is not given. (So for 385 commands in transcripts up to 2.1.357.)
+const ANSWERED_COMMAND = /^\s*(?:<(ide_\w+)>[\s\S]*?<\/\1>\s*)*<command-message>/
 const INTERRUPTED = /^\s*\[Request interrupted/
 // What the client writes as the assistant when a request failed for good.
 const FAILED = /^\s*(([^\n]{1,100} · )?API Error|You've hit your [^\n]*limit)/
@@ -65,17 +68,32 @@ export const isPointer = (row: Row | undefined) => row?.role === 'user' && row.t
 
 export const isByUser = (row: Row) => !NOT_USER.test(row.text) && !isPointer(row)
 
-/** Where each turn begins: a plain user row that arrives while no tool call is being worked on. */
+/** Whether a command begins a turn by itself, because its text is not there to do it. */
+const beginsTurn = (row: Row, next: Row | undefined) =>
+  ANSWERED_COMMAND.test(row.text) &&
+  !(next?.role === 'user' && !isResult(next) && !INTERRUPTED.test(next.text) && !COMMAND_ROW.test(next.text) && isByUser(next))
+
+/** Where each turn begins: a plain user row that arrives while no tool call is being worked on, or a command. */
 export function turnStarts(rows: readonly Row[]): number[] {
   const starts: number[] = []
   let working = false
   rows.forEach((row, index) => {
     if (row.role === 'assistant') working = row.toolUses.length > 0
-    else if (INTERRUPTED.test(row.text) || COMMAND_ROW.test(row.text)) working = false
+    else if (INTERRUPTED.test(row.text) || COMMAND_ROW.test(row.text)) {
+      working = false
+      if (beginsTurn(row, rows[index + 1])) starts.push(index)
+    }
     else if (isResult(row)) working = true
     else if (!working) starts.push(index)
   })
   return starts
+}
+
+/** The first row of the turn that begins at `start`: commands right before it count with it, unless they began one. */
+function headOf(rows: readonly Row[], starts: readonly number[], start: number): number {
+  let head = start
+  while (COMMAND_ROW.test(rows[head - 1]?.text ?? '') && !starts.includes(head - 1)) head--
+  return head
 }
 
 /** Every call of one of these tools that succeeded, and the row it stands on. */
@@ -122,7 +140,7 @@ export function agentsOf(rows: readonly Row[], arrivals: readonly Arrival[] = []
       if (isPointer(rows[start])) { isCut = true; break }
       const isHis = isByUser(rows[start]!)
       if (isHis) words.push(rows[start]!.text)
-      for (let at = start - 1; COMMAND_ROW.test(rows[at]?.text ?? ''); at--) words.push(rows[at]!.text)
+      words.push(...rows.slice(headOf(rows, starts, start), start).map(row => row.text))
       const end = Math.min(starts[n + 1] ?? rows.length, index)
       words.push(...arrivals.filter(({ after, text }) => {
         const at = places.get(after) ?? -1
@@ -187,9 +205,7 @@ export function awakeningTurns(rows: readonly Row[], mine: readonly string[] = a
     const to = marked < 0 ? next : marked + 1
     const awakens = calls.some(index => index >= start && index < to)
     if (!awakens && !(isUnfinished && isByUser(rows[start]!))) return
-    let from = start
-    while (COMMAND_ROW.test(rows[from - 1]?.text ?? '')) from--
-    found.push({ start, from, to })
+    found.push({ start, from: headOf(rows, starts, start), to })
     const last = rows.slice(start, to).findLast(row => !COMMAND_ROW.test(row.text))
     isUnfinished = last?.role !== 'assistant' || last.toolUses.length > 0 || FAILED.test(last.text)
   })
@@ -215,7 +231,8 @@ export function openingEnd(rows: readonly Row[], mine: readonly string[] = agent
   const [first] = awakenings(rows)
   if (!first) return undefined
   const stay = protectedRows(rows, mine)
-  let end = awakeningTurns(rows, mine).find(turn => first.index < turn.to)?.to ?? rows.length
+  // When it is not known where its turn began, it ends where the next one begins.
+  let end = awakeningTurns(rows, mine).find(turn => first.index < turn.to)?.to ?? turnStarts(rows).find(start => start > first.index) ?? rows.length
   while (stay.has(end)) end++
   return end
 }
@@ -292,8 +309,7 @@ export function isSavingMemory(rows: readonly Row[], request: readonly string[])
   const noted = rows.findIndex(row => row.handle !== undefined && request.includes(row.handle))
   let start = noted >= 0 ? noted : starts.at(-1) ?? 0
   for (let end = rows.length; ; ) {
-    let from = start
-    while (COMMAND_ROW.test(rows[from - 1]?.text ?? '')) from--
+    const from = headOf(rows, starts, start)
     if (loaded.some(index => index >= from && index < end)) return true
     const before = starts.findLast(index => index < from)
     if (before === undefined) return false
@@ -328,7 +344,7 @@ function savesIn(rows: readonly Row[]) {
   // Saved in the turn that loaded it, or in one that went on with it after a question.
   const ofWrapUps = loads.flatMap(loaded => {
     const isCommand = rows[loaded]!.role === 'user'
-    let turn = isCommand ? starts.findIndex(start => start > loaded) : starts.findLastIndex(start => start <= loaded)
+    let turn = isCommand ? starts.findIndex(start => start >= loaded) : starts.findLastIndex(start => start <= loaded)
     if (turn < 0) return []
     for (; turn + 1 < starts.length; turn++) {
       const text = rows.slice(starts[turn], starts[turn + 1])
@@ -461,18 +477,31 @@ export function cutAgain(rows: readonly Row[], gone: readonly string[], mine: re
   return { from, to, kept, ...(early.length > 0 && { early }) }
 }
 
-export type Choice = Cut | { why: 'not awakened' | 'small enough' | 'no safe cut' }
+/**
+ * The least share of what a trim aims for that it has to take out. Less is no help: every trim has all that stays
+ * written to the prompt cache again, Claude asks for the next one a few steps later, and after the third such trim in a
+ * row it ends the turn. A refused one costs no tokens, and more can go with every step of the job. Where the window is
+ * nearly full there is no time to wait for that, so less will do.
+ */
+export const leastShare = (tokens: number, window: number): number => (mayWait(tokens, window, 95) ? 0.25 : 0.05)
+export const TOO_LITTLE = 'too little could go'
+
+export type Choice = Cut | { why: 'not awakened' | 'small enough' | 'no safe cut' | typeof TOO_LITTLE }
+
+/** How many tokens a trim aims to take out. Undefined when the conversation is small enough. */
+export function excessOf({ tokens, window, keep, fixed, isTyped }: Facts): number | undefined {
+  const excess = tokens - (window * keep) / 100
+  if (excess > 0) return excess
+  return isTyped ? Math.max(tokens - fixed, 0) / 2 : undefined
+}
 
 /** Chooses the cut that leaves the conversation nearest to the target size. */
 export function chooseCut(rows: readonly Row[], facts: Facts): Choice {
   const mine = facts.mine ?? agentsOf(rows).mine
   const from = openingEnd(rows, mine)
   if (from === undefined) return { why: 'not awakened' }
-  let excess = facts.tokens - (facts.window * facts.keep) / 100
-  if (excess <= 0) {
-    if (!facts.isTyped) return { why: 'small enough' }
-    excess = Math.max(facts.tokens - facts.fixed, 0) / 2
-  }
+  const excess = excessOf(facts)
+  if (excess === undefined) return { why: 'small enough' }
 
   const first = isPointer(rows[from]) ? from + 1 : from
   const bad = splitting(rows)

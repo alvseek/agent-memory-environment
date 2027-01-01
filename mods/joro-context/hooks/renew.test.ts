@@ -48,6 +48,14 @@ describe('a fresh awakening', () => {
     expect(openingEnd(after)).toBe(6)
     expect([isRenewed(rows), isRenewed(after)]).toEqual([false, true])
   })
+  test('one that a command began is renewed, and the command stays', async () => {
+    // The client does not show a mod the text that the command stands for.
+    const command = say('user', '<command-message>mcp__hermod__awaken-coder</command-message>\n<command-name>/mcp__hermod__awaken-coder</command-name>\n<command-args>a</command-args>')
+    const rows = [command, say('assistant', ''), ...munnin(), ...hermod(), ...job(3), say('assistant', 'here'), ...talk('x'), ...wrapUp(), ...talk('y')]
+    const after = renew(rows)
+    expect(told(after).slice(1, 7)).toEqual(['awaken', 'NEW-0-awaken', 'awaken_coder', 'NEW-1-awaken_coder', AWAKENED_AGAIN, 'x'])
+    expect([after[0], paired(after), isRenewed(after)]).toEqual([command, true, true])
+  })
   test('with Munnin alone there is only that half', async () => {
     expect(plan([say('user', 'go'), ...munnin(), say('assistant', 'ok'), ...wrapUp()])!.calls.map(call => call.tool)).toEqual(['mcp__munnin__awaken'])
   })

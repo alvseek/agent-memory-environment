@@ -1,6 +1,6 @@
 import type { EngineInterface, Register, SessionCompactInput, SessionCompactResult, SessionMessage } from 'claude-code'
 import {
-  agentsOf, awakenings, awakeningsWithin, CHECKPOINT, chooseCut, cutAgain, cutRows, guessed, isFromUser, isOutdated, isSavingMemory, isWrappedUp, KEEP, landmark, lastSave, lastWrapUp, length, openingEnd, maySave, mayWait, notRecognised, placeOf, saveNumber, trimmed, turnStarts, WAIT_UNTIL, WAITING, withoutSaves, type Choice, type Cut, type WrapUp,
+  agentsOf, awakenings, awakeningsWithin, CHECKPOINT, chooseCut, cutAgain, cutRows, excessOf, guessed, isFromUser, isOutdated, isSavingMemory, isWrappedUp, KEEP, landmark, lastSave, leastShare, lastWrapUp, length, openingEnd, maySave, mayWait, notRecognised, placeOf, saveNumber, TOO_LITTLE, trimmed, turnStarts, WAIT_UNTIL, WAITING, withoutSaves, type Choice, type Cut, type WrapUp,
 } from './rule'
 import { askRules, episodesIn, isEinherjarsRule, isNeeded, ownFile, place, savedAnswer, settled } from './allow'
 import { isHisText, isRenewed, renewalOf, renewed, type Call } from './renew'
@@ -114,6 +114,8 @@ type Session = {
   others: string | undefined
   /** The calls of a fresh awakening that run now: the user approved the same ones the first time. */
   renewing: readonly Call[]
+  /** What the servers answered for the wrap-up with this id, or why not, until a trim has used it; see ASK_AGAIN_MS. */
+  fetched: { id: string; at: number; answers?: readonly string[]; why?: string } | undefined
   hasJustAwakened: boolean
 }
 
@@ -122,6 +124,8 @@ const BEAT_MS = 60_000
 const DEAD_MS = 5 * BEAT_MS
 /** How long a trim waits for a fresh awakening. */
 const RENEW_MS = 10_000
+/** While trims are refused, Claude asks before every step; the servers are asked again only after this time. */
+const ASK_AGAIN_MS = 5 * 60_000
 /** The largest answer that one read of a file gives whole. */
 const MOST_BYTES = 4 * 1024 * 1024
 /** Characters in a token, for answers of the memory servers; measured. */
@@ -292,7 +296,7 @@ async function openSession($: Engine, id: string): Promise<Session> {
   return {
     id, memory, replies: memory?.replies ?? 0, request: [], repeated: [], isMidJob: false, keptTexts: new Set(), isRequestOver: true, isTurnRunning: false,
     saves: [], savedBy: new Map(), ended: new Set(), hasAsked: false, isLooking: false, isCheckpointTurn: false,
-    savedInTurn: undefined, onlySaving: undefined, isTrimDue: false, isRetrying: false, awakening: undefined, unrecognised: undefined, others: undefined, renewing: [], hasJustAwakened: false,
+    savedInTurn: undefined, onlySaving: undefined, isTrimDue: false, isRetrying: false, awakening: undefined, unrecognised: undefined, others: undefined, renewing: [], fetched: undefined, hasJustAwakened: false,
   }
 }
 
@@ -538,19 +542,25 @@ async function awakenAgain($: Engine, s: Session, rows: readonly SessionMessage[
   if (!(await settings($)).renews) return void (s.awakening = 'kept: renewing is switched off')
   const renewal = renewalOf(rows, wrapUp, mine)
   if (!renewal) return void (s.awakening = 'kept: another agent awakened in the same turn')
+  if (renewal.calls.length === 0) return void (s.awakening = 'kept: the turn of the old one was not found')
+  const asked = await $.clock.now()
+  const known = s.fetched?.id === wrapUp.id && asked - s.fetched.at < ASK_AGAIN_MS ? s.fetched : undefined
+  if (known?.why) return void (s.awakening = known.why)
   const stop = new AbortController()
   s.renewing = renewal.calls
   try {
-    const late = $.clock.sleep(RENEW_MS).then(() => { throw new Error(`no whole answer within ${RENEW_MS / 1000} seconds`) })
-    const answers = await Promise.race([Promise.all(renewal.calls.map(call => wholeAnswer($, call, stop.signal))), late])
+    const late = () => $.clock.sleep(RENEW_MS).then(() => { throw new Error(`no whole answer within ${RENEW_MS / 1000} seconds`) })
+    const answers = known?.answers ?? await Promise.race([Promise.all(renewal.calls.map(call => wholeAnswer($, call, stop.signal))), late()])
+    s.fetched = known ?? { id: wrapUp.id, at: asked, answers }
     const gone = renewal.groups.flatMap(group => group.gone).sort((a, b) => a - b).map(index => rows[index]!)
     const size = (some: readonly { length: number }[]) => some.reduce((sum, each) => sum + each.length, 0)
     const old = gone.reduce((sum, row) => sum + length(row), 0)
     if (size(answers) > Math.max(room * PER_TOKEN, old)) throw new Error(`the fresh one, ${size(answers)} characters, is larger than what a trim leaves`)
     const arrived = (row: SessionMessage) => arrivals.filter(each => each.after === row.handle && isHisText(each.text)).map(each => each.text)
-    return { rows: renewed(rows, renewal, answers, arrived, await $.clock.now()), gone, files: new Set(renewal.files.map(samePath)), arrived }
+    return { rows: renewed(rows, renewal, answers, arrived, asked), at: new Date(s.fetched.at).toISOString(), gone, files: new Set(renewal.files.map(samePath)), arrived }
   } catch (error) {
     s.awakening = `kept: ${reasonOf(error)}`
+    s.fetched = { id: wrapUp.id, at: asked, why: s.awakening }
     return undefined
   } finally {
     s.renewing = []
@@ -591,19 +601,30 @@ async function trim($: Engine, s: Session, all: readonly SessionMessage[], asked
   const facts = { keep, ...size, request: s.request, isTyped: asked === 'user', mine }
   const plain = chooseCut(all, facts)
   if ('why' in plain && plain.why !== 'no safe cut') return plain
-  const fresh = await awakenAgain($, s, all, (size.window * keep) / 100, mine)
-  const whole = fresh?.rows ?? all
+  const inTokens = (some: readonly SessionMessage[]) =>
+    (Math.max(size.tokens - size.fixed, 0) * some.reduce((sum, row) => sum + length(row), 0)) / Math.max(all.reduce((sum, row) => sum + length(row), 0), 1)
+  /** Whether enough goes when these rows are cut so, a fresh awakening counted in. */
+  const isHelp = (some: readonly SessionMessage[], cut: Cut) =>
+    inTokens(all) - inTokens(trimmed(some, cut, { role: 'user', text: '', toolUses: [] })) >= excessOf(facts)! * leastShare(size.tokens, size.window)
+  let fresh = await awakenAgain($, s, all, (size.window * keep) / 100, mine)
   let choice = plain
   if (fresh) {
-    const long = (some: readonly SessionMessage[]) => some.reduce((sum, row) => sum + length(row), 0)
-    choice = chooseCut(whole, { ...facts, tokens: size.fixed + (Math.max(size.tokens - size.fixed, 0) * long(whole)) / Math.max(long(all), 1) })
-    const end = openingEnd(whole, mine)!
+    choice = chooseCut(fresh.rows, { ...facts, tokens: size.fixed + inTokens(fresh.rows) })
+    const end = openingEnd(fresh.rows, mine)!
     if ('why' in choice) choice = { from: end, to: end, kept: [] } // the old awakening was enough
-    memory.wrapUp!.renewedAt = await now($)
-    s.awakening = 'renewed'
+    if (isHelp(fresh.rows, choice)) {
+      memory.wrapUp!.renewedAt = fresh.at
+      s.awakening = 'renewed'
+    } else {
+      fresh = undefined
+      choice = plain
+      s.awakening = 'kept: with a fresh one too little could go'
+    }
   }
   if ('why' in choice) return choice
+  const whole = fresh?.rows ?? all
   const cut = choice
+  if (!fresh && !isHelp(all, cut)) return { why: TOO_LITTLE }
   const going = new Set([...(fresh?.gone ?? []), ...cutRows(whole, cut)])
   const gone = all.filter(row => going.has(row))
   const seen = await nowRemoved($, memory, fresh ? [...all, ...whole.filter(row => row.handle === undefined)] : all, gone)
@@ -623,7 +644,7 @@ async function trim($: Engine, s: Session, all: readonly SessionMessage[], asked
 
   // Messages typed during this job hang on tool results; repeat those that go and do not stand with the fresh awakening.
   if (isMidJob) {
-    const start = all.findIndex(row => row.handle !== undefined && row.handle === s.request[0])
+    const start = all.findIndex(row => row.handle !== undefined && s.request.includes(row.handle)) // the first may be a row that the client hides
     const goneNow = gone.filter(row => all.indexOf(row) >= start)
     const placed = new Set(fresh?.gone.flatMap(fresh.arrived))
     s.repeated.push(...memory.arrivals.filter(({ after, text }) => goneNow.some(row => row.handle === after) && !placed.has(text)).map(arrival => arrival.text))
@@ -935,6 +956,7 @@ export const register: Register = on => {
       return { skip: asked === 'user' ? nothingToTrim(done.why as Exclude<typeof done.why, typeof WAITING>) : `joro-context: ${done.why}` }
     }
     s.isTrimDue = false
+    s.fetched = undefined
     await note($, { result: 'trimmed', by: 'mod', asked, awakening: s.awakening, wrapUp: s.unrecognised, others: s.others })
     return done
   }).catch(async ($, e, next) => {

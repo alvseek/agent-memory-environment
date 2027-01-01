@@ -1,5 +1,5 @@
 import { PROCEDURE, TEMPLATE } from './allow'
-import { CHECKPOINT, MARK, type Choice, type Row } from './rule'
+import { CHECKPOINT, MARK, TOO_LITTLE, type Choice, type Row } from './rule'
 import type { Removed } from './sources'
 
 // Every text that joro-context writes: to the agent, into the conversation and
@@ -241,4 +241,6 @@ export const shortText = (rows: readonly Row[], arrivals: readonly Arrival[]): s
 export const nothingToTrim = (why: Extract<Choice, { why: string }>['why']): string =>
   why === 'not awakened'
     ? 'Nothing to trim: no awakened agent was found in this conversation.'
+    : why === TOO_LITTLE
+    ? 'Not trimmed: beside the awakening and what is being worked on, too little is left that could go.'
     : 'Nothing to trim: there is no good place to cut between the awakening and your last message.'

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'claude-code/testing'
-import { agentsOf, awakeningsWithin, chooseCut, cutAgain, cutRows, isFromUser, isSavingMemory, isWrappedUp, landmark, lastWrapUp, maySave, notRecognised, mayWait, openingEnd, saveNumber, withoutSaves, trimmed, turnStarts, type Cut, type Facts, type Row } from './rule'
+import { agentsOf, awakeningTurns, awakeningsWithin, chooseCut, cutAgain, cutRows, isFromUser, isSavingMemory, isWrappedUp, landmark, lastWrapUp, maySave, notRecognised, mayWait, openingEnd, saveNumber, withoutSaves, trimmed, turnStarts, type Cut, type Facts, type Row } from './rule'
 
 let id = 0
 const say = (role: 'user' | 'assistant', text: string): Row => ({ role, text, toolUses: [], handle: `h${id++}` })
@@ -152,6 +152,81 @@ describe('turns', () => {
   })
   test('rows of a typed command start none', async () => {
     expect(turnStarts([say('user', '<command-name>/compact</command-name>'), say('user', '<local-command-stdout>x'), say('user', 'hi')])).toEqual([2])
+  })
+})
+
+describe('a command whose text the client does not show', () => {
+  // Claude Code writes two rows for a command that the agent answers: its name, and the text it stands for. A mod gets
+  // only the first. A command that the client answers itself begins with its name, and its output is a row of its own.
+  const typed = (name: string, args = '') => say('user', `<command-message>${name}</command-message>\n<command-name>/${name}</command-name>\n<command-args>${args}</command-args>`)
+  const local = (name: string) => say('user', `<command-name>/${name}</command-name>\n            <command-message>${name}</command-message>\n            <command-args></command-args>`)
+  const inEditor = (row: Row): Row => ({ ...row, text: `<ide_opened_file>The user opened the file C:/plum.ts in the IDE.</ide_opened_file>\n${row.text}` })
+  const thinks = () => say('assistant', '')
+  const use = (tool: string, input: object, text = '{}'): Row[] => {
+    const key = `v${id++}`
+    return [{ role: 'assistant', text: '', toolUses: [{ tool_use_id: key, tool, input: input as Record<string, unknown>, text }], handle: `h${id++}` }, result(key)]
+  }
+  const awaken = (domain: string) => [...use('mcp__munnin__awaken', { domain }), ...use('mcp__hermod__awaken_coder', { domain })]
+  const start = () => [typed('mcp__hermod__awaken-coder', 'plum'), thinks(), ...awaken('plum'), thinks(), say('assistant', 'Plum is here')]
+  const create = (uuid = '11111111-2222-4333-8444-555555555555') => use('mcp__munnin__create_episode', { agent_id: 'plum' }, `{"uuid":"${uuid}"}`)
+  const wrapUp = () => [typed('mcp__hermod__project-wrap-up'), thinks(), ...create(), say('assistant', 'Wrapped up.')]
+
+  test('begins a turn, and a local one still begins none, also with a file open in the editor', async () => {
+    for (const shape of [(row: Row) => row, inEditor]) {
+      expect(turnStarts([shape(typed('review')), thinks(), say('assistant', 'fine'), shape(local('talk')), ...talk('a')])).toEqual([0, 4])
+      expect(turnStarts([shape(local('compact')), say('user', '<local-command-stdout>done</local-command-stdout>'), ...talk('a')])).toEqual([2])
+      expect(turnStarts([...talk('a'), shape(local('compact'))])).toEqual([0])
+      expect(turnStarts([...talk('a'), shape(typed('review'))])).toEqual([0, 2]) // just sent, not answered yet
+    }
+  })
+  test('is one turn with its text where that is shown, and not with what comes after an interruption or by itself', async () => {
+    expect(turnStarts([typed('review'), say('user', '# Review'), say('assistant', 'fine')])).toEqual([1])
+    expect(turnStarts([typed('review'), interrupted(), ...talk('a')])).toEqual([0, 2])
+    expect(turnStarts([typed('review'), ...talk('<task-notification>')])).toEqual([0, 1])
+  })
+  test('the awakening that it began is bounded and stays, and the old rows go', async () => {
+    const rows = [...start(), local('talk'), ...['a', 'b', 'c', 'd', 'e', 'f'].flatMap(name => talk(name))]
+    expect(openingEnd(rows)).toBe(start().length + 1) // the local command belongs to what was before it
+    const cut = asCut(chooseCut(rows, facts({ tokens: 900 })))
+    const left = trimmed(rows, cut, say('user', '[joro-context] pointer'))
+    expect(left.slice(0, start().length)).toEqual(rows.slice(0, start().length))
+    expect(cutRows(rows, cut).some(row => row.text.startsWith('a'))).toBe(true)
+  })
+  test('the same for one that comes later, with the command', async () => {
+    const half = [typed('mcp__hermod__awaken-coder', 'plum'), thinks(), ...use('mcp__hermod__awaken_coder', { domain: 'plum' }), say('assistant', 'ready')]
+    const rows = [say('user', 'awaken plum'), ...awaken('plum'), say('assistant', 'here'), ...talk('a'), ...half, ...talk('b'), ...talk('last')]
+    const left = trimAt(rows, 'last')
+    expect(left.slice(7, 7 + half.length)).toEqual(half)
+    expect(left.some(row => /^[ab] /.test(row.text))).toBe(false)
+  })
+  test('a command that was never answered before it stays a turn of its own', async () => {
+    expect(awakeningTurns([typed('review'), ...start(), ...talk('a')])).toEqual([{ start: 1, from: 1, to: 1 + start().length }])
+  })
+  test('another agent that it names belongs to the conversation', async () => {
+    const rows = [...start(), ...talk('a'), typed('munnin:awaken-agent', 'quince'), thinks(), ...use('mcp__munnin__awaken', { domain: 'quince' }), say('assistant', 'here')]
+    expect(agentsOf(rows)).toEqual({ mine: ['plum', 'quince'], unsure: [] })
+  })
+  test('an awakening in a turn whose beginning is not known ends where the next turn begins', async () => {
+    const rows = [thinks(), ...awaken('plum'), say('assistant', 'here'), ...['a', 'b', 'c', 'd', 'e', 'f'].flatMap(name => talk(name))]
+    expect(openingEnd(rows)).toBe(6)
+    expect('why' in chooseCut(rows, facts())).toBe(false)
+  })
+  test('a wrap-up by command is running until its turn ends', async () => {
+    const begun = [...start(), ...talk('a'), typed('mcp__hermod__project-wrap-up'), thinks(), ...use('Read', {})]
+    expect(isSavingMemory(begun, [])).toBe(true)
+    expect(isSavingMemory(begun.map((row, n) => (n === begun.length - 4 ? inEditor(row) : row)), [])).toBe(true)
+    expect(isSavingMemory([...start(), ...wrapUp(), typed('review'), thinks()], [])).toBe(false)
+    expect(isSavingMemory([...start(), ...wrapUp(), local('compact')], [])).toBe(true) // the turn of the wrap-up is still the last one
+  })
+  test('a wrap-up by command is found at once, and a save in the turn after it is none of its own', async () => {
+    const rows = [...start(), ...talk('a'), ...wrapUp()]
+    expect(lastWrapUp(rows)?.agent).toBe('plum')
+    expect(notRecognised(rows, ['plum'])).toBeUndefined()
+    expect(isWrappedUp(rows)).toBe(true)
+    expect(isWrappedUp([...rows, typed('review'), thinks()])).toBe(false)
+    const empty = [...start(), typed('mcp__hermod__project-wrap-up'), thinks(), say('assistant', 'Nothing to save.')]
+    expect(lastWrapUp([...empty, say('user', 'save this'), ...create(), say('assistant', 'ok')])).toBeUndefined()
+    expect(lastWrapUp([...empty, typed('keep-this'), thinks(), ...create(), say('assistant', 'ok')])).toBeUndefined()
   })
 })
 

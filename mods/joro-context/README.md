@@ -14,9 +14,16 @@ The saving is done by a fork: a background copy of the conversation, with everyt
 | You type `/compact` | The same, at once. Below 30% it trims about half of the conversation. Text after `/compact` is not used. |
 | The save fails, or the fork crashes or skips it | The file stays. When no reply is running, also after Esc or an error, another fork saves the part from the file. If that fails too, the mod says so and tries again after each of your messages, typed or spoken through joro-voice. |
 | The trim is refused, for example because the file cannot be written | Nothing is removed. Claude asks again before its next request, and when the reply ends, the mod asks once more with a `/compact` of its own. If Claude Code did not take a trim, the same one is offered again, without a second save. |
+| Too little could go | Nothing is removed, and no renewal is claimed. See [below](#when-too-little-could-go). |
 | A wrap-up has just finished | The mod does not ask for a refused trim, because the wrap-up saved it all. It goes by the calls: the wrap-up procedure was loaded and an episode saved after it. Your next message ends this. A part that still waits in a file is saved all the same. |
 | No fork can be started | Asks the agent in the conversation itself to save from the file, in a turn of its own, after a reply that ended normally. |
 | A session ends before that save | The file stays. The next conversation of the same agent in the same project saves it. Another agent only gets a notice. |
+
+### When too little could go
+
+A trim aims at `keep_percent`. When it could take out less than a quarter of what that needs, for example because a long job stands in the turn of the awakening, it is refused. A trim has a price: the next request writes all that stays to the prompt cache again. And after three trims within a few steps Claude Code ends the turn with "Autocompact is thrashing". A refusal costs no tokens and does not count as one of the three.
+
+Claude Code asks again before each request; a mod cannot stop that. Each step adds something that can go, so a later request brings a trim that helps. Above 95% of the window a twentieth is enough, because there is no time left to wait. The memory servers are asked for a fresh awakening at most once in five minutes meanwhile.
 
 ### While a wrap-up runs
 
@@ -39,7 +46,7 @@ The next trim looks whether one of these procedures has saved an episode in the 
 
 - **What goes:** the old answers and everything else in the turns that awakened this agent, such as files it read or a first job that began in the same message. The wrap-up has saved that.
 - **What stays:** your own messages of those turns, and the awakening of an agent that you added.
-- **All or nothing:** if one call fails, is refused, is not whole, or takes longer than 10 seconds, the old awakening stays whole, the trim goes on without it, and the next trim tries again. The note then says that the awakening may be out of date.
+- **All or nothing:** if one call fails, is refused, is not whole, or takes longer than 10 seconds, the old awakening stays whole, the trim goes on without it, and the next trim tries again. The same when the fresh one would leave too little to take out, or when the turn of the old one is not found. The note then says that the awakening may be out of date.
 - **The largest answer:** both together may hold what a trim leaves, about 750,000 characters with a window of 1M and `keep_percent` 30, or as much as the old awakening took. One answer may have 4 MiB.
 - **When not:** without a wrap-up; when the agent awakened again by itself after it; and when an agent that you added awakened in the same message.
 
@@ -53,7 +60,7 @@ It works only in conversations where Munnin's `awaken` succeeded. In any other, 
 
 What stays, unless [a wrap-up](#after-a-wrap-up) came after it:
 
-- Everything up to the end of the turn with Munnin's first successful `awaken`.
+- Everything up to the end of the turn with Munnin's first successful `awaken`. A command such as `/awaken-coder` begins a turn like a message does; one that Claude Code answers itself, such as `/compact`, begins none.
 - Every other turn with a successful Munnin `awaken` or Hermod `awaken_coder` of the conversation's own agent, or of one that you added, whole, wherever it stands. So a coding half that comes later stays. What lies between such turns can still be trimmed.
 - If one of those turns was interrupted, your next message continues it and stays too, until a turn ends normally.
 - The request being worked on, your last message, and a tool call together with its result.
@@ -161,7 +168,7 @@ Get-ChildItem "$HOME\.joro\context\*\trims.log" | Sort-Object LastWriteTime | Se
 
 | `by` | Meaning |
 |---|---|
-| `mod` | The mod answered. `why` is `small enough`, `no safe cut`, `waits, because a procedure is saving the memory of this conversation`, that no agent awakened, that Claude asked ahead of time, or an error in its own words, such as a file that could not be written. `ms` is how long it took. |
+| `mod` | The mod answered. `why` is `small enough`, `no safe cut`, `too little could go`, `waits, because a procedure is saving the memory of this conversation`, that no agent awakened, that Claude asked ahead of time, or an error in its own words, such as a file that could not be written. `ms` is how long it took. |
 | `guard` | The mod gave no answer at all, most likely because it was not loaded. The guard refused, so that Claude's own summary does not replace the conversation. |
 | `client` | `not taken`: the mod had answered the trim before this one, and Claude Code left the conversation as it was. |
 
@@ -190,6 +197,7 @@ It reads the transcripts that Claude Code keeps anyway and shows what they would
 - When no fork can be started, a message you type during the checkpoint turn joins that turn, and the same Munnin calls are allowed for it. If that turn is removed later, it is saved whole, so the part that it read from its file may reach Munnin twice.
 - A save may add to any episode that it listed, not only to the one that fits best.
 - In plan mode the client does not let a mod allow a call that writes, so a save cannot succeed there.
+- Claude Code does not show a mod the text that a command stands for, only the row that names it. The mod goes by the form of that row: one that the agent answers begins with `<command-message>`, one that Claude Code answers itself with `<command-name>`. Another form in a later version has to be added.
 - A forked conversation starts its own count.
 - Every step of a fork reads the whole conversation from the prompt cache. A checkpoint took four or five steps in the tests.
 - The dates of a part that was cut in the middle of a job end at the time of the trim, not of its last step.
