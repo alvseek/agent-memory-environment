@@ -86,6 +86,7 @@ describe('switching', () => {
     const answer = await talk()
     await clock.settle()
     expect(answer.text).toContain('Voice is on')
+    expect(answer.text).toContain('The key and Space together, in either order, stop the reply')
     expect(answer.context?.[0]).toContain('[spoken]')
     expect(seen.opened[0]![0]).toBe('C:/py/pythonw.exe')
     expect(seen.sent).toEqual([{ kind: 'hello', session_id: 's1', typed: true }])

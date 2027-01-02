@@ -517,7 +517,7 @@ async function switchOn($: Engine, origin: string): Promise<{ text: string; cont
   $.clock.after(0, () => { void listen($, mine) }) // a timer, because this command must not wait for it
   return {
     text: 'Voice is on. The talk key is Caps Lock unless you changed it. Hold it, speak, and let go to send. ' +
-      'Or tap it, speak, and tap again to send; between the two taps you can pause as long as you like. With Shift the words go into a small box below the bar instead, where you can change them and Enter sends them; Alt with the key opens that box to type in, and Ctrl with the key the conversation for reading. Say "cancel" to send nothing, "stop" to end the reply, "stop everything" to end background work too.',
+      'Or tap it, speak, and tap again to send; between the two taps you can pause as long as you like. With Shift the words go into a small box below the bar instead, where you can change them and Enter sends them; Alt with the key opens that box to type in, and Ctrl with the key the conversation for reading. The key and Space together, in either order, stop the reply. Say "cancel" to send nothing, "stop" to end the reply, "stop everything" to end background work too.',
     context: [NOTE],
   }
 }

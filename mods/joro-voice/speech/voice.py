@@ -67,6 +67,7 @@ class Stood:
 
 
 _UNKNOWN = Stood(None, talks.UNKNOWN)
+_KEPT = "keep", "stopped"            # "stopped": by the key, so that nobody tells him that nothing was heard
 
 
 class Conversation:
@@ -88,6 +89,8 @@ class Conversation:
         self._begun = self._typing = None  # what stood in the bar when he began to speak, and to type: a Stood each
         self._kept_from = self._draft_from = _UNKNOWN      # the same for the words that wait, and for what lies in the closed box
         self._purposes = deque()          # of the listenings that ended and whose text is still to come, and what stood there
+        self._results = deque()           # texts that wait, because he may still press Space with the key
+        self.is_ending = lambda: False    # whether he may: see gesture.Gesture
         self._live, self._unsent_since = "", 0.0
         self.open_file = browser.open_file
         self.pages = None                 # the talks that he reads; see pages.Pages
@@ -229,7 +232,20 @@ class Conversation:
             if self._view.listening:
                 self._show(said=text)
 
+    def keep(self):
+        """The last listening ended to be sent, and now he stopped."""
+        if self._purposes and self._purposes[-1][0] != "drop":
+            self._purposes[-1] = "stopped", self._purposes[-1][1]
+
     def finished(self, result):
+        self._results.append(result)
+        self._conclude_all()
+
+    def _conclude_all(self):
+        while self._results and not self.is_ending():
+            self._conclude(self._results.popleft())
+
+    def _conclude(self, result):
         purpose, begun = self._purposes.popleft() if self._purposes else ("send", self._begin())
         if purpose == "drop":
             return
@@ -242,7 +258,7 @@ class Conversation:
             self._talks.cancel()
         if result.dropped:
             self._tell_unsent(result.dropped)
-        if result.text and purpose == "keep":
+        if result.text and purpose in _KEPT:
             self._keep(result.text, begun)
         elif result.text and purpose == "send" and self._decides(result.text, begun):
             pass                                   # words that wait are no part of a yes, and go on waiting
@@ -254,7 +270,7 @@ class Conversation:
             self._deliver(text, purpose, begun)
         elif result.is_cancelled:
             self._show(said="Cancelled. Nothing was sent.")
-        elif not result.stop:
+        elif not result.stop and purpose != "stopped":
             self._show(said="I heard nothing.")
 
     def _decides(self, text, begun):
@@ -336,12 +352,12 @@ class Conversation:
             self._show(unsent=f"{self._view.unsent} {text}".strip(), said="")
 
     def has_unsent(self):
-        return bool(self._view.unsent) or bool(self._purposes and self._purposes[-1][0] == "keep")
+        return bool(self._view.unsent) or bool(self._purposes and self._purposes[-1][0] in _KEPT)
 
     def send_unsent(self, to_box=False):
         purpose = "edit" if to_box else "send"
         for number in range(len(self._purposes) - 1, -1, -1):
-            if self._purposes[number][0] == "keep":  # its text is still to come
+            if self._purposes[number][0] in _KEPT:  # its text is still to come
                 self._purposes[number] = purpose, self._later(self._purposes[number][1])
                 return
         text = self._view.unsent
@@ -356,6 +372,7 @@ class Conversation:
     def tick(self):
         """Old words must not go out by a tap that was meant to begin something new."""
         self._talks.tick()
+        self._conclude_all()
         if self._view.listening or self._purposes:
             self._unsent_since = self._clock() if self._view.unsent else 0.0
         elif self._view.unsent and self._clock() - self._unsent_since > self._options.unsent_seconds:
@@ -364,6 +381,10 @@ class Conversation:
 
     def leave(self, draft=""):
         """Voice ends. `draft` is what he typed and did not send."""
+        if self._results:
+            self._purposes = deque(("drop" if purpose == "drop" else "keep", begun) for purpose, begun in self._purposes)
+            while self._results:
+                self._conclude(self._results.popleft())
         is_open = self._view.listening or any(purpose != "drop" for purpose, _ in self._purposes)
         text = f"{self._view.unsent} {self._live if is_open else ''}".strip()
         self._purposes.clear()
@@ -397,6 +418,11 @@ class Conversation:
         self._beside(stop_bridge)
         if self._reach and (away or scope == "everything"):
             self._beside(stop_agents)
+
+    def stop_pressed(self):
+        """By the key, without a word."""
+        self._show(note="")          # a "Stopped." that still stands there would be no change, and the bar would stay small
+        self.stopped("reply")
 
     def problem(self, text):
         self._show(**{"note" if self._view.unsent else "said": f"Voice has a problem: {text}"})
@@ -453,12 +479,20 @@ class Program:
         recording.stop()
         if why in gesture.NOT_HIS and self._options.end_sound:
             chime.play()  # after the microphone has closed
-        self._conversation.ended(purpose)
+        self._conversation.ended("stopped" if why == gesture.STOP else purpose)
         self._listener.write(purpose == "edit")
         self._listener.release(is_wanted=purpose != "drop")
 
+    def keep(self):
+        self._note_end("keep", gesture.STOP)
+        self._conversation.keep()
+
     def silence(self):
         return self._listener.silence()
+
+    def _stop(self):
+        self._gesture.stop()
+        self._conversation.stop_pressed()
 
     def _microphone_failed(self, error):
         self._gesture.fail(gesture.MICROPHONE)
@@ -540,6 +574,7 @@ class Program:
                                        lambda text: self.send({"kind": "problem", "text": text}))
         self._conversation = Conversation(self.send, there, view, self._options, reach=others)
         self._gesture = gesture.Gesture(self, self._options, self._conversation.has_unsent, self._conversation.send_unsent)
+        self._conversation.is_ending = lambda: self._gesture.is_ending
         engine = speech_engine.Engine(self._options.engine_folder, self._options.engine_model)
         names = words.WordFile(self._options.words_file)
         self._listener = listen.Listener(engine, lambda: names.read().with_names(self._conversation.names()), self.on_main(self._conversation.live),
@@ -547,7 +582,8 @@ class Program:
                                          self.on_main(lambda: self._gesture.fail(gesture.ENGINE)))
         rule = talk_key.KeyRule(code, self.on_main(self._gesture.down), self.on_main(self._gesture.up),
                                 self.on_main(self._conversation.read), is_down=windows.is_down,
-                                on_shift=self.on_main(self._gesture.shift), on_write=self.on_main(self._write))
+                                on_shift=self.on_main(self._gesture.shift), on_write=self.on_main(self._write),
+                                on_stop=self.on_main(self._stop))
         key = talk_key.Listener(rule)
         watch = self._window = self._box = None
         try:
@@ -582,8 +618,8 @@ class Program:
                 self._window.close()
             if key.is_running:
                 end = time.monotonic() + 1.5
-                while rule.is_held and time.monotonic() < end:
-                    time.sleep(0.02)  # a key let go only now would reach an app, and switch capitals
+                while (rule.is_held or rule.has_space) and time.monotonic() < end:
+                    time.sleep(0.02)  # a key let go only now would reach an app, and switch capitals or write blanks
                 key.stop()
             if self._recording:
                 self._recording.stop()

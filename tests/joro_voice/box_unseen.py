@@ -339,6 +339,26 @@ class ProgramTests(unittest.TestCase):
             time.sleep(0.05)
         self.assertEqual(apart.asked(self.folder), ["stop --all"])   # the made-up workers
 
+    def test_the_key_and_space_stop_the_reply_and_touch_no_words(self):
+        self.tell("hello", session_id="s1", typed=True)
+        self.tell("stop")
+        self.tell(kind="stop", first="space")
+        self.tell("write")
+        self.tell("type", text="Look at")
+        self.tell("stop")                                            # the box stays open, with the keyboard
+        self.tell(kind="stop", first="space")
+        self.tell("type", text=" the map.")
+        self.tell("enter")
+        self.write("Later", end="esc")
+        self.tell("stop")
+        stop = {"kind": "stop", "scope": "reply", "session_id": "s1"}
+        self.assertEqual(self.finish(), [stop] * 4 + [{"kind": "typed", "text": "Look at the map.", "session_id": "s1"}, stop,
+                                                      {"kind": "unsent", "text": "Later", "typed": True}])
+        self.assertEqual(apart.asked(self.folder), [])               # the made-up worker goes on
+        self.assertFalse((self.folder / "opened.txt").exists())      # no page
+        ends = [json.loads(line) for line in (self.folder / "listening.log").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([(each["why"], each["words"]) for each in ends], [("stop key", "keep")] * 3)      # and with Space first no listening
+
     def test_words_spoken_with_shift_wait_in_the_box_until_enter(self):
         self.tell("hello", session_id="s1", typed=True)
         self.tell("shifted", text="Look at the mep.")
@@ -494,6 +514,8 @@ class ProgramTests(unittest.TestCase):
         self.assertEqual((heard("answer")["question"], heard("answer")["allow"]), ("q1", True))
         self.write("stop")
         self.assertEqual((heard("stop")["scope"], heard("stop")["agent"]), ("reply", UNREAL["id"]))
+        self.tell("stop")                                             # the same by the key
+        self.assertEqual((heard("stop", 2)["scope"], heard("stop", 2)["agent"]), ("reply", UNREAL["id"]))
         self.write("/talk --switch admiral")
         self.assertEqual(heard("leave")["note"], True)
         made_up.say({"kind": "note", "agent": UNREAL["id"], "id": heard("leave")["id"], "text": "He wants the other map.", "changed": ["Map: the other one"]})

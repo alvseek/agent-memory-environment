@@ -1,4 +1,4 @@
-"""The talk key: caught before any app sees it. Of other keys only Ctrl, Shift and Alt matter, and only while held."""
+"""The talk key: caught before any app sees it. Of other keys only Ctrl, Shift, Alt and Space matter, and only while held."""
 
 import ctypes
 from ctypes import wintypes
@@ -18,6 +18,8 @@ _LOST_AFTER = 2.0            # seconds without a repeat, after which another pre
 _NAMES = {"capslock": "Caps Lock", "ctrlleft": "left Ctrl", "ctrlright": "right Ctrl", "shiftleft": "left Shift",
           "shiftright": "right Shift", "altleft": "left Alt", "altright": "right Alt"}
 _CTRL, _SHIFT, _ALT = {0xA2, 0xA3}, {0xA0, 0xA1}, {0xA4, 0xA5}
+_SPACE = 0x20
+_THEIRS, _MUTED, _CAUGHT = "theirs", "muted", "caught"   # a held Space: see KeyRule
 
 
 def spoken_name(name):
@@ -60,45 +62,83 @@ class KeyRule:
     together arrive in either order. With Ctrl held there is only `on_read()`,
     and with Alt only `on_write()`.
 
+    Space and this key together are `on_stop()`, once. When Space comes second, the app gets nothing of
+    it, whichever key is let go first. When it comes first, the app has its press already: then it gets
+    the release too, but no more repeats, and this press of the key does nothing else.
+
     Ctrl, Shift and Alt themselves always pass whole, so none can be left hanging in an app. This rule
     only remembers which of the six are held by hand, and asks Windows (`is_down`) again before
     it relies on one, because a release can be missed.
     """
 
     def __init__(self, code, on_down, on_up, on_read, clock=time.monotonic, is_down=lambda code: True,
-                 on_shift=lambda: None, on_write=lambda: None):
+                 on_shift=lambda: None, on_write=lambda: None, on_stop=lambda: None):
         self._code, self._on_down, self._on_up, self._on_read = code, on_down, on_up, on_read
-        self._on_shift, self._on_write = on_shift, on_write
+        self._on_shift, self._on_write, self._on_stop = on_shift, on_write, on_stop
         self._clock, self._is_down = clock, is_down
         self._last = 0.0
         self._modifiers = set()
-        self._is_other = False   # this press reads or writes, and does not talk
+        self._is_other = False   # this press reads, writes or stops, and does not talk
+        self._is_silenced = False  # Space, Ctrl, Shift or Alt was pressed since, so a held key repeats no more
+        self._is_typing = False    # any other key was, so perhaps the release of this one was lost
+        self._space, self._space_at = None, 0.0
         self.is_held = False
+
+    @property
+    def has_space(self):
+        """The app would get the repeats of a Space that is held, if nobody caught them."""
+        return self._space in (_MUTED, _CAUGHT)
 
     def _has(self, modifiers):
         return any(self._is_down(code) for code in self._modifiers & modifiers)
 
+    def _is_surely_held(self, now):
+        """Not when its release may have been lost: typing would then stop replies."""
+        return self.is_held and not self._is_typing and (self._is_silenced or now - self._last <= _LOST_AFTER)
+
+    def _takes_space(self, now, message):
+        if message not in _DOWN:
+            before, self._space = self._space, None
+            return before == _CAUGHT
+        # Windows does not know of one that was caught, so only its repeats tell that it is still held.
+        is_repeat = now - self._space_at <= _LOST_AFTER if self._space == _CAUGHT else self._space and self._is_down(_SPACE)
+        self._space_at = now
+        if not is_repeat:
+            self._space = _CAUGHT if self._is_surely_held(now) else _THEIRS
+            if self._space == _CAUGHT:
+                self._on_stop()
+        return self._space != _THEIRS
+
     def handle(self, code, message, tag):
         if tag == BRIDGE_TAG:
             return False
+        now = self._clock()
         if code != self._code:
+            is_caught = code == _SPACE and self._takes_space(now, message)
+            if message in _DOWN and code in {_SPACE} | _CTRL | _SHIFT | _ALT:
+                self._is_silenced = self._is_surely_held(now)
+            elif message in _DOWN:
+                self._is_typing = True
             if code in _CTRL | _SHIFT | _ALT:
                 (self._modifiers.add if message in _DOWN else self._modifiers.discard)(code)
                 if code in _SHIFT and message in _DOWN and self.is_held and not self._is_other:
                     self._on_shift()
-            return False
-        now = self._clock()
+            return is_caught
         if message in _DOWN:
             if not self.is_held or now - self._last > _LOST_AFTER:
                 self.is_held, self._is_other = True, True
-                if self._has(_CTRL):
+                if self._space in (_THEIRS, _MUTED):
+                    self._space = _MUTED if self._is_down(_SPACE) else None
+                if self._space == _MUTED:
+                    self._on_stop()
+                elif self._has(_CTRL):
                     self._on_read()
                 elif self._has(_ALT):
                     self._on_write()
                 else:
                     self._is_other = False
                     self._on_down(now, self._has(_SHIFT))
-            self._last = now
+            self._last, self._is_silenced, self._is_typing = now, False, False
             return True
         if message in _UP and self.is_held:
             self.is_held = False

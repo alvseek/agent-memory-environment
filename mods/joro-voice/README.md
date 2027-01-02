@@ -15,6 +15,7 @@ Type `/talk` in the conversation that should hear you. `/talk` again, or `/talk 
 | The same with Shift | The words go into a box below the bar, where you [can change them](#changing-the-words-before-they-are-sent). Enter sends them. |
 | Ctrl + Caps Lock | Opens the conversation for reading. |
 | Alt + Caps Lock | Opens a box below the bar [to type in](#typing-instead-of-speaking). |
+| Caps Lock + Space | Stops the reply, like saying "stop" alone, [without a word](#stopping-with-the-key). |
 | Say "cancel" | What you said before it is dropped. |
 | Say "stop" | The running command and the reply end. Background work and Einherjar's workers go on. The Bridge halts too if an agent has reserved the PC, or if that is not known. |
 | Say "stop everything" | The same, and the background commands and agents of this conversation end too. The Bridge always halts, and every other agent that the bar knows of is interrupted, such as Einherjar's workers; they stay open. |
@@ -49,7 +50,18 @@ Your words join the running reply when its running step ends, and that can take 
 - A press shorter than 0.35 seconds is a tap, a longer one a hold. Recording begins at the press either way, so no word is lost while that is still open.
 - While voice is on, Caps Lock never switches capitals or its light, and no app sees it. If capitals are on when voice starts, they are switched off first. When voice ends, also by a crash, the key works as usual.
 
-- Shift counts at the first press or at the last one, or at any moment while you hold the key, and you may let go of it at once. Ctrl, Shift and Alt themselves reach the app in front as usual; only Caps Lock is caught.
+- Shift counts at the first press or at the last one, or at any moment while you hold the key, and you may let go of it at once. Ctrl, Shift and Alt themselves reach the app in front as usual; only Caps Lock is caught, and a Space pressed while you hold it.
+
+### Stopping with the key
+
+Hold Caps Lock and tap Space. That does what "stop" does when it is all you say, from any app: it ends the reply of the one you are with, here or [at another agent](#talking-to-another-agent), and the command that runs for it. The bar says "Stopped.". However long you hold the two, it stops once; another tap of Space stops again. If you press any other key meanwhile, except Shift, Ctrl and Alt, Space is an ordinary key until you press Caps Lock again.
+
+- **Space first** works too: hold it, then press Caps Lock. The app in front, or the text box if it is open, has got that Space already. With Caps Lock first it gets nothing. Any other Space is typed as usual.
+- **What you said while you held Caps Lock** is not sent. It waits in the bar as "Not sent", [as after the half hour](#after-a-tap). If you said nothing, nothing stays.
+- **While it listens after a tap,** holding Caps Lock ends that listening as always, and with Space your words wait as "Not sent". With Space first it goes on listening. So that Space can still come, the words of a second tap are sent when you let go.
+- **With Shift, Ctrl or Alt** it stops as well. Ctrl and Alt with Caps Lock have then opened the page or the box already, unless Space came first.
+- **The text box** stays as it is, with your words in it. So do words marked "Not sent". A message that you had sent is not taken back: if it is still being written down, it begins a new reply.
+- **When no reply runs,** there is nothing to end. The bar says "Stopped." all the same, and the Bridge halts as after a spoken "stop".
 
 ### After a tap
 
@@ -239,7 +251,7 @@ An accent is still harder than none: twelve such speakers reading 69 words each 
 
 ## How it works
 
-`/talk` makes the mod start the speech program as its own child process, and the two talk over its input and output. The program catches the key, records, asks the engine and draws the bar. If it ends for whatever reason, the key works normally again, the bar is gone and the engine ends with it. For Caps Lock it catches the press, its repeats and the release, so Windows never learns of them.
+`/talk` makes the mod start the speech program as its own child process, and the two talk over its input and output. The program catches the key, records, asks the engine and draws the bar. If it ends for whatever reason, the key works normally again, the bar is gone and the engine ends with it. For Caps Lock it catches the press, its repeats and the release, so Windows never learns of them, and the same for a Space pressed while Caps Lock is held. When Space came first, it catches only the repeats.
 
 - **Long speech** is recognized in pieces of at most 14.5 seconds. A piece ends in the middle of a pause. Where there is none, two pieces overlap by 2.5 seconds, and their texts are joined inside the stretch where they agree.
 - **A pause is not recognized.** Four seconds after your last word, what you said becomes a finished piece, and the next one begins shortly before your next word. While you think, the engine does nothing. Loud typing, clicking or knocking close to the microphone can still wake it, and then it may write down a "You".
@@ -258,7 +270,7 @@ An accent is still harder than none: twelve such speakers reading 69 words each 
 - **After a trim** the client puts every row that was kept into the conversation again: first a boundary row, then these. A real reply comes only from a model request, and none runs meanwhile. So from the boundary until the next request, replies are old ones and go neither to the bar nor to the page. No texts are compared for that.
 - **Spoken text** is sent as your own words and begins with `[spoken]`, so that the agent asks about an odd sentence instead of guessing.
 
-**Why a listening ended** is written to `%LOCALAPPDATA%\Joro\voice\listening.log`, one line each: the time, the reason (such as `tap`, `let go`, `command`, `limit`, `stuck key` or `microphone failed`), whether the words were sent or kept, how long it lasted, and the seconds since your last word. No words and no sound. It keeps the last few hundred lines, stays on this PC, and uninstall removes it.
+**Why a listening ended** is written to `%LOCALAPPDATA%\Joro\voice\listening.log`, one line each, and a second one when Space came after the tap that ended it: the time, the reason (such as `tap`, `let go`, `stop key`, `command`, `limit`, `stuck key` or `microphone failed`), whether the words were sent or kept, how long it lasted, and the seconds since your last word. No words and no sound. It keeps the last few hundred lines, stays on this PC, and uninstall removes it.
 
 ## What another program on this PC could do
 
@@ -283,7 +295,8 @@ An accent is still harder than none: twelve such speakers reading 69 words each 
 - A "yes" to somebody in the room, while it listens and an agent asks, answers that agent.
 - The microphone opens when you press the key, never before. Wait for "Listening", or the first word can be lost.
 - Windows does not show keys to other programs while a window running as administrator is in front. The talk key does nothing there, and that window gets it: Caps Lock switches capitals there.
-- Pressing Ctrl, Shift or Alt is a key press by hand for the Bridge, which knows only the talk key itself, and so is what you type in the box. If an agent is using the PC, any of these pauses it. When the bar asks "Did you mean to take over?", say no; typing it is a hand on the keyboard again.
+- Pressing Ctrl, Shift, Alt or Space is a key press by hand for the Bridge, also when Joro catches the Space, which knows only the talk key itself, and so is what you type in the box. If an agent is using the PC, any of these pauses it. When the bar asks "Did you mean to take over?", say no; typing it is a hand on the keyboard again.
+- When Windows does not tell Joro that you let go of Caps Lock, because a secure screen or a window running as administrator came up, a Space within the next 2 seconds still stops the reply and does not reach the app. If Space, Ctrl, Shift or Alt was the last thing pressed while Joro still took Caps Lock to be held, that lasts longer: until you press any other key or Caps Lock.
 - Over a game that owns the screen exclusively the text box is not for use: the game may minimize, or cover it. Use borderless window mode.
 - On a keyboard whose right Alt is AltGr, use the left one: Windows takes the other for Ctrl + Alt, and that opens the page.
 - What the client does with waiting words was measured with Claude Code 2.1.357, and the reasons it gives are recognized by their wording. With another wording the words still come back, only the advice is missing.

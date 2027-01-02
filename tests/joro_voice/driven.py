@@ -3,7 +3,7 @@
 An input line {"kind": "speak", "wav": path} holds the key while that file is "said". With "way": "tap" the key
 is tapped, the file is said, and silence follows until {"kind": "tap"} or the program ends the listening.
 
-Only on a desktop that nobody sees (unseen.py): {"kind": "write"} presses Alt and the key, {"kind": "type", "text"} writes
+Only on a desktop that nobody sees (unseen.py): {"kind": "write"} presses Alt and the key, {"kind": "stop", "first"} the key and Space, or Space and the key, {"kind": "type", "text"} writes
 into the box, {"kind": "backspace", "count"} takes signs away, and {"kind": "enter"} and {"kind": "esc"} press and release those keys
 there. {"kind": "shifted", "text"} is what the engine made of words that were spoken with Shift, without an engine.
 
@@ -145,6 +145,22 @@ def write():
     time.sleep(0.05)
 
 
+def stop(first="key"):
+    """Both are held for a moment, so the second repeats. The app sees of Space only what came before the key."""
+    unseen.check()
+    was_open, space = typing.is_open, 0x20
+    windows.is_down = rule._is_down = lambda code: code == space and first == "space"
+    program._work.put(lambda: program._view.change(0, note=""))
+    until(lambda: not program._view.note)
+    pressed = [(talk_key.CAPS_LOCK, 0x100), (space, 0x100)]
+    if first == "space":
+        pressed.reverse()
+    passed = [rule.handle(code, message, 0) for code, message in (*pressed, pressed[1], pressed[1], (talk_key.CAPS_LOCK, 0x101), (space, 0x100), (space, 0x101))]
+    assert passed == ([False, True, True, True, True, True, False] if first == "space" else [True] * 7), passed
+    until(lambda: program._view.note == "Stopped.")
+    assert typing.is_open == was_open
+
+
 def type_text(text):
     unseen.check()
     for letter in text:
@@ -184,6 +200,8 @@ def lines():
             tap()
         elif message["kind"] == "write":
             write()
+        elif message["kind"] == "stop":
+            stop(message.get("first", "key"))
         elif message["kind"] == "type":
             type_text(message["text"])
         elif message["kind"] == "shifted":

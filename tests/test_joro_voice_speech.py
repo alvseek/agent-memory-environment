@@ -38,6 +38,7 @@ import voice  # noqa: E402
 import words  # noqa: E402
 import workers  # noqa: E402
 
+SPACE = 0x20
 DOWN, UP = 0x0100, 0x0101
 CAPS_LOCK = 0x14
 
@@ -251,6 +252,114 @@ class KeyTests(unittest.TestCase):
         key.handle(CAPS_LOCK, DOWN, 0)
         self.assertEqual((len(written), self.seen[-1]), (2, "down"))
 
+    def with_stop(self, code=CAPS_LOCK):
+        def note(name):
+            return lambda *_: self.seen.append(name)
+        self.seen.clear()
+        self.now += 10
+        self.held = set()                                # what Windows knows: only keys that were not caught
+        self.key = talk_key.KeyRule(code, note("down"), note("up"), note("read"), clock=lambda: self.now, is_down=lambda code: code in self.held,
+                                    on_shift=note("shift"), on_write=note("write"), on_stop=note("stop"))
+
+    def play(self, *events, after=0.1):
+        """Presses and releases, each as a key and whether it goes down. Answers what the app gets."""
+        passed = []
+        for code, is_press in events:
+            self.now += after
+            if not self.key.handle(code, DOWN if is_press else UP, 0):
+                (self.held.add if is_press else self.held.discard)(code)
+                passed.append((code, is_press))
+        return passed
+
+    def test_space_while_the_key_is_held_stops_once_and_no_app_sees_it(self):
+        key, space = (CAPS_LOCK, True), (SPACE, True)
+        for last in (((SPACE, False), (CAPS_LOCK, False)), ((CAPS_LOCK, False), space, space, (SPACE, False))):
+            with self.subTest(last):
+                self.with_stop()
+                self.assertEqual(self.play(key, key, *[space] * 50, *last), [])
+                self.assertEqual(self.seen, ["down", "stop", "up"])
+                self.assertEqual(self.play(space, space, (SPACE, False)), [space, space, (SPACE, False)])        # typing
+                self.play(key, (CAPS_LOCK, False))
+                self.assertEqual(self.seen[3:], ["down", "up"])
+
+    def test_each_tap_of_space_is_a_stop_however_long_the_key_is_held(self):
+        self.with_stop()
+        self.play((CAPS_LOCK, True), (0xA0, True), (0xA0, False))             # from now on the held key repeats no more
+        for _ in range(3):
+            self.assertEqual(self.play((SPACE, True), (SPACE, False), after=30), [])
+        self.assertEqual(self.seen, ["down", "shift", "stop", "stop", "stop"])
+
+    def test_space_first_stops_too_and_the_app_gets_its_release_but_no_more_repeats(self):
+        key, space = (CAPS_LOCK, True), (SPACE, True)
+        for between in (((CAPS_LOCK, False), space, (SPACE, False)), ((SPACE, False), (CAPS_LOCK, False))):
+            with self.subTest(between):
+                self.with_stop()
+                self.assertEqual(self.play(space, space, key, key, space, space, *between), [space, space, (SPACE, False)])
+                self.assertEqual(self.seen[0], "stop")
+                self.assertEqual(self.seen.count("stop"), 1)
+                self.assertNotIn("down", self.seen)
+                self.assertFalse(self.key.has_space)
+        self.seen.clear()
+        self.play(key, (CAPS_LOCK, False))
+        self.assertEqual(self.seen, ["down", "up"])
+
+    def test_a_space_that_is_not_down_any_more_or_is_the_agents_is_none(self):
+        self.with_stop()
+        self.play((SPACE, True), (SPACE, False), (CAPS_LOCK, True), (CAPS_LOCK, False), after=0.01)
+        self.assertEqual(self.seen, ["down", "up"])
+        self.with_stop()
+        self.play((SPACE, True))
+        self.held.clear()                                                    # let go while Windows showed a secure screen
+        self.play((CAPS_LOCK, True), (SPACE, True), (SPACE, False), (CAPS_LOCK, False))
+        self.assertEqual(self.seen, ["down", "stop", "up"])                   # by the second one, which is new
+        self.with_stop()
+        self.assertFalse(self.key.handle(SPACE, DOWN, talk_key.BRIDGE_TAG))
+        self.held.add(SPACE)
+        self.play((CAPS_LOCK, True))
+        self.assertFalse(self.key.handle(SPACE, DOWN, talk_key.BRIDGE_TAG) or self.key.handle(SPACE, UP, talk_key.BRIDGE_TAG))
+        self.assertEqual(self.seen, ["down"])
+
+    def test_typing_after_a_lost_release_of_the_key_stops_nothing(self):
+        self.with_stop()
+        self.play((CAPS_LOCK, True))                                         # its release never came
+        self.now += 3
+        typed = [(code, is_press) for code in (0x41, SPACE, 0x42, SPACE) for is_press in (True, False)]
+        self.assertEqual(self.play(*typed), typed)
+        self.assertEqual(self.seen, ["down"])
+
+    def test_typing_right_after_a_lost_release_ends_it_with_the_first_other_key(self):
+        def tap(*codes):
+            return [(code, is_press) for code in codes for is_press in (True, False)]
+        for first, stops in (((0x41,), 0), ((0xA0, 0x41), 0), ((SPACE, 0x41), 1)):
+            with self.subTest(first):
+                self.with_stop()
+                self.play((CAPS_LOCK, True))                                 # its release never came
+                self.play(*tap(*first))
+                typed = tap(SPACE, 0x42, SPACE)
+                self.assertEqual(self.play(*typed), typed)
+                self.now += 60
+                self.assertEqual(self.play(*tap(SPACE)), tap(SPACE))
+                self.assertEqual(self.seen.count("stop"), stops)
+                self.play((CAPS_LOCK, True), (SPACE, True))                  # and the next press is a whole one again
+                self.assertEqual(self.seen.count("stop"), stops + 1)
+
+    def test_a_caught_space_stays_caught_when_another_key_ends_it(self):
+        self.with_stop()
+        self.assertEqual(self.play((CAPS_LOCK, True), (SPACE, True), (0x41, True), (SPACE, True), (SPACE, False), (0x41, False)), [(0x41, True), (0x41, False)])
+        self.assertEqual((self.seen, self.key.has_space), (["down", "stop"], False))
+        self.assertEqual(self.play((SPACE, True), (SPACE, False), (CAPS_LOCK, False)), [(SPACE, True), (SPACE, False)])
+        self.assertEqual(self.seen, ["down", "stop", "up"])
+
+    def test_with_ctrl_shift_or_alt_it_stops_too(self):
+        for code, first in ((0xA2, "read"), (0xA4, "write"), (0xA0, "down")):
+            with self.subTest(code):
+                self.with_stop()
+                self.play((code, True), (CAPS_LOCK, True), (SPACE, True))
+                self.assertEqual(self.seen, [first, "stop"])
+                self.with_stop()
+                self.play((code, True), (SPACE, True), (CAPS_LOCK, True), (SPACE, True))
+                self.assertEqual(self.seen, ["stop"])
+
     def test_ctrl_and_alt_together_read(self):
         """Right Alt is both on some keyboards."""
         self.press(DOWN, key=0xA2)
@@ -330,6 +439,9 @@ class FakeTake:
     def end(self, purpose, why):
         self.calls.append(purpose)
         self.why = why
+
+    def keep(self):
+        self.calls.append("keep after all")
 
     def silence(self):
         return self.quiet, self.is_command
@@ -476,6 +588,38 @@ class GestureTests(unittest.TestCase):
         self.talk.fail(gesture.ENGINE)
         self.assertEqual((self.take.calls, self.talk.mode, self.take.why), (["start", "keep"], None, gesture.MICROPHONE))
 
+    def test_a_stop_during_a_press_keeps_what_was_said_and_the_next_press_begins_anew(self):
+        for seconds in (0.1, 1):
+            self.take.calls.clear()
+            self.talk.down(1)
+            self.talk.tick(1 + seconds)
+            self.talk.stop()
+            self.talk.stop()                                   # a second tap of Space
+            self.talk.up(3)
+            self.assertEqual((self.take.calls, self.take.why, self.talk.mode), (["start", "keep"], gesture.STOP, None))
+        self.assertNotIn(gesture.STOP, gesture.NOT_HIS)
+        self.talk.down(5)
+        self.assertEqual((self.take.calls[2:], self.talk.mode), (["start"], "pressed"))
+
+    def test_a_stop_in_the_press_that_ends_a_tapped_listening_keeps_it(self):
+        self.press(1, 0.1)
+        self.talk.stop()                                       # Space came first: the press of the key is not told
+        self.assertEqual((self.take.calls, self.talk.mode), (["start"], "tap"))
+        self.talk.down(5)
+        self.assertTrue(self.talk.is_ending)
+        self.talk.stop()
+        self.assertEqual((self.take.calls, self.talk.is_ending), (["start", "send", "keep after all"], False))
+        self.talk.up(6)
+        self.talk.stop()
+        self.assertEqual(len(self.take.calls), 3)
+
+    def test_a_tap_that_never_ends_is_a_stuck_key(self):
+        self.press(1, 0.1)
+        self.talk.down(5)
+        self.assertIsNone(self.talk.tick(6))
+        self.assertIn("stuck", self.talk.tick(5 + 181))
+        self.assertEqual((self.take.calls[-1], self.talk.is_ending), ("keep after all", False))
+
     def test_what_he_did_himself_is_told_apart_from_what_he_did_not(self):
         self.press(1, 1)
         self.assertEqual(self.take.why, gesture.LET_GO)
@@ -529,7 +673,7 @@ class EndTests(unittest.TestCase):
         for why in (gesture.LIMIT, gesture.STUCK, gesture.MICROPHONE, gesture.ENGINE, gesture.SILENCE):
             self.assertEqual(self.end(why), [False])
             self.assertEqual(self.end(why, end_sound=False), [])
-        for why in (gesture.TAP, gesture.LET_GO, gesture.COMMAND, gesture.FOR_KEPT):
+        for why in (gesture.TAP, gesture.LET_GO, gesture.COMMAND, gesture.FOR_KEPT, gesture.STOP):
             self.assertEqual(self.end(why), [])
 
     def test_why_and_when_is_written_down_and_nothing_else(self):
@@ -1840,6 +1984,54 @@ class ProgramTests(unittest.TestCase):
         self.assertEqual(self.stop("reply", None), ["stop"])
         self.assertEqual(self.stop("reply", {}), ["stop"])
         self.assertEqual(self.stop("reply", {"state": "new"}), ["stop"])
+
+    def test_the_key_stops_like_the_word_and_the_bar_opens_each_time(self):
+        self.program._reach = types.SimpleNamespace(stop_all=lambda: self.fail("only the reply"), stop_one=lambda *_: self.fail("he is at home"))
+        for fresh, posts in (({"state": "running"}, []), ({"state": "user_took_over", "owner": "Unreal test"}, ["stop"]), (None, ["stop"])):
+            self.sent.clear()
+            self.posts.clear()
+            self.fresh, self.now = fresh, self.now + 1000
+            self.assertTrue(self.view.is_small(self.now))
+            self.program.stop_pressed()
+            self.program.wait()
+            self.assertEqual((self.sent, self.posts), ([{"kind": "stop", "scope": "reply", "session_id": "s1"}], posts))
+            self.assertEqual((self.view.note, self.view.is_small(self.now)), ("Stopped.", False))
+
+    def test_what_he_said_before_the_key_stopped_it_waits_and_silence_leaves_nothing(self):
+        self.finish(words.Meaning(), purpose="stopped")
+        self.assertEqual((self.view.said, self.view.unsent, self.program.has_unsent()), ("", "", False))
+        self.program.pressed()
+        self.program.ended("stopped")
+        self.assertTrue(self.program.has_unsent())                   # its text is still to come
+        self.program.finished(words.Meaning("Open the map."))
+        self.assertEqual((self.sent, self.view.unsent), ([], "Open the map."))
+        self.finish(words.Meaning("Then start."))
+        self.assertEqual(self.heard(), ["Open the map. Then start."])
+
+    def test_the_words_of_a_second_tap_wait_until_he_lets_go_or_stops(self):
+        for purpose in ("send", "edit"):
+            self.with_box()
+            for does_stop in (False, True):
+                with self.subTest(purpose, does_stop=does_stop):
+                    self.sent.clear()
+                    self.program.is_ending = lambda: True
+                    self.finish(words.Meaning("Open the map."), purpose=purpose)
+                    self.program.tick()
+                    self.assertEqual((self.sent, self.view.unsent, self.in_box), ([], "", "" if purpose == "send" or not does_stop else "Open the map."))
+                    if does_stop:
+                        self.program.keep()
+                    self.program.is_ending = lambda: False
+                    self.program.tick()
+                    self.assertEqual(self.view.unsent, "Open the map." if does_stop else "")
+                    self.assertEqual(self.heard(), ["Open the map."] if purpose == "send" and not does_stop else [])
+                    self.assertEqual(self.in_box, "Open the map." if purpose == "edit" else "")
+            self.program.typed("cancel")
+
+    def test_words_that_wait_for_the_key_are_told_when_voice_ends(self):
+        self.program.is_ending = lambda: True
+        self.finish(words.Meaning("Open the map."))
+        self.program.leave()
+        self.assertEqual((self.heard(), self.told()), ([], ["Open the map."]))
 
     def test_stop_everything_always_goes_to_the_bridge(self):
         self.assertEqual(self.stop("everything", {"state": "running"}), ["stop"])
